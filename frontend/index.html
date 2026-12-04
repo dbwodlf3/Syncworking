@@ -49,11 +49,25 @@
         <aside id="workspace-sidebar">
           <p class="sidebar-name">SyncWorking</p>
           <nav aria-label="프로젝트 스페이스" data-i18n-aria-label="projectSpaces">
-            <div class="space-heading">
+            <div class="space-heading sidebar-row">
               <h2 data-i18n="projectSpaces">프로젝트 스페이스</h2>
-              <button type="button" id="add-space" class="secondary space-action" aria-haspopup="dialog" aria-label="새 프로젝트 스페이스" title="새 프로젝트 스페이스" data-i18n-aria-label="newProjectSpace" data-i18n-title="newProjectSpace">+</button>
+              <button type="button" id="add-space" class="sidebar-action" aria-haspopup="dialog" aria-controls="space-dialog" aria-label="새 프로젝트 스페이스" title="새 프로젝트 스페이스" data-i18n-aria-label="newProjectSpace" data-i18n-title="newProjectSpace">+</button>
             </div>
             <ul id="projects"></ul>
+            <template id="sidebar-space">
+              <li>
+                <div class="space-heading sidebar-row">
+                  <h3 draggable="true" tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                    <span></span>
+                  </h3>
+                  <button type="button" class="sidebar-action" aria-haspopup="dialog" aria-controls="space-dialog">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5.5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11z"/></svg>
+                  </button>
+                </div>
+                <ul></ul>
+              </li>
+            </template>
             <p id="empty-projects" hidden data-i18n="noProjects">등록된 프로젝트가 없습니다.</p>
           </nav>
         </aside>
@@ -80,15 +94,17 @@
         </section>
         <section id="create-panel" aria-labelledby="create-title" hidden>
           <h1 id="create-title" data-i18n="newProject">새 프로젝트</h1>
-          <form id="host">
+          <form id="host" novalidate>
             <div class="create-fields">
               <div>
                 <label for="name" data-i18n="projectName">프로젝트 이름</label>
                 <input id="name" required maxlength="100" placeholder="예: BlueBird" data-i18n-placeholder="projectExample">
+                <small id="name-error" class="create-field-error" data-i18n="projectNameRequired" hidden>프로젝트 이름을 입력하세요.</small>
               </div>
               <div>
                 <label for="create-space" data-i18n="projectSpace">프로젝트 스페이스</label>
                 <select id="create-space" required></select>
+                <small id="create-space-error" class="create-field-error" data-i18n="projectSpaceRequired" hidden>프로젝트 스페이스를 선택하세요.</small>
               </div>
             </div>
             <section class="create-folders" aria-labelledby="create-folders-title">
@@ -102,11 +118,30 @@
               <div class="create-folder-list">
                 <p id="create-folders-empty">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-                  <span data-i18n="firstSharedFolder">새 폴더를 만들거나 기존 폴더를 연결하세요.</span>
+                  <span id="create-folders-hint" data-i18n="firstSharedFolder">새 폴더를 만들거나 기존 폴더를 연결하세요.</span>
+                  <span id="choose-folder-error" class="create-field-error" data-i18n="sharedFolderRequired" hidden>공유할 폴더를 하나 이상 추가하세요.</span>
                 </p>
                 <ul id="selected-folders" class="records" hidden></ul>
               </div>
             </section>
+            <template id="draft-folder-row">
+              <li>
+                <div class="draft-folder-details">
+                  <div class="draft-folder-name"><strong></strong><span></span></div>
+                  <small class="draft-folder-path"></small>
+                </div>
+                <div class="draft-folder-actions">
+                  <button type="button" class="dialog-icon-action draft-folder-remove">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                  </button>
+                </div>
+              </li>
+            </template>
+            <template id="open-folder-action">
+              <button type="button" class="dialog-icon-action open-folder">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17V6a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v1M3 18l3-7h16l-3 8a1.5 1.5 0 0 1-1.4 1H5a2 2 0 0 1-2-2Z"/></svg>
+              </button>
+            </template>
             <div class="create-storage">
               <p data-i18n="newFolderLocation">새 폴더 저장 위치</p>
               <p id="create-storage-default" data-i18n="projectStorageDefault">Syncworking / 스페이스 / 프로젝트</p>
@@ -115,7 +150,7 @@
           </form>
           <footer class="create-footer">
             <p id="create-notice" class="notice" aria-live="polite" hidden></p>
-            <button type="submit" form="host" id="create-project" data-i18n="createProject" disabled>프로젝트 만들기</button>
+            <button type="submit" form="host" id="create-project" data-i18n="createProject">프로젝트 만들기</button>
           </footer>
         </section>
         <section id="join-panel" hidden>
@@ -515,6 +550,7 @@
   <dialog id="help-dialog" aria-labelledby="help-title">
     <h2 id="help-title" data-i18n="help">도움말</h2>
     <p data-i18n="sidebarShortcutHelp">Ctrl+B로 프로젝트 사이드바를 접거나 펼칠 수 있습니다.</p>
+    <p data-i18n="sidebarOrderHelp">사이드바에서 스페이스나 프로젝트를 끌어 순서를 바꿀 수 있습니다. 키보드로는 항목에 포커스를 두고 Alt+↑ 또는 Alt+↓를 누르세요.</p>
     <p data-i18n="trayHelp">창을 닫으면 SyncWorking이 시스템 트레이로 숨겨집니다. 앱을 종료하려면 트레이 메뉴에서 ‘종료’를 선택하세요.</p>
     <form method="dialog" class="actions"><button class="secondary" autofocus data-i18n="close">닫기</button></form>
   </dialog>

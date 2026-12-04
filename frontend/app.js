@@ -26,6 +26,7 @@ let view = 'welcome';
 let selected = '';
 let state = null;
 let busy = false;
+let createAttempted = false;
 let projects = null;
 let projectListRequest = 0;
 let managedFoldersKey = '';
@@ -36,14 +37,14 @@ let lanOverride = '';
 let noticeState = {};
 try { el('binary').value = localStorage.getItem('syncthing-binary') || ''; } catch { /* Use the bundled executable. */ }
 
-function notice(key, { message, error = false } = {}) {
-  noticeState = { key, message, error };
+function notice(key, { values, message, error = false } = {}) {
+  noticeState = { key, values, message, error };
   paintNotice();
 }
 
 function paintNotice() {
-  const { key, message, error } = noticeState;
-  const content = key ? t(key) : translateError(message);
+  const { key, values, message, error } = noticeState;
+  const content = key ? t(key, values) : translateError(message);
   const dialog = dialogNotices.find(([dialog]) => dialog.open);
   const pageNotice = workspace.settingsOpen ? 'settings-notice' : view === 'create' ? 'create-notice' : 'notice';
   const target = dialog?.[1] ?? pageNotice;
@@ -60,8 +61,11 @@ function controls() {
     button.disabled = busy;
   }
   workspace.updateControls(busy);
-  paintCreateSubmit();
+  paintCreateValidation();
   el('choose-folder').disabled ||= draft.length >= 12;
+  for (const open of el('selected-folders').querySelectorAll('.open-folder')) {
+    open.disabled ||= !open.dataset.path;
+  }
   const running = Boolean(state?.Sync.running);
   el('add-folder').disabled ||= !state?.Entry || state.Entry.Project.Folders?.length >= 12;
   for (const button of el('managed-folders').querySelectorAll('.dialog-icon-action')) {
@@ -75,8 +79,40 @@ function controls() {
   gitFolders.updateControls(state?.Entry, busy);
 }
 
-function paintCreateSubmit() {
-  el('create-project').disabled = busy || !draft.length || !el('name').value.trim() || !el('create-space').value;
+function paintCreateValidation() {
+  const name = el('name');
+  const space = el('create-space');
+  for (const [field, missing] of [
+    [name, !name.value.trim()],
+    [space, !space.value],
+    [el('choose-folder'), !draft.length],
+  ]) {
+    const invalid = createAttempted && missing;
+    const error = el(field.id + '-error');
+    if (error.hidden === !invalid) continue;
+    error.hidden = !invalid;
+    if (invalid) {
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', error.id);
+    } else {
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-describedby');
+    }
+  }
+  el('create-folders-hint').hidden = createAttempted && !draft.length;
+}
+
+function openFolderButton(title, path, planned = false) {
+  const open = el('open-folder-action').content.firstElementChild.cloneNode(true);
+  open.title = t(planned ? 'openStorageLocation' : 'openInFileManager');
+  open.setAttribute('aria-label', `${open.title} · ${title}`);
+  open.dataset.path = path;
+  open.addEventListener('click', () => perform(async () => {
+    const target = open.dataset.path;
+    const opened = await call('OpenFolder', target, planned);
+    if (planned && opened !== target) notice('openedParentFolder', { values: { path: opened } });
+  }));
+  return open;
 }
 
 function draftFolders() {
@@ -84,18 +120,28 @@ function draftFolders() {
   list.replaceChildren(...draft.map(({ name, path }, index) => {
     const segments = path?.split(path.includes('/') ? '/' : '\\').filter(Boolean);
     const title = name || segments.at(-1) || path;
-    const remove = button(t('removeFromList'), () => {
+    const item = el('draft-folder-row').content.firstElementChild.cloneNode(true);
+    item.querySelector('strong').textContent = title;
+    const status = item.querySelector('.draft-folder-name span');
+    status.hidden = !name;
+    if (name) status.textContent = t('plannedFolder');
+    item.querySelector('.draft-folder-path').textContent = path || '';
+    item.querySelector('.draft-folder-actions').prepend(openFolderButton(title, path || '', Boolean(name)));
+    const remove = item.querySelector('.draft-folder-remove');
+    remove.title = t('removeFromList');
+    remove.setAttribute('aria-label', `${remove.title} · ${title}`);
+    remove.addEventListener('click', () => {
       draft.splice(index, 1);
       draftFolders();
-      const remaining = list.querySelectorAll('button');
+      const remaining = list.querySelectorAll('.draft-folder-remove');
       (remaining[index] || remaining[index - 1] || el('choose-folder')).focus();
     });
-    remove.setAttribute('aria-label', `${t('removeFromList')} · ${title}`);
-    return row(title, name ? t('newSharedFolder') : path, remove);
+    return item;
   }));
   list.hidden = !draft.length;
   el('create-folders-empty').hidden = Boolean(draft.length);
   controls();
+  refreshCreateStorage();
 }
 
 function binary() {
@@ -105,6 +151,7 @@ function binary() {
 }
 
 function show(next, id = '') {
+  if (view !== next) createAttempted = false;
   view = next;
   selected = id;
   lanOverride = '';
@@ -112,6 +159,7 @@ function show(next, id = '') {
   showInviteOptions(false);
   notice();
   paint();
+  if (next === 'create') refreshCreateStorage();
   window.scrollTo(0, 0);
   for (const control of el('projects').querySelectorAll('button')) {
     if (control.dataset.id === id) control.setAttribute('aria-current', 'page');
@@ -131,12 +179,24 @@ async function loadProjects() {
   renderFileConflicts(projects, selected);
 }
 
-function paintProjects() {
-  renderProjectList(projects, selected, {
-    openProject: (id) => perform(async () => {
+async function openListedProject(id, withSettings = false) {
+  if (busy) return;
+  if (!withSettings || state?.Entry?.ID !== id) {
+    await perform(async () => {
       show('project', id);
       await loadSelected();
-    }),
+    });
+  }
+  if (withSettings && state?.Entry?.ID === id) {
+    el('sidebar-settings-' + id)?.focus({ preventScroll: true });
+    openProjectSettings();
+  }
+}
+
+function paintProjects() {
+  renderProjectList(projects, selected, {
+    openProject: openListedProject,
+    editProject: (id) => openListedProject(id, true),
     editSpace: openSpaceDialog,
     openConflicts: (id) => showFileConflicts(id, projects),
     refreshControls: controls,
@@ -207,7 +267,8 @@ function paintFolders(entry, running) {
     const git = entry.GitFolders?.[folder.ID];
     const details = disk ? [states[disk.State] || disk.State, t('remaining', { count: disk.Remaining })] : [];
     if (git) details.push(`Git ${git.Remote}/${git.RemoteBranch}`);
-    return row(folder.Name, folder.Path, null, details.join(' · '));
+    const open = folder.Path ? openFolderButton(folder.Name, folder.Path) : null;
+    return row(folder.Name, folder.Path, open, details.join(' · '));
   }));
   paintFolderManagement(folders, running);
 }
@@ -272,17 +333,36 @@ function showError(error) {
 }
 
 let createStorageRequest = 0;
+function paintCreateStorage(preview) {
+  const directory = preview?.Directory || '';
+  el('create-storage-default').hidden = Boolean(directory);
+  setMessage('create-storage-path', directory);
+  const rows = el('selected-folders').children;
+  draft.forEach(({ name }, index) => {
+    if (!name) return;
+    const path = preview?.Paths?.[name];
+    const detail = rows[index].querySelector('.draft-folder-path');
+    detail.textContent = path || (directory ? t('storageBaseFolder', { path: directory }) : '');
+    const open = rows[index].querySelector('.open-folder');
+    open.dataset.path = path || directory;
+    open.disabled = busy || !open.dataset.path;
+  });
+}
+
 async function refreshCreateStorage() {
-  paintCreateSubmit();
+  paintCreateValidation();
   const request = ++createStorageRequest;
   const name = el('name').value.trim();
   const space = el('create-space').value;
-  el('create-storage-default').hidden = false;
-  setMessage('create-storage-path', '');
-  const path = name && space ? await call('ProjectStorage', '', space, name).catch(() => '') : '';
-  if (request !== createStorageRequest) return;
-  el('create-storage-default').hidden = Boolean(path);
-  setMessage('create-storage-path', path);
+  paintCreateStorage(null);
+  if (!space) return;
+  try {
+    const names = draft.flatMap(({ name }) => name ? [name] : []);
+    const preview = await call('PreviewProjectFolders', space, name, names);
+    if (request === createStorageRequest) paintCreateStorage(preview);
+  } catch (error) {
+    if (request === createStorageRequest && view === 'create') showError(error);
+  }
 }
 
 let folderProject = '';
@@ -357,19 +437,33 @@ submitAction('space-form', async () => {
   }
   spaceDialog.close();
 });
-submitAction('host', async () => {
+el('host').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (busy) return;
+  createAttempted = true;
+  paintCreateValidation();
+  const missing = el('host').querySelector('[aria-invalid="true"]');
+  if (missing) {
+    notice();
+    missing.focus();
+    return;
+  }
+  perform(createProject);
+});
+
+async function createProject() {
   const spaceID = el('create-space').value;
   const paths = draft.flatMap(({ path }) => path ? [path] : []);
   const names = draft.flatMap(({ name }) => name ? [name] : []);
   const created = await call('CreateProjectWithFolders', spaceID, el('name').value.trim(), paths, names, binary());
+  createAttempted = false;
   draft.length = 0;
   el('host').reset();
   el('create-space').value = spaceID;
-  refreshCreateStorage();
   draftFolders();
   show('project', created.Entry.ID);
   await update(created);
-});
+}
 submitAction('join', async () => {
   const id = await call('JoinInSpace', el('join-space').value, el('code').value, binary());
   el('code').value = '';
@@ -387,7 +481,7 @@ el('sync-toggle').addEventListener('click', () => perform(async () => {
   await loadSelected();
   await loadProjects();
 }));
-el('show-project-settings').addEventListener('click', () => {
+function openProjectSettings() {
   const project = state.Entry.Project;
   const field = el('rename-project-name');
   field.setCustomValidity('');
@@ -404,7 +498,8 @@ el('show-project-settings').addEventListener('click', () => {
   controls();
   paintNotice();
   field.select();
-});
+}
+el('show-project-settings').addEventListener('click', openProjectSettings);
 projectSettings.addEventListener('close', paintNotice);
 el('rename-project-form').addEventListener('submit', (event) => {
   event.preventDefault();

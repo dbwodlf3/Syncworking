@@ -1,0 +1,98 @@
+package projects
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const MaxFolders = 12
+
+var folderIDPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,63}$")
+
+var projectIDPattern = regexp.MustCompile("^[a-f0-9]{32}$")
+
+type Project struct {
+	ID          string
+	Name        string
+	DisplayName string `json:",omitempty"`
+	Folders     []Folder
+}
+
+type Folder struct {
+	ID   string
+	Name string
+	Path string `json:",omitempty"`
+}
+
+func New(name string, paths []string) (Project, error) {
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return Project{}, err
+	}
+	project := Project{ID: hex.EncodeToString(key), Name: strings.TrimSpace(name)}
+	for i, path := range paths {
+		path = strings.TrimSpace(path)
+		project.Folders = append(project.Folders, Folder{
+			ID: fmt.Sprintf("%s-%02d", project.ID, i+1), Name: filepath.Base(path), Path: path,
+		})
+	}
+	return project, project.Validate()
+}
+
+func (project Project) Validate() error {
+	if !ValidID(project.ID) || !ValidLabel(project.Name) ||
+		(project.DisplayName != "" && !ValidLabel(project.DisplayName)) ||
+		len(project.Folders) > MaxFolders {
+		return errors.New("프로젝트 이름과 공유 폴더를 확인하세요")
+	}
+	ids := make(map[string]bool, len(project.Folders))
+	for _, folder := range project.Folders {
+		if !ValidFolderID(project.ID, folder.ID) || ids[folder.ID] || !ValidLabel(folder.Name) {
+			return errors.New("프로젝트의 폴더 ID 또는 이름이 올바르지 않습니다")
+		}
+		ids[folder.ID] = true
+	}
+	return nil
+}
+
+func ValidID(id string) bool {
+	return projectIDPattern.MatchString(id)
+}
+
+func ValidFolderID(projectID, folderID string) bool {
+	return strings.HasPrefix(folderID, projectID+"-") && folderID != projectID+"-manifest" && folderIDPattern.MatchString(folderID)
+}
+
+func ValidLabel(value string) bool {
+	return strings.TrimSpace(value) != "" && utf8.ValidString(value) &&
+		utf8.RuneCountInString(value) <= 100 && strings.IndexFunc(value, unicode.IsControl) == -1
+}
+
+func (project Project) ForSharing() Project {
+	public := project
+	public.Folders = append([]Folder(nil), project.Folders...)
+	for i := range public.Folders {
+		public.Folders[i].Path = ""
+	}
+	return public
+}
+
+func (project Project) Label() string {
+	if project.DisplayName != "" {
+		return project.DisplayName
+	}
+	return project.Name
+}
+
+func NewChangeID() (string, error) {
+	key := make([]byte, 12)
+	_, err := rand.Read(key)
+	return hex.EncodeToString(key), err
+}
