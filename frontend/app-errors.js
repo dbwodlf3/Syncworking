@@ -8,6 +8,8 @@ export const appErrors = {
   'Git 원격 저장소를 선택하세요': ['Choose a Git remote.', 'Git リモートを選択してください。', '请选择 Git 远程仓库。'],
   'Git 원격 브랜치를 확인하세요': ['Check the remote branch name.', 'リモートブランチ名を確認してください。', '请检查远程分支名称。'],
   '프로젝트 폴더를 찾을 수 없습니다': ['The project folder could not be found.', 'プロジェクトフォルダーが見つかりません。', '找不到项目文件夹。'],
+  '폴더를 열 수 없습니다. 폴더 위치를 확인하세요': ['Could not open the folder. Check its location.', 'フォルダーを開けませんでした。場所を確認してください。', '无法打开文件夹，请检查其位置。'],
+  '파일 탐색기를 열 수 없습니다': ['Could not open the file manager.', 'ファイルマネージャーを開けませんでした。', '无法打开文件管理器。'],
   '이 폴더에 Git 공동 저장소를 먼저 연결하세요': ['Connect a Git repository to this folder first.', '先にこのフォルダーに Git リポジトリを接続してください。', '请先为此文件夹关联 Git 仓库。'],
   '이 Git 작업 폴더에서 다른 작업이 실행 중입니다': ['Another Git operation is running in this checkout.', 'この作業フォルダーで別の Git 操作を実行中です。', '此工作目录中已有其他 Git 操作正在运行。'],
   'Git 작업 폴더의 브랜치나 원격 저장소가 바뀌었습니다. 연결을 확인하세요': ['The Git checkout, branch, or remote changed. Review the connection.', '作業フォルダー、ブランチ、またはリモートが変更されました。接続を確認してください。', 'Git 工作目录、分支或远程仓库已更改，请检查关联。'],

@@ -1,0 +1,58 @@
+name: PR security
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Gitleaks
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output gitleaks.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      - name: Scan commits introduced by the PR
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Load trusted scanner settings and verify the PR head is available.
+          git checkout --quiet --detach "$BASE_SHA"
+          git cat-file -e "$HEAD_SHA^{commit}"
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact=100 --ignore-gitleaks-allow \
+            --log-opts="--diff-merges=remerge $BASE_SHA..$HEAD_SHA" \
+            --report-format json --report-path - \
+            | jq -ac '.[] | {File, StartLine, RuleID, Commit}'
+
+  dependencies:
+    name: Dependency scan
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      fail-on-vuln: true
+      # Use the same rules and scan tracked manifests even if a PR ignores them.
+      scan-args: |-
+        --config=/dev/null
+        --no-call-analysis=go
+        --no-ignore
+        --recursive
+        ./
