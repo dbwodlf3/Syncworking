@@ -1,0 +1,83 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestGitFolderTransfersUsingRemote(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git is not installed")
+	}
+	root := t.TempDir()
+	run := func(path string, args ...string) {
+		t.Helper()
+		if _, err := gitOutput(context.Background(), path, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote, a, b := filepath.Join(root, "common.git"), filepath.Join(root, "A"), filepath.Join(root, "B")
+	run(root, "init", "--bare", "-b", "main", remote)
+	run(root, "clone", remote, a)
+	run(a, "config", "user.name", "SyncWorking Test")
+	run(a, "config", "user.email", "syncworking@example.test")
+	write(filepath.Join(a, "notes.txt"), "initial")
+	run(a, "add", "notes.txt")
+	run(a, "commit", "-m", "initial")
+	run(a, "push", "origin", "main")
+	run(root, "clone", remote, b)
+	other := t.TempDir()
+	makeProject := func(label, checkout string) (*Desktop, ProjectEntry) {
+		t.Helper()
+		d := &Desktop{library: t.TempDir()}
+		project, err := newProject(label, []string{checkout, other})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := ProjectEntry{ID: project.ID, Project: project, Role: "host"}
+		if err := d.registry().saveEntry(entry); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SaveGitFolder(entry.ID, project.Folders[0].ID, checkout, "origin", "main"); err != nil {
+			t.Fatal(err)
+		}
+		return d, entry
+	}
+	first, firstEntry := makeProject("A", a)
+	second, secondEntry := makeProject("B", b)
+	firstFolder, secondFolder := firstEntry.Project.Folders[0].ID, secondEntry.Project.Folders[0].ID
+	if _, err := first.PushGitFolder(firstEntry.ID, firstEntry.Project.Folders[1].ID); err == nil {
+		t.Fatal("the unconnected folder inherited another folder's Git link")
+	}
+	write(filepath.Join(a, "notes.txt"), "from A")
+	run(a, "commit", "-am", "edited on A")
+	if _, err := first.PushGitFolder(firstEntry.ID, firstFolder); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(b, "notes.txt"), "uncommitted")
+	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err == nil {
+		t.Fatal("pull accepted uncommitted changes")
+	}
+	run(b, "restore", "notes.txt")
+	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(b, "notes.txt")); err != nil || string(contents) != "from A" {
+		t.Fatalf("B checkout contents = %q, %v", contents, err)
+	}
+	if err := second.RemoveGitFolder(secondEntry.ID, secondFolder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err == nil {
+		t.Fatal("pull succeeded after the folder was disconnected")
+	}
+}

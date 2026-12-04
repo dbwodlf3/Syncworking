@@ -1,0 +1,88 @@
+name: Windows Installer release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-2025
+    env:
+      GOOS: windows
+      GOARCH: amd64
+      RELEASE_TAG: ${{ github.ref_name }}
+      PACKAGE_NAME: Syncworking-${{ github.ref_name }}-windows-amd64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+
+      - name: Test Windows build
+        run: go test -mod=readonly ./...
+
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          New-Item -ItemType Directory -Path $package | Out-Null
+          go build -mod=readonly -trimpath -tags production -ldflags "-H windowsgui -X main.releaseVersion=$env:RELEASE_TAG" -o "$package/Syncworking.exe" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item README.md $package
+
+          $syncthingVersion = 'v2.1.7'
+          $syncthingName = "syncthing-windows-amd64-$syncthingVersion"
+          $syncthingZip = Join-Path $env:RUNNER_TEMP "$syncthingName.zip"
+          $syncthingRelease = "https://github.com/syncthing/syncthing/releases"
+          Invoke-WebRequest "$syncthingRelease/download/$syncthingVersion/$syncthingName.zip" -OutFile $syncthingZip
+          $expectedHash = '3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1'
+          if ((Get-FileHash -LiteralPath $syncthingZip -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw 'Syncthing archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $syncthingZip -DestinationPath $env:RUNNER_TEMP
+          $syncthingDir = Join-Path $package 'syncthing'
+          Move-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $syncthingName) -Destination $syncthingDir
+          Set-Content -LiteralPath "$syncthingDir/SOURCE.txt" -Value "$syncthingRelease/tag/$syncthingVersion"
+
+      - name: Build and verify Windows installer
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          $version = $env:RELEASE_TAG.Substring(1)
+          $wixBin = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14/bin'
+          ./packaging/windows/Build-Msi.ps1 -Version $version -PackageDir $package -WixBin $wixBin -OutputDir $env:RUNNER_TEMP
+
+          $installer = "$package.msi"
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs/Syncworking'
+          $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Syncworking.lnk'
+          $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)." }
+          $appPath = Join-Path $installDir 'Syncworking.exe'
+          if (!(Test-Path -LiteralPath $appPath -PathType Leaf) -or !(Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
+            throw 'Syncworking or its Start Menu shortcut is missing after installation.'
+          }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+          if ($shortcut.TargetPath -ne $appPath) { throw 'The Start Menu shortcut points to the wrong executable.' }
+          & "$installDir/syncthing/syncthing.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)." }
+          if ((Test-Path -LiteralPath $appPath) -or (Test-Path -LiteralPath $shortcutPath)) {
+            throw 'Syncworking or its Start Menu shortcut remains after removal.'
+          }
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          gh release create $env:RELEASE_TAG "$package.msi" --verify-tag --generate-notes --title $env:RELEASE_TAG

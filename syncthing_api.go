@@ -1,0 +1,271 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	deviceIDPattern = regexp.MustCompile("^(?:[A-Z2-7]{7}-){7}[A-Z2-7]{7}$")
+	localHTTP       = &http.Client{
+		Timeout:       1500 * time.Millisecond,
+		Transport:     &http.Transport{},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+)
+
+type SyncStatus struct {
+	Running   bool           `json:"running"`
+	DeviceID  string         `json:"deviceId"`
+	Addresses []string       `json:"addresses"`
+	LAN       []LANAddress   `json:"lan"`
+	Peers     []Peer         `json:"peers"`
+	Folders   []FolderStatus `json:"folders"`
+	Remaining int            `json:"remaining"`
+	Error     string         `json:"error"`
+}
+
+type FolderStatus struct {
+	Name      string
+	State     string
+	Remaining int
+}
+
+type Peer struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Address   string `json:"address"`
+	Connected bool   `json:"connected"`
+}
+
+func (session *syncSession) api(method, endpoint string, data, output any) error {
+	var body io.Reader
+	if data != nil {
+		payload, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, session.url+"/rest/"+endpoint, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", session.key)
+	req.Header.Set("Content-Type", "application/json")
+	response, err := localHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode/100 != 2 {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, 256))
+		return fmt.Errorf("Syncthing API %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+	}
+	if output == nil {
+		return nil
+	}
+	return json.NewDecoder(response.Body).Decode(output)
+}
+
+func (engine *syncEngine) status() (SyncStatus, error) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.active == nil {
+		return SyncStatus{}, nil
+	}
+	select {
+	case <-engine.active.done:
+		var result SyncStatus
+		if engine.active.exitError != nil {
+			result.Error = "Syncthing 프로세스가 종료됐습니다"
+		}
+		engine.active = nil
+		return result, nil
+	default:
+		return engine.active.status()
+	}
+}
+
+func (session *syncSession) status() (SyncStatus, error) {
+	var system struct{ MyID string }
+	var links struct {
+		Connections map[string]struct{ Connected bool }
+	}
+	var devices []struct {
+		DeviceID  string
+		Name      string
+		Addresses []string
+	}
+	for _, request := range []struct {
+		endpoint string
+		output   any
+	}{
+		{"system/status", &system},
+		{"system/connections", &links}, {"config/devices", &devices},
+	} {
+		if err := session.api(http.MethodGet, request.endpoint, nil, request.output); err != nil {
+			return SyncStatus{}, err
+		}
+	}
+	result := SyncStatus{Running: true, DeviceID: system.MyID}
+	for _, expected := range session.project.Folders {
+		var stats struct {
+			State          string
+			NeedTotalItems int
+		}
+		if err := session.api(http.MethodGet, "db/status?folder="+expected.ID, nil, &stats); err != nil {
+			return SyncStatus{}, err
+		}
+		result.Folders = append(result.Folders, FolderStatus{Name: expected.Name, State: stats.State, Remaining: stats.NeedTotalItems})
+		result.Remaining += stats.NeedTotalItems
+	}
+	result.LAN = invitationAddresses()
+	for _, address := range result.LAN {
+		result.Addresses = append(result.Addresses, net.JoinHostPort(address.IP, strconv.Itoa(session.port)))
+	}
+	for _, device := range devices {
+		if device.DeviceID == system.MyID {
+			continue
+		}
+		peer := Peer{ID: device.DeviceID, Name: device.Name, Connected: links.Connections[device.DeviceID].Connected}
+		if len(device.Addresses) > 0 {
+			peer.Address = device.Addresses[0]
+		}
+		result.Peers = append(result.Peers, peer)
+	}
+	return result, nil
+}
+
+func (engine *syncEngine) pair(id, address string) (SyncStatus, error) {
+	return engine.pairFor(nil, id, address)
+}
+
+func (engine *syncEngine) pairFor(expected *syncSession, id, address string) (SyncStatus, error) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	session := engine.active
+	if session == nil || (expected != nil && session != expected) {
+		return SyncStatus{}, errors.New("먼저 동기화를 시작하세요")
+	}
+	id = strings.ToUpper(strings.TrimSpace(id))
+	if !deviceIDPattern.MatchString(id) {
+		return SyncStatus{}, errors.New("상대 장치의 Device ID를 확인하세요")
+	}
+	endpoint, err := peerEndpoint(address, session.port)
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	var system struct{ MyID string }
+	if err := session.api(http.MethodGet, "system/status", nil, &system); err != nil {
+		return SyncStatus{}, err
+	}
+	if system.MyID == id {
+		return SyncStatus{}, errors.New("다른 장치의 Device ID를 입력하세요")
+	}
+
+	var devices []map[string]any
+	if err := session.api(http.MethodGet, "config/devices", nil, &devices); err != nil {
+		return SyncStatus{}, err
+	}
+	var device map[string]any
+	for _, candidate := range devices {
+		if candidate["deviceID"] == id {
+			device = candidate
+			break
+		}
+	}
+	if device == nil {
+		if err := session.api(http.MethodGet, "config/defaults/device", nil, &device); err != nil {
+			return SyncStatus{}, err
+		}
+	}
+	device["deviceID"] = id
+	device["addresses"] = []string{endpoint}
+
+	updates, err := session.foldersWithPeer(id)
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	if err := session.api(http.MethodPost, "config/devices", device, nil); err != nil {
+		return SyncStatus{}, err
+	}
+	if err := session.api(http.MethodPut, "config/folders", updates, nil); err != nil {
+		return SyncStatus{}, err
+	}
+	return session.status()
+}
+
+func peerEndpoint(address string, defaultPort int) (string, error) {
+	address = strings.TrimPrefix(strings.TrimSpace(address), "tcp://")
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		host, port = address, strconv.Itoa(defaultPort)
+	}
+	ip := net.ParseIP(host)
+	portNumber, portErr := strconv.Atoi(port)
+	if ip == nil || ip.To4() == nil || portErr != nil || portNumber < 1 || portNumber > 65535 {
+		return "", errors.New("상대 PC의 IPv4 주소와 포트를 확인하세요")
+	}
+	return "tcp://" + net.JoinHostPort(host, port), nil
+}
+
+func (session *syncSession) foldersWithPeer(id string) ([]map[string]json.RawMessage, error) {
+	folders, err := session.readFolders()
+	if err != nil {
+		return nil, err
+	}
+	if len(folders) == 0 {
+		return nil, errors.New("공유할 프로젝트 폴더가 없습니다")
+	}
+	updates := make([]map[string]json.RawMessage, 0, len(folders))
+	for _, folder := range folders {
+		var members []map[string]any
+		if err := json.Unmarshal(folder["devices"], &members); err != nil {
+			return nil, err
+		}
+		found := false
+		for _, member := range members {
+			if password, _ := member["encryptionPassword"].(string); password != "" {
+				return nil, errors.New("프로젝트 폴더가 별도 저장 암호화를 사용합니다")
+			}
+			member["encryptionPassword"] = ""
+			found = found || member["deviceID"] == id
+		}
+		if !found {
+			members = append(members, map[string]any{"deviceID": id, "encryptionPassword": ""})
+		}
+		folder["devices"], err = json.Marshal(members)
+		if err != nil {
+			return nil, err
+		}
+		updates = append(updates, folder)
+	}
+	return updates, nil
+}
+
+func (engine *syncEngine) revoke(id string) error {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	session := engine.active
+	if session == nil || !deviceIDPattern.MatchString(id) {
+		return errors.New("접근을 해제할 기기를 확인하세요")
+	}
+	var system struct{ MyID string }
+	if err := session.api(http.MethodGet, "system/status", nil, &system); err != nil {
+		return err
+	}
+	if id == system.MyID {
+		return errors.New("이 PC의 접근 권한은 해제할 수 없습니다")
+	}
+	return session.api(http.MethodDelete, "config/devices/"+id, nil, nil)
+}

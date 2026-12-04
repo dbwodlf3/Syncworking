@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SyncWorking</title>
+  <link rel="icon" type="image/png" href="./icon.png">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <div id="titlebar" class="titlebar" hidden>
+    <button id="show-help" type="button" class="titlebar-help" aria-haspopup="dialog" aria-controls="help-dialog" data-i18n="help">도움말</button>
+    <div id="titlebar-drag" class="titlebar-drag"></div>
+    <div class="window-controls" role="group" aria-label="창 제어" data-i18n-aria-label="windowControls">
+      <button id="window-minimise" type="button" aria-label="최소화" data-i18n-aria-label="minimise" title="최소화" data-i18n-title="minimise">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
+      </button>
+      <button id="window-maximise" type="button" aria-label="최대화" data-i18n-aria-label="maximise" title="최대화" data-i18n-title="maximise">
+        <svg class="maximise-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9"/></svg>
+        <svg class="restore-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4.5v-2h7v7h-2m-8-4h7v8h-7z"/></svg>
+      </button>
+      <button id="window-close" type="button" aria-label="트레이로 숨기기" data-i18n-aria-label="hideToTray" title="트레이로 숨기기" data-i18n-title="hideToTray">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="app-shell">
+    <nav class="dock" aria-label="빠른 작업" data-i18n-aria-label="quickActions">
+      <button id="show-welcome" type="button" class="dock-button" aria-label="홈" data-i18n-aria-label="home" title="홈" data-i18n-title="home">
+        <img src="./icon.png" width="28" height="28" alt="">
+      </button>
+      <button id="toggle-sidebar" type="button" class="dock-button" aria-controls="workspace-sidebar" aria-expanded="true" aria-keyshortcuts="Control+B" aria-label="사이드바 접기" title="사이드바 접기 (Ctrl+B)">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg>
+      </button>
+      <div class="dock-divider"></div>
+      <button id="show-create" type="button" class="dock-button" data-panel="create" aria-controls="create-panel" aria-label="새 프로젝트" data-i18n-aria-label="newProject" title="새 프로젝트" data-i18n-title="newProject">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button id="show-join" type="button" class="dock-button" data-panel="join" aria-controls="join-panel" aria-label="코드로 참여" data-i18n-aria-label="joinWithCode" title="코드로 참여" data-i18n-title="joinWithCode">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12m-4-4 4 4-4 4M10 5h9a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-9"/></svg>
+      </button>
+      <button id="show-settings" type="button" class="dock-button" aria-controls="settings-page" aria-label="설정" data-i18n-aria-label="settings" title="설정" data-i18n-title="settings">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.5-2.1 1.2-2.5-.7-2 3.5 1.8 1.8v2.4l-1.8 1.8 2 3.5 2.5-.7 2.1 1.2.6 2.5h4l.6-2.5 2.1-1.2 2.5.7 2-3.5-1.8-1.8v-2.4l1.8-1.8-2-3.5-2.5.7-2.1-1.2L14 3z"/><circle cx="12" cy="12.5" r="3"/></svg>
+      </button>
+    </nav>
+    <div id="workspace-shell" class="shell">
+      <div class="sidebar-slot">
+        <aside id="workspace-sidebar">
+          <p class="sidebar-name">SyncWorking</p>
+          <nav aria-label="프로젝트 스페이스" data-i18n-aria-label="projectSpaces">
+            <div class="space-heading">
+              <h2 data-i18n="projectSpaces">프로젝트 스페이스</h2>
+              <button type="button" id="add-space" class="secondary space-action" aria-haspopup="dialog" aria-label="새 프로젝트 스페이스" title="새 프로젝트 스페이스" data-i18n-aria-label="newProjectSpace" data-i18n-title="newProjectSpace">+</button>
+            </div>
+            <ul id="projects"></ul>
+            <p id="empty-projects" hidden data-i18n="noProjects">등록된 프로젝트가 없습니다.</p>
+          </nav>
+        </aside>
+      </div>
+
+      <main>
+        <section id="direct-inbox" class="inbox" hidden>
+          <h2 data-i18n="receivedInvites">받은 프로젝트 초대</h2>
+          <ul id="direct-invitations" class="records" aria-live="polite"></ul>
+        </section>
+        <section id="welcome" class="welcome">
+          <h1 data-i18n="projects">프로젝트</h1>
+          <p data-i18n="welcome">PC 간에 공유할 폴더를 선택하고 프로젝트별로 동기화하세요.</p>
+          <div class="welcome-actions">
+            <button type="button" data-panel="create" aria-controls="create-panel">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span><strong data-i18n="newProject">새 프로젝트</strong><small data-i18n="createHint">이 PC에서 공유할 폴더를 선택합니다.</small></span>
+            </button>
+            <button type="button" data-panel="join" aria-controls="join-panel">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12m-4-4 4 4-4 4M10 5h9a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-9"/></svg>
+              <span><strong data-i18n="joinWithCode">코드로 참여</strong><small data-i18n="joinHint">받은 연결 코드를 입력합니다.</small></span>
+            </button>
+          </div>
+        </section>
+        <section id="create-panel" aria-labelledby="create-title" hidden>
+          <h1 id="create-title" data-i18n="newProject">새 프로젝트</h1>
+          <form id="host">
+            <div class="create-fields">
+              <div>
+                <label for="name" data-i18n="projectName">프로젝트 이름</label>
+                <input id="name" required maxlength="100" placeholder="예: BlueBird" data-i18n-placeholder="projectExample">
+              </div>
+              <div>
+                <label for="create-space" data-i18n="projectSpace">프로젝트 스페이스</label>
+                <select id="create-space" required></select>
+              </div>
+            </div>
+            <section class="create-folders" aria-labelledby="create-folders-title">
+              <div class="section-header">
+                <h2 id="create-folders-title" data-i18n="foldersToShare">공유할 폴더</h2>
+                <button type="button" id="choose-folder" class="secondary" aria-haspopup="dialog" aria-controls="add-folder-dialog">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  <span data-i18n="addFolder">폴더 추가</span>
+                </button>
+              </div>
+              <div class="create-folder-list">
+                <p id="create-folders-empty">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                  <span data-i18n="firstSharedFolder">새 폴더를 만들거나 기존 폴더를 연결하세요.</span>
+                </p>
+                <ul id="selected-folders" class="records" hidden></ul>
+              </div>
+            </section>
+            <div class="create-storage">
+              <p data-i18n="newFolderLocation">새 폴더 저장 위치</p>
+              <p id="create-storage-default" data-i18n="projectStorageDefault">Syncworking / 스페이스 / 프로젝트</p>
+              <p id="create-storage-path" class="path" hidden></p>
+            </div>
+          </form>
+          <footer class="create-footer">
+            <p id="create-notice" class="notice" aria-live="polite" hidden></p>
+            <button type="submit" form="host" id="create-project" data-i18n="createProject" disabled>프로젝트 만들기</button>
+          </footer>
+        </section>
+        <section id="join-panel" hidden>
+          <h1 data-i18n="joinProject">프로젝트에 참여</h1>
+          <form id="join">
+            <label for="join-space" data-i18n="projectSpace">프로젝트 스페이스</label>
+            <select id="join-space" required></select>
+            <label for="code" data-i18n="connectionCode">연결 코드</label>
+            <div class="input-row">
+              <input id="code" required placeholder="SW2-…" spellcheck="false" autocomplete="off">
+              <button type="submit" data-i18n="requestToJoin">참여 요청</button>
+            </div>
+          </form>
+        </section>
+        <section id="waiting" hidden>
+          <div class="section-header">
+            <h1 data-i18n="waitingApproval">승인 대기</h1>
+            <button id="cancel" type="button" class="secondary" data-i18n="cancelWaiting">대기 취소</button>
+          </div>
+          <p data-i18n="verifyDeviceId">Manager가 확인할 내 장치 ID</p>
+          <p class="path" id="waiting-id"></p>
+          <div id="guest-approval" class="pending" hidden>
+            <p data-i18n="giveApprovalCode">아래 두 자리 승인 코드를 초대를 보낸 사람에게 알려주세요.</p>
+            <p id="guest-approval-code" class="path"></p>
+          </div>
+        </section>
+        <div id="project" hidden>
+          <header class="project-header">
+            <div class="project-title">
+              <p id="project-space-name"></p>
+              <h1 id="project-name"></h1>
+            </div>
+            <div class="project-header-actions">
+              <div class="run-controls">
+                <button id="show-project-activity" type="button" class="secondary" aria-haspopup="dialog" aria-controls="project-activity-dialog" data-i18n="projectActivity">파일 활동</button>
+                <button id="project-file-conflicts" type="button" class="secondary conflict-badge" aria-haspopup="dialog" hidden></button>
+                <button type="button" id="sync-toggle">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="6"/>
+                  </svg>
+                  <span id="sync-toggle-label">동기화 시작</span>
+                </button>
+              </div>
+              <button type="button" id="show-project-settings" class="secondary" aria-haspopup="dialog" aria-controls="project-settings-dialog" aria-label="프로젝트 설정" title="프로젝트 설정" data-i18n-aria-label="projectSettings" data-i18n-title="projectSettings">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.5-2.1 1.2-2.5-.7-2 3.5 1.8 1.8v2.4l-1.8 1.8 2 3.5 2.5-.7 2.1 1.2.6 2.5h4l.6-2.5 2.1-1.2 2.5.7 2-3.5-1.8-1.8v-2.4l1.8-1.8-2-3.5-2.5.7-2.1-1.2L14 3z"/><circle cx="12" cy="12.5" r="3"/></svg>
+              </button>
+            </div>
+          </header>
+          <div class="project-overview">
+            <section aria-labelledby="folders-title">
+              <div class="section-header">
+                <h2 id="folders-title" class="project-section-title">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                  <span data-i18n="projectFolders">프로젝트 폴더</span>
+                </h2>
+              </div>
+              <p id="empty-folders" class="project-empty" hidden data-i18n="noFolders">이 프로젝트에 공유 폴더가 없습니다.</p>
+              <ul id="active-folders" class="records"></ul>
+            </section>
+            <section aria-labelledby="members-title">
+              <div class="section-header">
+                <h2 class="project-section-title">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+                  <span id="members-title" data-i18n="projectDevices">참여 기기</span>
+                </h2>
+              </div>
+              <p id="empty-members" class="project-empty" hidden></p>
+              <ul id="peers" class="records"></ul>
+            </section>
+          </div>
+        </div>
+        <dialog id="add-folder-dialog" aria-labelledby="add-folder-title">
+          <h2 id="add-folder-title" data-i18n="addFolder">폴더 추가</h2>
+          <p data-i18n="projectStorageHint">새 공유 폴더는 Syncworking / 프로젝트 스페이스 / 프로젝트 아래에 만들어집니다.</p>
+          <p id="folder-storage-path" class="path storage-hint" hidden></p>
+          <form id="add-folder-form">
+            <label for="new-folder-name" data-i18n="folderName">폴더 이름</label>
+            <input id="new-folder-name" maxlength="100" required autofocus>
+            <p id="add-folder-notice" class="notice" aria-live="polite" hidden></p>
+            <div class="actions">
+              <button type="button" id="link-existing-folder" class="secondary" data-i18n="linkExistingFolder">기존 폴더 연결</button>
+              <button type="button" id="cancel-add-folder" class="secondary" data-i18n="cancel">취소</button>
+              <button type="submit" data-i18n="newSharedFolder">새 폴더 만들기</button>
+            </div>
+          </form>
+          <p class="storage-hint" data-i18n="linkedFolderHint">기존 폴더를 연결하면 현재 위치에서 공유합니다.</p>
+        </dialog>
+        <dialog id="space-dialog" aria-labelledby="space-dialog-title">
+          <h2 id="space-dialog-title"></h2>
+          <form id="space-form">
+            <label for="space-name" data-i18n="projectSpaceName">프로젝트 스페이스 이름</label>
+            <input id="space-name" maxlength="100" required autofocus>
+            <p id="space-notice" class="notice" aria-live="polite" hidden></p>
+            <div class="actions">
+              <button type="button" id="cancel-space" class="secondary" data-i18n="cancel">취소</button>
+              <button type="submit" data-i18n="save">저장</button>
+            </div>
+          </form>
+        </dialog>
+        <dialog id="project-activity-dialog" aria-labelledby="project-activity-title">
+          <h2 id="project-activity-title" data-i18n="projectActivity">파일 활동</h2>
+          <p data-i18n="projectActivityDescription">각 PC가 감지한 파일 변경을 프로젝트 참여자와 공유합니다. PC마다 같은 파일은 한 번으로 집계합니다.</p>
+          <label for="project-activity-range" data-i18n="activityRange">기간</label>
+          <div class="input-row">
+            <select id="project-activity-range">
+              <option value="7" data-i18n="activityWeek">최근 7일</option>
+              <option value="30" data-i18n="activityMonth">최근 30일</option>
+              <option value="0" data-i18n="activityAll">전체 기간</option>
+            </select>
+            <button type="button" id="refresh-project-activity" class="secondary" data-i18n="activityRefresh">새로고침</button>
+          </div>
+          <p id="project-activity-status" role="status"></p>
+          <div id="project-activity-results"></div>
+          <form method="dialog" class="actions">
+            <button type="button" id="copy-project-activity" class="secondary" data-i18n="activityCopy">CSV 복사</button>
+            <button type="submit" data-i18n="close">닫기</button>
+          </form>
+        </dialog>
+        <p id="notice" class="notice" aria-live="polite" hidden></p>
+        <template id="managed-folder-row">
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            <div><strong></strong><small></small></div>
+            <div class="managed-folder-actions">
+              <button type="button" class="secondary" data-i18n="gitRepository" aria-haspopup="dialog">Git 공동 저장소</button>
+              <button type="button" class="dialog-icon-action">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm6 6h6"/></svg>
+              </button>
+            </div>
+          </li>
+        </template>
+        <dialog id="git-folder-dialog" aria-labelledby="git-folder-title">
+          <h2 id="git-folder-title" data-i18n="gitRepository">Git 공동 저장소</h2>
+          <p id="git-folder-name"></p>
+          <form id="git-folder-form">
+            <label for="git-checkout-path" data-i18n="gitCheckout">로컬 Git 작업 폴더</label>
+            <div class="input-row">
+              <input id="git-checkout-path" readonly>
+              <button id="choose-git-checkout" type="button" class="secondary" data-i18n="chooseFolder">폴더 선택</button>
+            </div>
+            <label for="git-remote" data-i18n="gitRemote">원격 저장소</label>
+            <select id="git-remote" required></select>
+            <label for="git-remote-branch" data-i18n="gitRemoteBranch">원격 브랜치</label>
+            <input id="git-remote-branch" required autocomplete="off">
+            <p id="git-local-branch"></p>
+            <p id="git-folder-notice" class="notice" role="status" hidden></p>
+            <div class="actions">
+              <button id="save-git-folder" type="submit" data-i18n="save">저장</button>
+              <button id="remove-git-folder" type="button" class="secondary" data-i18n="disconnectGit">연결 해제</button>
+            </div>
+          </form>
+          <div class="actions" id="git-transfer">
+            <button id="git-pull" type="button" class="secondary" data-i18n="gitPull">커밋 가져오기</button>
+            <button id="git-push" type="button" class="secondary" data-i18n="gitPush">커밋 보내기</button>
+          </div>
+          <form method="dialog" class="actions">
+            <button class="secondary" autofocus data-i18n="close">닫기</button>
+          </form>
+        </dialog>
+        <dialog id="file-conflicts-dialog" aria-labelledby="file-conflicts-title">
+          <h2 id="file-conflicts-title" data-i18n="fileConflicts">파일 충돌</h2>
+          <p id="conflict-project-name"></p>
+          <p id="no-file-conflicts" role="status" data-i18n="noFileConflicts" hidden>남은 충돌 사본이 없습니다.</p>
+          <p id="file-conflict-error" class="notice" role="alert" hidden></p>
+          <ul id="file-conflict-list" class="records"></ul>
+          <form method="dialog" class="actions">
+            <button class="secondary" autofocus data-i18n="close">닫기</button>
+          </form>
+        </dialog>
+        <dialog id="conflict-detail-dialog" aria-labelledby="conflict-detail-title">
+          <h2 id="conflict-detail-title"></h2>
+          <ul id="conflict-detail-files" class="records"></ul>
+          <p id="conflict-detail-message" role="status" hidden></p>
+          <div id="conflict-detail-content"></div>
+          <form method="dialog" class="actions">
+            <button class="secondary" autofocus data-i18n="close">닫기</button>
+          </form>
+        </dialog>
+        <dialog id="project-settings-dialog" class="project-dialog" aria-labelledby="project-settings-title">
+          <form method="dialog" class="project-dialog-header">
+            <h2 id="project-settings-title" data-i18n="projectSettings">프로젝트 설정</h2>
+            <button id="close-project-settings" class="dialog-icon-action" aria-label="닫기" title="닫기" data-i18n-aria-label="close" data-i18n-title="close">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </form>
+          <form id="rename-project-form">
+            <label for="project-settings-space" data-i18n="projectSpace">프로젝트 스페이스</label>
+            <select id="project-settings-space" required></select>
+            <label for="rename-project-name" data-i18n="projectName">프로젝트 이름</label>
+            <input id="rename-project-name" required maxlength="100" autofocus>
+          </form>
+          <p id="project-settings-notice" class="notice" aria-live="polite" hidden></p>
+          <section class="project-settings-section" aria-labelledby="project-settings-folders-title">
+            <div class="section-header">
+              <h3 id="project-settings-folders-title" data-i18n="projectFolders">프로젝트 폴더</h3>
+              <span id="folders-sync-status" class="project-settings-meta" hidden data-i18n="syncStopped">동기화 꺼짐</span>
+            </div>
+            <p id="settings-storage-path" class="path storage-hint" hidden></p>
+            <div class="folder-management-list">
+              <ul id="managed-folders"></ul>
+              <button id="add-folder" type="button" class="icon-button">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v6m-3-3h6"/></svg>
+                <span data-i18n="addFolder">폴더 추가</span>
+              </button>
+            </div>
+            <p id="folder-add-sync-hint" data-i18n="folderAddSyncHint" hidden>지금 추가한 폴더는 동기화를 시작하면 공유됩니다.</p>
+          </section>
+          <section id="project-settings-members" class="project-settings-section" aria-labelledby="project-settings-members-title" hidden>
+            <div class="section-header">
+              <h3 id="project-settings-members-title">
+                <span data-i18n="projectDevices">참여 기기</span>
+                <span id="managed-peer-count" class="project-settings-meta" hidden></span>
+              </h3>
+              <button id="toggle-invite" type="button" class="secondary icon-button" aria-expanded="false" aria-controls="invite">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path class="expand-stroke" d="M12 5v14"/></svg>
+                <span data-i18n="invitePC">PC 초대</span>
+              </button>
+            </div>
+            <p id="empty-managed-peers" class="project-settings-meta" data-i18n="noProjectDevices" hidden>없음</p>
+            <ul id="managed-peers" class="records"></ul>
+            <div id="pending" class="pending" hidden>
+              <p id="request-name"></p>
+              <p class="path" id="request-id"></p>
+              <div id="host-approval" hidden>
+                <label for="host-approval-code" data-i18n="requesterCode">상대 PC 화면의 두 자리 승인 코드</label>
+                <input id="host-approval-code" type="text" inputmode="numeric" pattern="[0-9]{2}" maxlength="2" autocomplete="off" placeholder="00">
+              </div>
+              <div class="actions">
+                <button id="approve" type="button" data-i18n="approveEditing">편집 권한 승인</button>
+                <button id="deny" type="button" class="secondary" data-i18n="decline">거절</button>
+              </div>
+            </div>
+            <div id="sent-invitation" class="pending" hidden>
+              <p id="sent-invitation-name" role="status"></p>
+              <p id="sent-invitation-expiry"></p>
+              <div class="actions"><button type="button" id="cancel-direct-invitation" class="secondary" data-i18n="cancelInvite">초대 취소</button></div>
+            </div>
+            <div id="invite" class="invite-options" hidden>
+              <div class="invite-method">
+                <form id="issue">
+                  <h3 data-i18n="inviteByCode">연결 코드로 초대</h3>
+                  <label for="lan" data-i18n="lanAddress">상대 PC가 접속할 내 네트워크 주소</label>
+                  <div class="input-row">
+                    <select id="lan" required></select>
+                    <button type="submit" id="issue-button" data-i18n="createCode">연결 코드 만들기</button>
+                  </div>
+                </form>
+                <div id="invitation" class="pending" hidden>
+                  <label for="issued-code" data-i18n="projectCode">프로젝트 연결 코드</label>
+                  <div class="input-row">
+                    <input id="issued-code" readonly>
+                    <button id="copy" class="secondary" type="button" data-i18n="copy">복사</button>
+                  </div>
+                  <p class="project-settings-meta code-limits">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+                    <span data-i18n="codeExpiry">기기 1대 · 10분 후 만료</span>
+                  </p>
+                </div>
+              </div>
+              <div id="direct-invite" class="invite-method" hidden>
+                <h3 data-i18n="directInvite">주변 기기에 직접 초대</h3>
+                <ul id="direct-targets" class="records"></ul>
+              </div>
+            </div>
+          </section>
+          <footer class="actions project-settings-actions">
+            <button type="button" id="remove-project" class="secondary danger" aria-haspopup="dialog" data-i18n="removeProject">프로젝트 제거</button>
+            <button type="submit" form="rename-project-form" data-i18n="save">저장</button>
+          </footer>
+        </dialog>
+        <dialog id="remove-project-dialog" aria-labelledby="remove-project-title">
+          <h2 id="remove-project-title" data-i18n="removeProject">프로젝트 제거</h2>
+          <p id="remove-project-description"></p>
+          <p data-i18n="removalEffect">이 PC의 동기화가 중지되고 프로젝트가 목록에서 제거됩니다. 공유 폴더와 파일은 그대로 남습니다.</p>
+          <p id="remove-project-notice" class="notice" aria-live="polite" hidden></p>
+          <form id="remove-project-form" class="actions">
+            <button id="cancel-remove-project" type="button" class="secondary" autofocus data-i18n="cancel">취소</button>
+            <button type="submit" class="danger" data-i18n="remove">제거</button>
+          </form>
+        </dialog>
+      </main>
+    </div>
+    <div id="settings-page" class="settings-page" hidden>
+      <div class="settings-sidebar">
+        <button id="close-settings" type="button" class="settings-back">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg>
+          <span data-i18n="backToProjects">프로젝트로 돌아가기</span>
+        </button>
+        <h1 id="settings-title" data-i18n="settings">설정</h1>
+        <nav class="settings-nav" aria-labelledby="settings-title">
+          <button type="button" aria-controls="settings-general" aria-current="page">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--rail)"/><circle cx="15" cy="17" r="2.5" fill="var(--rail)"/></svg>
+            <span data-i18n="generalSettings">일반</span>
+          </button>
+          <button type="button" aria-controls="settings-device">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4m-4 0h8"/></svg>
+            <span data-i18n="deviceCategory">기기</span>
+          </button>
+          <button type="button" aria-controls="settings-sync">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9a7.5 7.5 0 0 0-12-3L4 9m0-5v5h5m-4 6a7.5 7.5 0 0 0 12 3l3-3m0 5v-5h-5"/></svg>
+            <span data-i18n="syncCategory">동기화</span>
+          </button>
+        </nav>
+      </div>
+      <main class="settings-main" aria-labelledby="settings-title">
+        <div class="settings-content">
+          <div class="settings-search" role="search">
+            <label class="settings-search-field" for="settings-query">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4 4"/></svg>
+              <input type="search" id="settings-query" autocomplete="off" aria-label="설정 검색" placeholder="설정 검색" data-i18n-aria-label="searchSettings" data-i18n-placeholder="searchSettings">
+            </label>
+            <button type="button" id="clear-settings-query" aria-label="검색어 지우기" title="검색어 지우기" data-i18n-aria-label="clearSettingsSearch" data-i18n-title="clearSettingsSearch" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg>
+            </button>
+          </div>
+          <p id="settings-notice" class="notice" aria-live="polite" hidden></p>
+          <p id="settings-empty" class="settings-empty" role="status" hidden></p>
+          <section id="settings-general" class="settings-section" aria-labelledby="settings-general-title">
+            <h2 id="settings-general-title" data-i18n="generalSettings">일반</h2>
+            <div class="settings-row">
+              <div class="settings-copy">
+                <label for="ui-language" data-i18n="language">언어</label>
+                <p id="ui-language-description" data-i18n="languageDescription">메뉴와 알림에 표시할 언어를 선택합니다.</p>
+              </div>
+              <select id="ui-language" aria-describedby="ui-language-description">
+                <option value="ko" lang="ko">한국어</option>
+                <option value="en" lang="en">English</option>
+                <option value="ja" lang="ja">日本語</option>
+                <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+              </select>
+            </div>
+            <div id="app-update-settings" class="settings-row" hidden>
+              <div class="settings-copy">
+                <h3 data-i18n="appUpdate">앱 업데이트</h3>
+                <p id="update-current-version"></p>
+                <p id="update-status" role="status" hidden></p>
+              </div>
+              <button id="check-update" class="secondary" type="button" aria-haspopup="dialog" aria-controls="update-dialog" data-i18n="checkUpdate">업데이트 확인</button>
+            </div>
+          </section>
+          <section id="settings-device" class="settings-section" aria-labelledby="settings-device-title" hidden>
+            <h2 id="settings-device-title" data-i18n="deviceCategory">기기</h2>
+            <div class="settings-row">
+              <div class="settings-copy">
+                <h3 data-i18n="myDevice">내 기기</h3>
+                <p data-i18n="myDeviceDescription">다른 PC에 표시할 기기 이름을 설정합니다.</p>
+                <small id="nearby-self"></small>
+              </div>
+              <details id="nearby-name-settings" hidden>
+                <summary data-i18n="editMyName">내 이름 설정</summary>
+                <form id="nearby-name-form">
+                  <label for="nearby-name" data-i18n="displayName">표시 이름</label>
+                  <div class="input-row">
+                    <input id="nearby-name" maxlength="100" autocomplete="off" placeholder="비우면 컴퓨터 이름 사용" data-i18n-placeholder="defaultDeviceName">
+                    <button class="secondary" type="submit" data-i18n="save">저장</button>
+                  </div>
+                  <small id="nearby-name-error" role="status"></small>
+                </form>
+              </details>
+            </div>
+            <div class="settings-row settings-row-list">
+              <div class="settings-copy">
+                <h3 data-i18n="nearbyDevices">주변 기기</h3>
+                <p data-i18n="nearbyDescription">같은 로컬 네트워크에서 SyncWorking을 실행 중인 PC를 확인합니다.</p>
+              </div>
+              <p id="nearby-status" role="status"></p>
+              <ul id="nearby-devices"></ul>
+              <ul id="nearby-warnings" aria-live="polite"></ul>
+            </div>
+          </section>
+          <section id="settings-sync" class="settings-section" aria-labelledby="settings-sync-title" hidden>
+            <h2 id="settings-sync-title" data-i18n="syncCategory">동기화</h2>
+            <div class="settings-row settings-row-list">
+              <div class="settings-copy">
+                <label for="binary" data-i18n="executablePath">실행 파일 경로</label>
+                <p id="binary-description" data-i18n="binaryDescription">파일 동기화에 사용할 Syncthing 2.x의 위치를 지정합니다. 비워 두면 자동으로 찾습니다.</p>
+              </div>
+              <div class="input-row">
+                <input id="binary" aria-describedby="binary-description" placeholder="자동 검색" data-i18n-placeholder="autoDetect">
+                <button type="button" id="choose-binary" class="secondary" data-i18n="chooseFile">파일 선택</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-versions update-instructions">
+    <h2 id="update-title" data-i18n="confirmUpdateTitle">설치 파일을 다운로드할까요?</h2>
+    <p id="update-versions"></p>
+    <p id="update-instructions" data-i18n="confirmUpdateInstructions">기본 브라우저에서 공식 GitHub 설치 파일을 다운로드합니다. 다운로드가 끝나면 트레이 메뉴에서 SyncWorking을 종료하고 받은 MSI 파일을 직접 실행하세요.</p>
+    <form method="dialog" class="actions">
+      <button class="secondary" value="cancel" autofocus data-i18n="cancel">취소</button>
+      <button id="confirm-update" type="button" data-i18n="confirmUpdateDownload">다운로드 확인</button>
+    </form>
+  </dialog>
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <h2 id="help-title" data-i18n="help">도움말</h2>
+    <p data-i18n="sidebarShortcutHelp">Ctrl+B로 프로젝트 사이드바를 접거나 펼칠 수 있습니다.</p>
+    <p data-i18n="trayHelp">창을 닫으면 SyncWorking이 시스템 트레이로 숨겨집니다. 앱을 종료하려면 트레이 메뉴에서 ‘종료’를 선택하세요.</p>
+    <form method="dialog" class="actions"><button class="secondary" autofocus data-i18n="close">닫기</button></form>
+  </dialog>
+  <section id="invite-popup" aria-labelledby="invite-popup-title" hidden>
+    <div class="section-header">
+      <h2 id="invite-popup-title" data-i18n="newInvite">새 프로젝트 초대</h2>
+      <button id="dismiss-invite-popup" type="button" class="secondary" aria-label="초대 알림 닫기" data-i18n-aria-label="dismissInvite" data-i18n="close">닫기</button>
+    </div>
+    <p id="invite-popup-message" role="status"></p>
+    <div class="actions">
+      <button id="accept-invite-popup" type="button" data-i18n="accept">수락</button>
+      <button id="decline-invite-popup" type="button" class="secondary" data-i18n="decline">거절</button>
+    </div>
+  </section>
+</body>
+</html>
