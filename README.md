@@ -24,6 +24,6 @@ On Windows builds that include the guide, the installed copy is at `%LOCALAPPDAT
 
 ## License
 
-Syncworking's own code and documentation are available under the [MIT License](LICENSE). Third-party libraries carry their own licenses. [구성 요소별 라이선스 안내 (한국어)](LICENSES.md) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+Syncworking's own code and documentation are available under the [MIT License](LICENSE). Third-party libraries carry their own licenses. [Licenses by component](LICENSES.md) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
 
 The Windows installer bundles Syncthing as a separate executable under the Mozilla Public License 2.0. The installed `syncthing/` folder includes its license, its author list, and a `SOURCE.txt` link to the source for the bundled version. [Syncthing license](https://github.com/syncthing/syncthing/blob/main/LICENSE)
