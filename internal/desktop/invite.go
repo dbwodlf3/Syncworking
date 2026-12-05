@@ -112,6 +112,24 @@ func issueCertificate(private crypto.Signer, expires time.Time, usage ...x509.Ex
 	return tls.Certificate{Certificate: [][]byte{certificate}, PrivateKey: private}, hex.EncodeToString(digest[:]), nil
 }
 
+func verifyInvitationPeer(usage x509.ExtKeyUsage, matchesPin func(*x509.Certificate) bool) func(tls.ConnectionState) error {
+	return func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errors.New("초대 연결에 상대 PC의 인증서가 없습니다")
+		}
+		leaf := state.PeerCertificates[0]
+		if !matchesPin(leaf) {
+			return errors.New("상대 PC의 인증서가 초대 정보와 일치하지 않습니다")
+		}
+		// Invitation certificates are self-signed and have no hostname. Trust only
+		// the matched leaf and let X.509 check its validity, usage and extensions.
+		roots := x509.NewCertPool()
+		roots.AddCert(leaf)
+		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{usage}})
+		return err
+	}
+}
+
 func (engine *syncEngine) invite(host string, port int) (*invitation, InvitationResult, error) {
 	return engine.makeInvitation(host, port, false)
 }
@@ -383,21 +401,12 @@ func (code connectionCode) postAdmission(path string, request joinRequest) (*htt
 	tlsConfig := &tls.Config{
 		MinVersion:       tls.VersionTLS13,
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
-		// The invitation authenticates the temporary server via its exact certificate hash.
+		// VerifyConnection authenticates the temporary server with the fingerprint in the code.
 		InsecureSkipVerify: true,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("연결 코드 인증서가 없습니다")
-			}
-			certificate := state.PeerCertificates[0]
-			hash := sha256.Sum256(certificate.Raw)
-			now := time.Now()
-			if hex.EncodeToString(hash[:]) != code.Fingerprint ||
-				now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
-				return errors.New("상대 PC의 인증서가 연결 코드와 일치하지 않습니다")
-			}
-			return nil
-		},
+		VerifyConnection: verifyInvitationPeer(x509.ExtKeyUsageServerAuth, func(leaf *x509.Certificate) bool {
+			hash := sha256.Sum256(leaf.Raw)
+			return hex.EncodeToString(hash[:]) == code.Fingerprint
+		}),
 	}
 	transport := &http.Transport{TLSClientConfig: tlsConfig, DisableKeepAlives: true}
 	client := &http.Client{

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -103,22 +104,22 @@ func TestDirectInviteDeliversOnlyToDiscoveredIdentity(t *testing.T) {
 		Token: base64.RawURLEncoding.EncodeToString(make([]byte, 24)), Expires: now.Add(5 * time.Minute).Unix(),
 		VerifyGuest: true,
 	}
-	send := func() error {
+	send := func(clientCert tls.Certificate) error {
 		raw, err := json.Marshal(code)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		conn, err := dialDirectInbox(address, recipient.self.ID, cert)
+		conn, err := dialDirectInbox(address, recipient.self.ID, clientCert)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		defer conn.Close()
 		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		return deliverDirectOffer(conn, address, directOffer{Project: "프로젝트", Code: codePrefix + base64.RawURLEncoding.EncodeToString(raw)})
 	}
-	if err := send(); err == nil || len(inbox.list()) != 0 {
+	if err := send(cert); err == nil || len(inbox.list()) != 0 {
 		t.Fatal("accepted an invitation from an undiscovered sender")
 	}
 	lan.ReadPresence(sender.announcement(now, true), func(fields []string) {
@@ -128,12 +129,12 @@ func TestDirectInviteDeliversOnlyToDiscoveredIdentity(t *testing.T) {
 		t.Fatal("signed direct invitation capability was not discovered")
 	}
 	code.Host = "127.0.0.2"
-	if err := send(); err == nil || len(inbox.list()) != 0 {
+	if err := send(cert); err == nil || len(inbox.list()) != 0 {
 		t.Fatal("accepted a code for a different host")
 	}
 	code.Host = "127.0.0.1"
 	for range 2 {
-		if err := send(); err != nil {
+		if err := send(cert); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -144,5 +145,24 @@ func TestDirectInviteDeliversOnlyToDiscoveredIdentity(t *testing.T) {
 	raw, err := json.Marshal(offers)
 	if err != nil || strings.Contains(string(raw), codePrefix) {
 		t.Fatal("inbox exposed the invitation code")
+	}
+	inbox.dismiss(offers[0].ID)
+	for _, tc := range []struct {
+		name    string
+		expires time.Time
+		usage   x509.ExtKeyUsage
+	}{
+		{"expired sender", now.Add(-30 * time.Second), x509.ExtKeyUsageClientAuth},
+		{"server-only sender", now.Add(time.Hour), x509.ExtKeyUsageServerAuth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientCert, _, err := issueCertificate(sender.key, tc.expires, tc.usage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := send(clientCert); err == nil || len(inbox.list()) != 0 {
+				t.Fatal("accepted an invalid sender certificate")
+			}
+		})
 	}
 }
