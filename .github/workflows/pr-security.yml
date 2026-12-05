@@ -6,6 +6,38 @@ permissions:
   contents: read
 
 jobs:
+  invitation-tests:
+    name: Invitation security tests
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install Syncthing for admission and revocation tests
+        shell: pwsh
+        run: |
+          $version = 'v2.1.7'
+          $package = "syncthing-windows-amd64-$version"
+          $zip = Join-Path $env:RUNNER_TEMP "$package.zip"
+          Invoke-WebRequest "https://github.com/syncthing/syncthing/releases/download/$version/$package.zip" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1') {
+            throw 'Syncthing archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          $binary = (Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "$package/syncthing.exe")).FullName
+          "SYNCWORKING_TEST_SYNCTHING=$binary" >> $env:GITHUB_ENV
+
+      - name: Run invitation security tests
+        shell: pwsh
+        run: ./.github/scripts/test-invitations.ps1
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-24.04

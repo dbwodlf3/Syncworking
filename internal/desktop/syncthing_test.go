@@ -234,7 +234,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hostFile := filepath.Join(folders[0], "shared.txt")
+	hostFile := filepath.Join(hostState.Entry.Project.Folders[0].Path, "shared.txt")
 	guestFile := filepath.Join(guestFolders[0].Path, "shared.txt")
 	guest.Stop()
 	write(hostFile, "host offline edit")
