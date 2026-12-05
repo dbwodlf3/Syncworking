@@ -69,17 +69,19 @@ func listenDirectInbox(discovery *nearbyDiscovery, address string) (*directInbox
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 			Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert,
+			VerifyConnection: verifyInvitationPeer(x509.ExtKeyUsageClientAuth, func(leaf *x509.Certificate) bool {
+				_, ok := inbox.senderFor(leaf)
+				return ok
+			}),
 		},
 	}
 	go func() { _ = inbox.server.Serve(tls.NewListener(listener, inbox.server.TLSConfig)) }()
 	return inbox, nil
 }
 
-func directPeerID(state tls.ConnectionState) string {
-	if len(state.PeerCertificates) > 0 {
-		if key, ok := state.PeerCertificates[0].PublicKey.(ed25519.PublicKey); ok {
-			return nearbyID(key)
-		}
+func directPeerID(leaf *x509.Certificate) string {
+	if key, ok := leaf.PublicKey.(ed25519.PublicKey); ok {
+		return nearbyID(key)
 	}
 	return ""
 }
@@ -91,9 +93,15 @@ func (d *nearbyDiscovery) onlinePeer(id string) (nearbyPresence, bool) {
 	return peer, ok && time.Now().Before(peer.expires)
 }
 
+func (inbox *directInbox) senderFor(leaf *x509.Certificate) (nearbyPresence, bool) {
+	peer, ok := inbox.discovery.onlinePeer(directPeerID(leaf))
+	return peer, ok && peer.CanInvite
+}
+
 func (inbox *directInbox) receive(w http.ResponseWriter, r *http.Request) {
-	sender, ok := inbox.discovery.onlinePeer(directPeerID(*r.TLS))
-	if !ok || !sender.CanInvite {
+	// A verified connection can outlive the sender's signed LAN announcement.
+	sender, ok := inbox.senderFor(r.TLS.PeerCertificates[0])
+	if !ok {
 		http.Error(w, "Sender unavailable", http.StatusForbidden)
 		return
 	}
@@ -252,12 +260,9 @@ func dialDirectInbox(endpoint, id string, cert tls.Certificate) (*tls.Conn, erro
 		MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 		Certificates:       []tls.Certificate{cert},
 		InsecureSkipVerify: true, // Pin the recipient's public key to its signed LAN announcement.
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if directPeerID(state) != id {
-				return errors.New("상대 PC의 기기 ID가 일치하지 않습니다")
-			}
-			return nil
-		},
+		VerifyConnection: verifyInvitationPeer(x509.ExtKeyUsageServerAuth, func(leaf *x509.Certificate) bool {
+			return id != "" && directPeerID(leaf) == id
+		}),
 	}
 	return tls.DialWithDialer(&net.Dialer{Timeout: 4 * time.Second}, "tcp4", endpoint, cfg)
 }
