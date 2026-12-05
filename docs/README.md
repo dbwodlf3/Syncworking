@@ -2,6 +2,7 @@
 
 ## User guides
 
+- [Set up Syncworking and Git for the AI agents in your project](../INSTALL.README.md)
 - [Install and update Syncworking](installation.md)
 - [Create a project and organize its folders](projects.md)
 - [Invite devices and manage access](sharing.md)

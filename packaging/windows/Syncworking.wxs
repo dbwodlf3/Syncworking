@@ -15,6 +15,10 @@
             <Component Id="Application" Guid="664C1ED8-3BA0-4002-ACD1-8B0D0E837E93" Win64="yes">
               <File Id="SyncworkingExe" Source="$(var.PackageDir)\Syncworking.exe" />
               <File Id="Readme" Source="$(var.PackageDir)\README.md" />
+              <File Id="ProjectSetupGuide" Source="$(var.PackageDir)\INSTALL.README.md" />
+              <File Id="SyncworkingLicense" Source="$(var.PackageDir)\LICENSE" />
+              <File Id="LicenseGuide" Source="$(var.PackageDir)\LICENSES.md" />
+              <File Id="ThirdPartyNotices" Source="$(var.PackageDir)\THIRD_PARTY_NOTICES.txt" />
               <Shortcut Id="SyncworkingShortcut" Directory="ProgramMenuFolder" Name="Syncworking"
                         Target="[#SyncworkingExe]" WorkingDirectory="INSTALLFOLDER" />
               <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
