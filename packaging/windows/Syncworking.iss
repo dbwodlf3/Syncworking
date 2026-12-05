@@ -14,6 +14,10 @@ WizardStyle=modern
 [Files]
 Source: "{#PackageDir}\Syncworking.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\INSTALL.README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\syncthing\*"; DestDir: "{app}\syncthing"; Flags: ignoreversion recursesubdirs
 
 [Icons]

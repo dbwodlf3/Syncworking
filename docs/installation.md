@@ -1,5 +1,7 @@
 # Install and update Syncworking
 
+When an AI agent is helping your team adopt Syncworking, give it the instructions for connecting the project and recording how contributors will commit their work. [Setup guide for your project](../INSTALL.README.md)
+
 ## Windows x64
 
 1. Download the `.msi` installer for the release you want. [GitHub Releases](https://github.com/dbwodlf3/Syncworking/releases)

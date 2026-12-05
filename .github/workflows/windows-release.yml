@@ -1,21 +1,52 @@
 name: Windows Installer release
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. v1.2.3). Leave blank for the next patch version.'
+        type: string
+        required: false
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
+concurrency:
+  group: windows-installer-release
+  queue: max
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  select-version:
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select release tag
+        id: version
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: ./.github/scripts/select-release-tag.ps1
+
   release-windows:
+    needs: select-version
     runs-on: windows-2025
+    permissions:
+      contents: write
     env:
       GOOS: windows
       GOARCH: amd64
-      RELEASE_TAG: ${{ github.ref_name }}
-      PACKAGE_NAME: Syncworking-${{ github.ref_name }}-windows-amd64
+      RELEASE_TAG: ${{ needs.select-version.outputs.tag }}
+      PACKAGE_NAME: Syncworking-${{ needs.select-version.outputs.tag }}-windows-amd64
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,13 +66,13 @@ jobs:
           New-Item -ItemType Directory -Path $package | Out-Null
           go build -mod=readonly -trimpath -tags production -ldflags "-H windowsgui -X main.releaseVersion=$env:RELEASE_TAG" -o "$package/Syncworking.exe" .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item README.md $package
+          Copy-Item -LiteralPath README.md, INSTALL.README.md, LICENSE, LICENSES.md, THIRD_PARTY_NOTICES.txt -Destination $package
 
           $syncthingVersion = 'v2.1.7'
           $syncthingName = "syncthing-windows-amd64-$syncthingVersion"
           $syncthingZip = Join-Path $env:RUNNER_TEMP "$syncthingName.zip"
-          $syncthingRelease = "https://github.com/syncthing/syncthing/releases"
-          Invoke-WebRequest "$syncthingRelease/download/$syncthingVersion/$syncthingName.zip" -OutFile $syncthingZip
+          $syncthingRelease = "https://github.com/syncthing/syncthing/releases/download/$syncthingVersion"
+          Invoke-WebRequest "$syncthingRelease/$syncthingName.zip" -OutFile $syncthingZip
           $expectedHash = '3ce7da770f546a8d02b65b2e7ee31f2a3b8b7c3f990ede045590cca4172ecfe1'
           if ((Get-FileHash -LiteralPath $syncthingZip -Algorithm SHA256).Hash -ne $expectedHash) {
             throw 'Syncthing archive SHA-256 mismatch.'
@@ -49,7 +80,7 @@ jobs:
           Expand-Archive -LiteralPath $syncthingZip -DestinationPath $env:RUNNER_TEMP
           $syncthingDir = Join-Path $package 'syncthing'
           Move-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $syncthingName) -Destination $syncthingDir
-          Set-Content -LiteralPath "$syncthingDir/SOURCE.txt" -Value "$syncthingRelease/tag/$syncthingVersion"
+          Set-Content -LiteralPath "$syncthingDir/SOURCE.txt" -Value "$syncthingRelease/syncthing-source-$syncthingVersion.tar.gz"
 
       - name: Build and verify Windows installer
         shell: pwsh
@@ -65,8 +96,9 @@ jobs:
           $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
           if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)." }
           $appPath = Join-Path $installDir 'Syncworking.exe'
-          if (!(Test-Path -LiteralPath $appPath -PathType Leaf) -or !(Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
-            throw 'Syncworking or its Start Menu shortcut is missing after installation.'
+          $expectedFiles = $appPath, $shortcutPath, (Join-Path $installDir 'INSTALL.README.md')
+          foreach ($file in $expectedFiles) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Expected $file after installation." }
           }
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
           if ($shortcut.TargetPath -ne $appPath) { throw 'The Start Menu shortcut points to the wrong executable.' }
@@ -75,8 +107,8 @@ jobs:
 
           $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
           if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)." }
-          if ((Test-Path -LiteralPath $appPath) -or (Test-Path -LiteralPath $shortcutPath)) {
-            throw 'Syncworking or its Start Menu shortcut remains after removal.'
+          foreach ($file in $expectedFiles) {
+            if (Test-Path -LiteralPath $file) { throw "The uninstaller left $file in place." }
           }
 
       - name: Publish GitHub release
@@ -85,4 +117,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # A non-forced push also lets a retry reuse a tag on the same commit.
+            git -c 'credential.helper=' -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/tags/$env:RELEASE_TAG"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           gh release create $env:RELEASE_TAG "$package.msi" --verify-tag --generate-notes --title $env:RELEASE_TAG

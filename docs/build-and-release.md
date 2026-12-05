@@ -35,12 +35,18 @@ Run `go test ./...` from the repository root. To include the Syncthing integrati
 
 Build the Windows x64 executable with the release tag in `main.releaseVersion`. Use the same version for the MSI, dropping the leading `v`. For a `v1.0.0` build, pass `-Version 1.0.0` to the packaging script.
 
-Prepare the following package directory. Copy `README.md` from the repository root and use the executable and notices from the Windows x64 Syncthing release. Put that release's URL in `syncthing/SOURCE.txt`.
+Prepare the following package directory. Copy `README.md`, `INSTALL.README.md`, `LICENSE`, `LICENSES.md`, and `THIRD_PARTY_NOTICES.txt` from the repository root. When updating Go dependencies, refresh their entries in `THIRD_PARTY_NOTICES.txt` from the versions you ship. Update the license guide if a component or its license changes.
+
+For an official Windows x64 Syncthing build, copy the executable and notices from its release. In `syncthing/SOURCE.txt`, put the download URL of that release's `syncthing-source-<tag>.tar.gz` archive. If you distribute a modified Syncthing build, link to the corresponding MPL 2.0 source, including your changes.
 
 ```text
 bin/
   Syncworking.exe
   README.md
+  INSTALL.README.md
+  LICENSE
+  LICENSES.md
+  THIRD_PARTY_NOTICES.txt
   syncthing/
     syncthing.exe
     AUTHORS.txt
@@ -59,11 +65,15 @@ The example produces `dist/Syncworking-v1.0.0-windows-amd64.msi`.
 
 ## Publish a Windows release
 
-Tag a commit containing the Windows release workflow with a version in `vMAJOR.MINOR.PATCH` format. This example uses the Git remote `origin`. [Windows release workflow](../.github/workflows/windows-release.yml)
+Open **Actions → Windows Installer release → Run workflow** and select the branch to release. Leave the version blank to increase the patch number of the highest stable Windows version tag by one. For example, successive releases after `v1.0.9` are `v1.0.10` and `v1.0.11`. The first release in a repository with no matching tags is `v0.0.1`. [Windows release workflow](https://github.com/dbwodlf3/Syncworking/actions/workflows/windows-release.yml)
+
+To choose the version yourself, enter an unused version such as `1.3.8` or `v2.0.0`. The workflow tags the selected commit after the installer passes verification. If publication fails, **Re-run failed jobs** retries the selected version.
+
+You can also trigger a release by pushing a `vMAJOR.MINOR.PATCH` tag. For example, to publish `v1.3.8` from the current commit, run these commands.
 
 ```sh
-git tag -a v1.0.0 -m "Release v1.0.0"
-git push origin v1.0.0
+git tag -a v1.3.8 -m "Release v1.3.8"
+git push origin v1.3.8
 ```
 
-GitHub Actions tests the build, packages Syncthing with the app, verifies installation and removal, and attaches the Windows x64 MSI to the release for that tag. [Workflow runs](https://github.com/dbwodlf3/Syncworking/actions/workflows/windows-release.yml) · [GitHub Releases](https://github.com/dbwodlf3/Syncworking/releases)
+GitHub Actions tests the build, packages Syncthing with the app, verifies installation and removal, and attaches the Windows x64 MSI to the release for that tag. [GitHub Releases](https://github.com/dbwodlf3/Syncworking/releases)
