@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Syncworking" Language="1033" Version="$(var.AppVersion)"
+           Manufacturer="Syncworking" UpgradeCode="3A739CD3-346F-4CB8-A555-4AA85EFDE96B">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Syncworking is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Condition Message="Syncworking installs for the current user.">NOT ALLUSERS</Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Syncworking">
+            <Component Id="Application" Guid="664C1ED8-3BA0-4002-ACD1-8B0D0E837E93" Win64="yes">
+              <File Id="SyncworkingExe" Source="$(var.PackageDir)\Syncworking.exe" />
+              <File Id="Readme" Source="$(var.PackageDir)\README.md" />
+              <File Id="ProjectSetupGuide" Source="$(var.PackageDir)\INSTALL.README.md" />
+              <File Id="SyncworkingLicense" Source="$(var.PackageDir)\LICENSE" />
+              <File Id="LicenseGuide" Source="$(var.PackageDir)\LICENSES.md" />
+              <File Id="ThirdPartyNotices" Source="$(var.PackageDir)\THIRD_PARTY_NOTICES.txt" />
+              <RemoveFile Id="RemovePreviousAppImages" Name="Syncworking.exe.old.*" On="uninstall" />
+              <RemoveFile Id="RemovePendingAppUpdate" Name="Syncworking.pending-update" On="uninstall" />
+              <Shortcut Id="SyncworkingShortcut" Directory="ProgramMenuFolder" Name="Syncworking"
+                        Target="[#SyncworkingExe]" WorkingDirectory="INSTALLFOLDER" />
+              <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+              <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+              <RegistryValue Root="HKCU" Key="Software\Syncworking\Installer" Name="Application"
+                             Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+            <Directory Id="SyncthingFolder" Name="syncthing">
+              <Component Id="Syncthing" Guid="97413EA5-F443-4A74-8C9C-5AB33A7BE82E" Win64="yes">
+                <File Id="SyncthingExe" Source="$(var.PackageDir)\syncthing\syncthing.exe" />
+                <File Id="SyncthingLicense" Source="$(var.PackageDir)\syncthing\LICENSE.txt" />
+                <File Id="SyncthingAuthors" Source="$(var.PackageDir)\syncthing\AUTHORS.txt" />
+                <File Id="SyncthingReadme" Source="$(var.PackageDir)\syncthing\README.txt" />
+                <File Id="SyncthingSource" Source="$(var.PackageDir)\syncthing\SOURCE.txt" />
+                <RemoveFolder Id="RemoveSyncthingFolder" On="uninstall" />
+                <RegistryValue Root="HKCU" Key="Software\Syncworking\Installer" Name="Syncthing"
+                               Type="integer" Value="1" KeyPath="yes" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="Complete" Title="Syncworking" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="Syncthing" />
+    </Feature>
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Syncworking" />
+    <CustomAction Id="LaunchSyncworking" FileKey="SyncworkingExe" ExeCommand=""
+                  Execute="immediate" Return="asyncNoWait" />
+    <UIRef Id="WixUI_Common" />
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="Minimal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">NOT Installed OR PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchSyncworking">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+    </UI>
+  </Product>
+</Wix>

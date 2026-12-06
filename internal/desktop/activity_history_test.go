@@ -1,0 +1,288 @@
+package desktop
+
+import (
+	"bytes"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/diff"
+	"github.com/dbwodlf3/Syncworking/internal/manifest"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
+)
+
+func verifyActivityHistorySync(t *testing.T, host *App, guest *Desktop, state DesktopState, guestID string) {
+	t.Helper()
+	folder := state.Entry.Project.Folders[0]
+	const name = "baseline.txt"
+	prior := "already here"
+	for revision, text := range []string{"first recorded edit", "second recorded edit"} {
+		if err := os.WriteFile(filepath.Join(folder.Path, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := host.engine.active.api(http.MethodPost, "db/scan?folder="+folder.ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(35 * time.Second)
+		for {
+			if err := host.engine.publishDeviceMetadata(); err != nil {
+				t.Fatal(err)
+			}
+			history, err := guest.ProjectFileHistory(guestID, state.Sync.DeviceID, folder.ID, name, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history) == revision+1 {
+				edit := history[0]
+				if !edit.AuthorVerified || edit.Comparison != "text" || edit.Before != activityHash([]byte(prior), activityBlockSize) || edit.After != activityHash([]byte(text), activityBlockSize) {
+					t.Fatalf("wrong versions for edit %d: %+v", revision+1, edit)
+				}
+				comparison, err := guest.CompareActivityVersions(guestID, edit.Before, edit.After)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if comparison.Mode == "diff" && len(comparison.Hunks) == 1 && len(comparison.Hunks[0]) == 2 &&
+					comparison.Hunks[0][0].Kind == "original" && comparison.Hunks[0][0].Text == prior &&
+					comparison.Hunks[0][1].Kind == "copy" && comparison.Hunks[0][1].Text == text {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("edit %d did not reach the second device: %+v", revision+1, history)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		prior = text
+	}
+}
+
+func TestActivityVersionReadsVerifiedBoundedText(t *testing.T) {
+	root := t.TempDir()
+	text := []byte("한 줄의 기록\n")
+	digest := activityHash(text, activityBlockSize)
+	target := filepath.Join(root, activityVersionName(digest))
+	if err := os.WriteFile(target, text, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := activityVersion(root, digest); err != nil || !bytes.Equal(text, got) {
+		t.Fatalf("saved version: %q, %v", got, err)
+	}
+	for _, data := range [][]byte{[]byte("different"), bytes.Repeat([]byte("x"), diff.MaxTextBytes+1)} {
+		if err := os.WriteFile(target, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := activityVersion(root, digest); err == nil {
+			t.Fatal("accepted invalid version contents")
+		}
+	}
+	if _, err := activityVersion(root, strings.Repeat("!", 64)); err == nil {
+		t.Fatal("accepted an invalid version ID")
+	}
+	for _, size := range []int{0, diff.MaxTextBytes} {
+		data := bytes.Repeat([]byte("x"), size)
+		if err := os.WriteFile(target, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := activityBytes(root, filepath.Base(target)); err != nil || !bytes.Equal(data, got) {
+			t.Fatalf("reading %d bytes: got %d, %v", size, len(got), err)
+		}
+	}
+	multi := bytes.Repeat([]byte("source\n"), 70000)
+	for _, block := range []int{activityBlockSize, 2 * activityBlockSize, 4 * activityBlockSize} {
+		if !matchesActivityHash(multi, activityHash(multi, block)) {
+			t.Fatal("did not recognize a multi-block version")
+		}
+	}
+}
+
+func TestActivityCaptureBindsHistoryToIndexedVersions(t *testing.T) {
+	source := t.TempDir()
+	project, err := projects.New("History", []string{source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(t.TempDir(), "manifest")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const name = "notes.txt"
+	data := []byte("first")
+	var previous []byte
+	sequence := int64(1)
+	ignored := false
+	var index atomic.Value
+	updateIndex := func() {
+		current, _ := hex.DecodeString(activityHash(data, activityBlockSize))
+		index.Store(map[string]any{"local": map[string]any{
+			"name": name, "type": "FILE_INFO_TYPE_FILE", "size": len(data), "ignored": ignored, "modifiedBy": "DESKTOP",
+			"sequence": sequence, "blocksHash": current, "previousBlocksHash": previous,
+		}})
+	}
+	updateIndex()
+	var browseAttempts atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("folder") != project.Folders[0].ID {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/rest/db/browse" {
+			if browseAttempts.Add(1) == 1 {
+				http.Error(w, "index starting", http.StatusServiceUnavailable)
+				return
+			}
+			json.NewEncoder(w).Encode([]map[string]any{{"name": name, "type": "FILE_INFO_TYPE_FILE", "size": len("first")}})
+			return
+		}
+		if r.URL.Path != "/rest/db/file" || r.URL.Query().Get("file") != name {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(index.Load())
+	}))
+	defer api.Close()
+	s := &syncSession{project: project, projectID: project.ID, url: api.URL, manifestDir: directory}
+	file := ActivityFile{FolderID: project.Folders[0].ID, Path: name, Time: time.Now()}
+	save := func(contents []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(source, name), contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(data)
+	// Upgrading a previously indexed folder can seed its first comparison even
+	// if Syncthing has no initial inventory events to replay.
+	for i := 0; i < 3; i++ {
+		s.seedActivityBaselines(map[string]bool{file.FolderID: true})
+	}
+	if base, err := os.ReadFile(s.baseline(file)); err != nil || !bytes.Equal(base, data) {
+		t.Fatalf("private baseline = %q, %v", base, err)
+	}
+	if files, err := os.ReadDir(directory); err != nil || len(files) != 0 {
+		t.Fatal("seeding published unedited files")
+	}
+	previous, _ = hex.DecodeString(activityHash(data, activityBlockSize))
+	data = []byte("second")
+	sequence++
+	save(data)
+	capture := func(at int64, want string) ActivityFile {
+		t.Helper()
+		updateIndex()
+		entry := file
+		if err := s.captureActivity(&entry, "DESKTOP", at, true); err != nil || entry.Comparison != want {
+			t.Fatalf("capture = %+v, %v; want %s", entry, err, want)
+		}
+		return entry
+	}
+	capture(1, "unavailable")
+	ignored = true
+	capture(2, "unavailable")
+	ignored = false
+	edit := capture(2, "text")
+	if retry := capture(2, "text"); retry.Before != edit.Before || retry.After != edit.After {
+		t.Fatal("retry changed the recorded pair")
+	}
+	save([]byte("newest"))
+	capture(2, "unavailable")
+	data = []byte{0, 1, 2}
+	save(data)
+	capture(2, "binary")
+	data = make([]byte, diff.MaxTextBytes+1)
+	capture(2, "large")
+	data = []byte("first recorded version")
+	previous = nil
+	save(data)
+	first := capture(2, "baseline")
+	preview, err := recordedActivityText(directory, first.After)
+	if err != nil || preview.Mode != "text" || preview.Text != string(data) {
+		t.Fatalf("first observation lost its text: %+v, %v", preview, err)
+	}
+}
+
+func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
+	directory := t.TempDir()
+	projectID := strings.Repeat("a", 32)
+	device := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
+	now := time.Now().UTC()
+	file := func(path string, at time.Time) ActivityFile {
+		return ActivityFile{FolderID: projectID + "-01", Folder: "Shared", Path: path, Time: at}
+	}
+	batch := ProjectContributor{DeviceID: device, Files: []ActivityFile{
+		file("a.txt", now), file("z.txt", now), file("b.txt", now), file("z.txt", now.Add(time.Second)),
+	}}
+	if err := manifest.Write(filepath.Join(directory, "activity-"+device+"-00000000000000000001.json"), batch); err != nil {
+		t.Fatal(err)
+	}
+	report, err := readProjectActivity(directory, projectID, time.Time{})
+	if err != nil || len(report) != 1 || len(report[0].Files) != 3 {
+		t.Fatalf("report: %+v, %v", report, err)
+	}
+	for i, want := range []string{"z.txt", "a.txt", "b.txt"} {
+		if report[0].Files[i].Path != want {
+			t.Fatalf("position %d: got %q, want %q", i, report[0].Files[i].Path, want)
+		}
+	}
+}
+
+func TestPendingActivityPreservesRecordedVersions(t *testing.T) {
+	profile := t.TempDir()
+	directory := filepath.Join(profile, "manifest")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	projectID := strings.Repeat("a", 32)
+	identity, _, err := createCertificate(time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(identity.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFixture(t, filepath.Join(profile, "key.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})))
+	putFixture(t, filepath.Join(profile, "cert.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.Certificate[0]})))
+	device := activityDeviceID(identity.Certificate[0])
+	seen := ActivityFile{FolderID: projectID + "-01", Folder: "Shared", Path: "notes.txt", Time: time.Now().UTC(),
+		Comparison: "text", Before: activityHash([]byte("old"), activityBlockSize), After: activityHash([]byte("new"), activityBlockSize)}
+	s := &syncSession{projectID: projectID, deviceID: device, manifestDir: directory}
+	pending := activityPublication{Start: 10, Next: activityCursor{Offset: 100}, Batch: ProjectContributor{DeviceID: device, Files: []ActivityFile{seen}}}
+	for range 2 {
+		// The second pass represents interruption after publishing the report
+		// and cursor, but before clearing the private pending record.
+		if err := manifest.Write(filepath.Join(profile, "activity-pending.json"), pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.publishActivity(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen.AuthorVerified = true
+	report, err := readProjectActivity(directory, projectID, time.Time{})
+	if err != nil || len(report) != 1 || len(report[0].Files) != 1 || report[0].Files[0] != seen {
+		t.Fatalf("retried report: %+v, %v", report, err)
+	}
+	var saved activityCursor
+	if ok, err := manifest.Read(filepath.Join(profile, "activity-cursor.json"), &saved); !ok || err != nil || saved.Offset != 100 {
+		t.Fatalf("retried cursor: %+v, %v", saved, err)
+	}
+	name := "activity-" + device + "-00000000000000000010.json"
+	var batch activityBatch
+	if ok, err := manifest.Read(filepath.Join(directory, name), &batch); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, ok := batch.verify(strings.Repeat("b", 32), name); ok {
+		t.Fatal("signature accepted for another project")
+	}
+	batch.Name = "changed"
+	if _, ok := batch.verify(projectID, name); ok {
+		t.Fatal("modified authorship accepted")
+	}
+}

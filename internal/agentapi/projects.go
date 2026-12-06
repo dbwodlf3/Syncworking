@@ -1,0 +1,47 @@
+// Package agentapi defines project request bodies shared by HTTP and MCP.
+package agentapi
+
+type CreateSpace struct {
+	Name string `json:"name" jsonschema:"Unique name for a project space on this computer."`
+}
+
+type CreateProject struct {
+	Name        string   `json:"name" jsonschema:"Project name, unique in the chosen space."`
+	SpaceID     string   `json:"space_id,omitempty" jsonschema:"Local space ID from list_projects. Defaults to default."`
+	FolderPaths []string `json:"folder_paths,omitempty" jsonschema:"Absolute paths of existing local directories to share."`
+	FolderNames []string `json:"folder_names,omitempty" jsonschema:"Names of new folders to create under this project's managed storage. Supply 1 to 12 folders in total."`
+}
+
+type InviteCode struct {
+	Host string `json:"host" jsonschema:"Reachable IPv4 address of this Manager, from the project's sync.lan addresses."`
+}
+
+type Join struct {
+	Code    string `json:"code" jsonschema:"Connection code supplied by the Manager."`
+	SpaceID string `json:"space_id,omitempty" jsonschema:"Local space for the joined project. Defaults to default."`
+}
+
+type InviteDevice struct {
+	PeerID string `json:"peer_id" jsonschema:"Nearby discovery ID of the target PC from list_nearby_devices."`
+}
+
+type InvitationResponse struct {
+	InvitationID string `json:"invitation_id" jsonschema:"ID from the local nearby invitation inbox."`
+	Decision     string `json:"decision" jsonschema:"accept or decline."`
+}
+
+type Admission struct {
+	DeviceID     string `json:"device_id" jsonschema:"Exact Syncthing device ID of the pending request in get_project."`
+	Decision     string `json:"decision" jsonschema:"approve or decline."`
+	ApprovalCode string `json:"approval_code,omitempty" jsonschema:"Two digits from the invited PC when the pending request requires a code."`
+}
+
+type Versions struct {
+	Before string `json:"before" jsonschema:"Recorded before hash from file history."`
+	After  string `json:"after" jsonschema:"Recorded after hash from file history."`
+}
+
+type ConflictPair struct {
+	Original string `json:"original" jsonschema:"Original absolute path from list_project_conflicts."`
+	Copy     string `json:"copy" jsonschema:"One of the conflict copy paths listed for that original."`
+}
