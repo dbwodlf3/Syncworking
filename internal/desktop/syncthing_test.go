@@ -1,0 +1,473 @@
+package desktop
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
+)
+
+func testIgnoreTemplate(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "stignore.template"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func testApp(t *testing.T, name string, ports *Desktop) *App {
+	t.Helper()
+	root := t.TempDir()
+	library := filepath.Join(root, name, "projects")
+	if err := os.MkdirAll(library, 0700); err != nil {
+		t.Fatal(err)
+	}
+	port, err := ports.projectPort(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{
+		store:  projects.Store{Directory: library, FolderRoot: filepath.Join(root, "received")},
+		engine: &syncEngine{ignoreTemplate: testIgnoreTemplate(t), root: filepath.Join(root, name, "profiles"), syncPort: port},
+	}
+	t.Cleanup(app.Stop)
+	return app
+}
+
+func TestSharedFolderIgnoreUpgrade(t *testing.T) {
+	template := strings.ReplaceAll(testIgnoreTemplate(t), "\r\n", "\n")
+	for _, name := range []string{agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "control-key", "nearby-key"} {
+		if !strings.Contains(template, "\n"+name+"\n") {
+			t.Fatalf("missing credential exclusion for %s", name)
+		}
+	}
+	const header = "// Git, local tools, caches, and generated output."
+	_, common, ok := strings.Cut(template, header)
+	if !ok {
+		t.Fatal("missing previous defaults")
+	}
+	custom := "\n// Project-owned rules.\n/private-work\n!keep.txt"
+	for _, tc := range []struct{ name, bom, newline string }{
+		{"unix", "", "\n"}, {"windows", "\uFEFF", "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, ".stignore")
+			content := func(text string) string { return tc.bom + strings.ReplaceAll(text, "\n", tc.newline) }
+			if err := os.WriteFile(file, []byte(content(header+common+custom)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := prepareIgnores(dir, template); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(file)
+				if err != nil || string(got) != content(template+custom) {
+					t.Fatal("upgrade changed project-owned rules, newline style or encoding", err)
+				}
+			}
+		})
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, ".stignore")
+	if err := os.WriteFile(file, []byte(custom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareIgnores(dir, template); err == nil {
+		t.Fatal("started with a custom file missing the required defaults")
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != custom {
+		t.Fatal("overwrote an unrecognized custom file", err)
+	}
+}
+
+func TestStaleSyncFolderStartup(t *testing.T) {
+	profile, folder := t.TempDir(), t.TempDir()
+	project := strings.Repeat("a", 32)
+	allowed := []projects.Folder{{ID: project + "-01", Path: folder}}
+	configuration := func(path string) {
+		t.Helper()
+		data := `<configuration><folder id="` + allowed[0].ID + `" path="` + escapeXML(path) + `"/></configuration>`
+		if err := os.WriteFile(filepath.Join(profile, "config.xml"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configuration(folder)
+	if paused, err := staleSyncFolders(profile, project, allowed); err != nil || paused {
+		t.Fatal("known folder should resume normally", err)
+	}
+	if paused, err := staleSyncFolders(profile, project, nil); err != nil || !paused {
+		t.Fatal("pending guest started with old folders", err)
+	}
+	configuration(t.TempDir())
+	if paused, err := staleSyncFolders(profile, project, allowed); err != nil || !paused {
+		t.Fatal("stale folder was allowed to start", err)
+	}
+}
+
+func TestJoinRechecksParsedCodeExpiry(t *testing.T) {
+	app := &App{}
+	code := connectionCode{Expires: time.Now().Add(-time.Second).Unix()}
+	if _, err := app.joinInSpace(projects.DefaultSpaceID, code, ""); !errors.Is(err, errCodeExpired) {
+		t.Fatalf("expired invitation reached project setup: %v", err)
+	}
+}
+
+func TestPeerDisplayNameFromSharedMetadata(t *testing.T) {
+	id := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
+	session := &syncSession{project: projects.Project{ID: "project"}, manifestDir: t.TempDir()}
+	path := filepath.Join(session.manifestDir, "device-name-"+id+".json")
+	if got := session.peerDisplayName(id); got != "" {
+		t.Fatalf("legacy peer without a name record got %q", got)
+	}
+	for _, data := range []string{`{"name":"wrong shape"}`, `"\n"`, `""`} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := session.peerDisplayName(id); got != "" {
+			t.Fatalf("invalid name record %s returned %q", data, got)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`"작업실"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.peerDisplayName(id); got != "작업실" {
+		t.Fatalf("expected configured device name, got %q", got)
+	}
+}
+
+func TestProjectAdmissionAndRevocation(t *testing.T) {
+	binary := os.Getenv("SYNCWORKING_TEST_SYNCTHING")
+	if binary == "" {
+		t.Skip("set SYNCWORKING_TEST_SYNCTHING to a Syncthing 2.x executable")
+	}
+	// Peers keep distinct LAN ports across restarts, even while both are offline.
+	ports := &Desktop{library: t.TempDir()}
+	host := testApp(t, "host", ports)
+	guest := testApp(t, "guest", ports)
+	for _, side := range []*App{host, guest} {
+		discovery, err := newNearbyDiscovery(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		side.engine.nearby = discovery
+	}
+	for side, other := range map[*App]*App{host: guest, guest: host} {
+		peer := other.engine.nearby.self
+		side.engine.nearby.online[peer.ID] = nearbyPresence{name: peer.Name, expires: time.Now().Add(time.Hour)}
+	}
+	host.engine.deviceName = func() string { return "작업실" }
+	guestName := "편집 PC"
+	guest.engine.deviceName = func() string { return guestName }
+	roots := []string{t.TempDir(), t.TempDir()}
+	folders := []string{filepath.Join(roots[0], "source & scripts"), filepath.Join(roots[1], "media files")}
+	for _, folder := range folders {
+		if err := os.Mkdir(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "baseline.txt"), []byte("already here"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hostState, err := host.CreateProject("Design", folders, binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hostState.Entry.Project.Folders) != 2 {
+		t.Fatal("project did not register both directories")
+	}
+	setupInvite := func() InvitationResult {
+		t.Helper()
+		host.invite.close()
+		active, result, err := host.engine.invite("127.0.0.1", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host.invite = active
+		return result
+	}
+	first := setupInvite()
+	waiting, err := guest.Join(first.Code, binary)
+	if err != nil || waiting.WaitingID == "" {
+		t.Fatalf("expected pending admission: %v", err)
+	}
+	before, err := host.Status()
+	if err != nil || before.Pending == nil || len(before.Sync.Peers) != 0 {
+		t.Fatalf("unapproved guest was added: %v", err)
+	}
+	if before.Pending.Name != guestName {
+		t.Fatalf("request showed %q instead of the configured guest name", before.Pending.Name)
+	}
+	if err := guest.engine.revoke(waiting.WaitingID); err == nil {
+		t.Fatal("guest could remove its own device")
+	}
+	if _, err := guest.DecideGuest(waiting.WaitingID, true); err == nil {
+		t.Fatal("guest could approve its own request")
+	}
+	if _, err := host.DecideGuest(waiting.WaitingID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guest.CheckJoin(); !errors.Is(err, errAdmissionClosed) {
+		t.Fatalf("expected rejection, got %v", err)
+	}
+
+	second := setupInvite()
+	waiting, err = guest.Join(second.Code, binary)
+	if err != nil || waiting.WaitingID == "" {
+		t.Fatalf("expected pending admission: %v", err)
+	}
+	code, err := parseCode(second.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := code
+	changed.Fingerprint = strings.Repeat("0", 64)
+	if _, err := changed.requestJoin(waiting.WaitingID, "guest", guest.engine.syncPort); err == nil {
+		t.Fatal("certificate mismatch accepted")
+	}
+	if _, err := host.DecideGuest(waiting.WaitingID, true); err != nil {
+		t.Fatal(err)
+	}
+	public, err := code.requestJoin(waiting.WaitingID, "guest", guest.engine.syncPort)
+	if err != nil || len(public.Folders) != 2 {
+		t.Fatalf("approved manifest unavailable: %v", err)
+	}
+	for _, folder := range public.Folders {
+		if folder.Path != "" {
+			t.Fatal("host local path exposed")
+		}
+	}
+	joined, err := guest.CheckJoin()
+	if err != nil || joined.Entry == nil {
+		t.Fatalf("guest could not finish setup: %v", err)
+	}
+	if len(joined.Entry.Project.Folders) != 2 {
+		t.Fatal("guest did not configure both project folders")
+	}
+	if _, err := code.requestJoin(hostState.Sync.DeviceID, "second", guest.engine.syncPort); err == nil {
+		t.Fatal("code was accepted for a different device")
+	}
+
+	// An existing peer has no discovery tag until its first metadata sync.
+	guestDiscoveryID := guest.engine.nearby.self.ID
+	guestPresence := host.engine.nearby.online[guestDiscoveryID]
+	guestPresence.address = "127.0.0.1"
+	host.engine.nearby.online[guestDiscoveryID] = guestPresence
+	connectedBy := time.Now().Add(40 * time.Second)
+	for {
+		state, err := host.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(state.Sync.Peers) == 1 && state.Sync.Peers[0].Connected {
+			if peer := state.Sync.Peers[0]; peer.NearbyID != guestDiscoveryID {
+				t.Fatalf("live project connection did not identify the legacy guest: %+v", peer)
+			}
+			break
+		}
+		if time.Now().After(connectedBy) {
+			t.Fatal("guest did not establish its project connection")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	guestPresence.address = ""
+	host.engine.nearby.online[guestDiscoveryID] = guestPresence
+
+	// Name changes reach existing members even before anyone edits a project file.
+	for _, side := range []*App{host, guest} {
+		if err := side.refresh(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitForPeer := func(side *App, id, name, nearbyID string) {
+		t.Helper()
+		deadline := time.Now().Add(40 * time.Second)
+		for {
+			state, err := side.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			peers := state.Sync.Peers
+			if len(peers) == 1 && peers[0].ID == id && peers[0].DisplayName == name && peers[0].NearbyID == nearbyID {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected peer %s named %q, got %+v", id, name, peers)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	waitForPeer(host, joined.Sync.DeviceID, guestName, guest.engine.nearby.self.ID)
+	waitForPeer(guest, hostState.Sync.DeviceID, "작업실", host.engine.nearby.self.ID)
+	guestName = "Studio PC"
+	if err := guest.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	waitForPeer(host, joined.Sync.DeviceID, guestName, guest.engine.nearby.self.ID)
+
+	write := func(file, contents string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor := func(file, want string) {
+		t.Helper()
+		deadline := time.Now().Add(40 * time.Second)
+		for time.Now().Before(deadline) {
+			if contents, err := os.ReadFile(file); err == nil && string(contents) == want {
+				return
+			}
+			time.Sleep(125 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", file)
+	}
+	guestFolders := joined.Entry.Project.Folders
+	privateFiles := []string{".env", agentapi.TaskTokenFile, agentapi.ManagementTokenFile}
+	for i, folder := range folders {
+		waitFor(filepath.Join(guestFolders[i].Path, "baseline.txt"), "already here")
+		for _, name := range privateFiles {
+			write(filepath.Join(folder, name), "private fixture")
+		}
+		write(filepath.Join(folder, "shared.txt"), "host edit")
+		waitFor(filepath.Join(guestFolders[i].Path, "shared.txt"), "host edit")
+		write(filepath.Join(guestFolders[i].Path, "shared.txt"), "guest edit")
+		waitFor(filepath.Join(folder, "shared.txt"), "guest edit")
+		for _, name := range privateFiles {
+			if _, err := os.Stat(filepath.Join(guestFolders[i].Path, name)); !os.IsNotExist(err) {
+				t.Fatalf("ignored file %s was shared: %v", name, err)
+			}
+		}
+	}
+	hostActivity := &Desktop{root: host.engine.root, library: host.store.Directory}
+	guestActivity := &Desktop{root: guest.engine.root, library: guest.store.Directory}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		for _, side := range []*App{host, guest} {
+			if err := side.engine.publishDeviceMetadata(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ready := true
+		for _, query := range []struct {
+			desktop *Desktop
+			entryID string
+		}{{hostActivity, hostState.Entry.ID}, {guestActivity, joined.Entry.ID}} {
+			report, err := query.desktop.ProjectActivity(query.entryID, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report) != 2 {
+				ready = false
+				continue
+			}
+			for _, person := range report {
+				if person.DeviceID != hostState.Sync.DeviceID && person.DeviceID != joined.Sync.DeviceID {
+					t.Fatalf("unexpected device: %+v", person)
+				}
+				for _, file := range person.Files {
+					if file.Path != "shared.txt" {
+						t.Fatalf("initial inventory or ignored file counted: %+v", file)
+					}
+				}
+				ready = ready && len(person.Files) == 2
+			}
+		}
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("both devices did not report activity for both folders")
+		}
+		time.Sleep(125 * time.Millisecond)
+	}
+	if _, err := guest.RevokeGuest(hostState.Sync.DeviceID); err == nil {
+		t.Fatal("guest could revoke another device")
+	}
+	verifyActivityHistorySync(t, host, guestActivity, hostState, joined.Entry.ID)
+	verifyAgentTaskSync(t, hostActivity, guestActivity, hostState.Entry.ID, joined.Entry.ID)
+	verifyMCPPeerHandoff(t, hostActivity, guestActivity, hostState.Entry.ID, folders[0], guestFolders[0].Path)
+	if changed, err := hostActivity.AddAgentInstructions(hostState.Entry.ID, hostState.Entry.Project.Folders[0].ID); err != nil || !changed {
+		t.Fatal("could not install agent instructions", err)
+	}
+	waitFor(filepath.Join(guestFolders[0].Path, "CLAUDE.md"), "@AGENTS.md\n")
+	instructions, err := os.ReadFile(filepath.Join(folders[0], "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(filepath.Join(guestFolders[0].Path, "AGENTS.md"), string(instructions))
+	scanFirstFolder := func(app *App) {
+		t.Helper()
+		if err := app.engine.active.api(http.MethodPost, "db/scan?folder="+hostState.Entry.Project.Folders[0].ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hostFile := filepath.Join(hostState.Entry.Project.Folders[0].Path, "shared.txt")
+	guestFile := filepath.Join(guestFolders[0].Path, "shared.txt")
+	guest.Stop()
+	waitForPeer(host, joined.Sync.DeviceID, guestName, guest.engine.nearby.self.ID)
+	write(hostFile, "host offline edit")
+	scanFirstFolder(host)
+	host.Stop()
+	if _, err := guest.OpenProject(joined.Entry.ID, binary); err != nil {
+		t.Fatal(err)
+	}
+	write(guestFile, "guest offline edit")
+	scanFirstFolder(guest)
+	reopened, err := host.OpenProject(hostState.Entry.ID, binary)
+	if err != nil || reopened.Sync.DeviceID != hostState.Sync.DeviceID || len(reopened.Sync.Peers) != 1 {
+		t.Fatalf("host could not restore the project and its membership: %v", err)
+	}
+	for _, side := range []struct {
+		app  *App
+		id   string
+		file string
+	}{{host, reopened.Entry.ID, hostFile}, {guest, joined.Entry.ID, guestFile}} {
+		desktop := &Desktop{library: side.app.store.Directory}
+		deadline := time.Now().Add(40 * time.Second)
+		for {
+			desktop.scanFileConflicts()
+			projects, err := desktop.Projects()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conflicts := projects.FileConflicts[side.id]
+			if len(conflicts) == 1 && conflicts[0].Original == side.file && len(conflicts[0].Copies) == 1 {
+				copyPath := conflicts[0].Copies[0]
+				if _, err := os.Stat(copyPath); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("conflict copy for %s not listed: %+v", side.file, conflicts)
+			}
+			time.Sleep(125 * time.Millisecond)
+		}
+	}
+	revoked, err := host.RevokeGuest(waiting.WaitingID)
+	if err != nil || len(revoked.Sync.Peers) != 0 {
+		t.Fatalf("host did not revoke the guest: %v", err)
+	}
+	for _, folder := range folders {
+		write(filepath.Join(folder, "after-revocation.txt"), "must stay on host")
+	}
+	for _, folder := range reopened.Entry.Project.Folders {
+		if err := host.engine.active.api(http.MethodPost, "db/scan?folder="+folder.ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, folder := range guestFolders {
+		if _, err := os.Stat(filepath.Join(folder.Path, "after-revocation.txt")); !os.IsNotExist(err) {
+			t.Fatal("revoked guest received new content")
+		}
+	}
+}

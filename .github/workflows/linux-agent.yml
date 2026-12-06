@@ -1,0 +1,50 @@
+name: Linux agents
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ inputs.version || 'dev' }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+      - name: Package the agent and Syncthing
+        run: bash packaging/linux/build-agent.sh "$VERSION" "$ARCH" "$RUNNER_TEMP"
+      - name: Test the packaged Linux binaries
+        run: |
+          package="Syncworking-agent-$VERSION-linux-$ARCH"
+          tar -xzf "$RUNNER_TEMP/$package.tar.gz" -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/$package/syncworking-agent" -version)" = "syncworking-agent $VERSION"
+          export SYNCWORKING_TEST_SYNCTHING="$RUNNER_TEMP/$package/syncthing/syncthing"
+          go test -count=1 -mod=readonly -tags headless ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-agent-${{ matrix.arch }}
+          path: ${{ runner.temp }}/Syncworking-agent-${{ env.VERSION }}-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          overwrite: true

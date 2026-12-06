@@ -1,0 +1,15 @@
+[Unit]
+Description=Syncworking agent on TCP port %i
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/syncworking-agent/syncworking-agent -state-dir %h/.local/state/syncworking-agent/%i -workspace %h/Syncworking/%i -invite-file %h/.config/syncworking-agent/%i.code -sync-port %i -name %H-%i
+Restart=on-failure
+RestartSec=10s
+KillMode=mixed
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

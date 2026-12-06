@@ -1,0 +1,245 @@
+package desktop
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/diff"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
+)
+
+const agentAPIPort = "22255"
+
+type agentProject struct {
+	ID      string        `json:"id"`
+	Name    string        `json:"name"`
+	SpaceID string        `json:"space_id"`
+	Folders []agentFolder `json:"folders"`
+}
+
+type agentFolder struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type agentProjectSpace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type agentConflict struct {
+	Original string   `json:"original"`
+	Copies   []string `json:"copies"`
+}
+
+type agentDiffLine struct {
+	OriginalLine int    `json:"original_line"`
+	CopyLine     int    `json:"copy_line"`
+	Kind         string `json:"kind"`
+	Text         string `json:"text"`
+}
+
+func startAgentAPI(d *Desktop, configDir, port string) (*http.Server, error) {
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		return nil, err
+	}
+	config, err := agentapi.ServerTLS(configDir)
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	token, err := agentapi.LoadOrCreateToken(configDir, agentapi.TaskTokenFile)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	managementToken, err := agentapi.LoadOrCreateToken(configDir, agentapi.ManagementTokenFile)
+	if err == nil && token == managementToken {
+		err = errors.New("agent API reporting and management tokens must be different")
+	}
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	server := &http.Server{
+		Addr: listener.Addr().String(), Handler: d.agentHandler(token, managementToken), TLSConfig: config,
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
+		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+	}
+	go func() {
+		if err := server.ServeTLS(listener, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("agent API: %v", err)
+		}
+	}()
+	return server, nil
+}
+
+type managementAccess struct{}
+
+func (d *Desktop) agentHandler(token, managementToken string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/projects", d.agentProjects)
+	mux.HandleFunc("GET /api/v1/workspace", d.agentResolveWorkspace)
+	mux.HandleFunc("GET /api/v1/projects/{id}/folders/{folder}/tasks", d.agentTasks)
+	mux.HandleFunc("PUT /api/v1/projects/{id}/folders/{folder}/tasks", d.agentWriteTask)
+	mux.HandleFunc("PATCH /api/v1/projects/{id}/folders/{folder}/tasks", d.agentWriteTask)
+	d.registerHandoffRoutes(mux)
+	mux.HandleFunc("GET /api/v1/projects/{id}/tasks", d.agentTasks)
+	mux.HandleFunc("PUT /api/v1/projects/{id}/tasks/{task}", d.agentWriteTask)
+	mux.HandleFunc("PATCH /api/v1/projects/{id}/tasks/{task}", d.agentWriteTask)
+	mux.HandleFunc("GET /api/v1/projects/{id}/conflicts", d.agentConflicts)
+	mux.HandleFunc("POST /api/v1/projects/{id}/conflicts/compare", d.agentCompare)
+	projectRoutes := http.NewServeMux()
+	d.registerProjectAPI(projectRoutes)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(managementAccess{}) != true {
+			writeAgentError(w, http.StatusForbidden, "management_token_required")
+			return
+		}
+		projectRoutes.ServeHTTP(w, r)
+	})
+	authorization := []byte("Bearer " + token)
+	management := []byte("Bearer " + managementToken)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		header := []byte(r.Header.Get("Authorization"))
+		if subtle.ConstantTimeCompare(header, management) == 1 && managementToken != "" {
+			r = r.WithContext(context.WithValue(r.Context(), managementAccess{}, true))
+		} else if subtle.ConstantTimeCompare(header, authorization) != 1 || token == "" {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="SyncWorking"`)
+			writeAgentError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (d *Desktop) agentProjects(w http.ResponseWriter, r *http.Request) {
+	spaces, entries, err := d.registry().Catalog()
+	if err != nil {
+		writeAgentError(w, http.StatusInternalServerError, "project_library_unavailable")
+		return
+	}
+	projects := make([]agentProject, 0, len(entries))
+	for _, entry := range entries {
+		projects = append(projects, describeAgentProject(entry))
+	}
+	projectSpaces := make([]agentProjectSpace, 0, len(spaces))
+	for _, space := range spaces {
+		projectSpaces = append(projectSpaces, agentProjectSpace(space))
+	}
+	writeAgentJSON(w, http.StatusOK, map[string]any{"projects": projects, "project_spaces": projectSpaces, "can_manage_projects": d.supervisedGuest == nil && r.Context().Value(managementAccess{}) == true})
+}
+
+func describeAgentProject(entry projects.Entry) agentProject {
+	folders := make([]agentFolder, 0, len(entry.Project.Folders))
+	for _, folder := range entry.Project.Folders {
+		folders = append(folders, agentFolder(folder))
+	}
+	return agentProject{ID: entry.ID, Name: entry.Label(), SpaceID: entry.SpaceID, Folders: folders}
+}
+
+func (d *Desktop) agentProjectEntry(w http.ResponseWriter, id string) (projects.Entry, bool) {
+	if !projects.ValidEntryID(id) {
+		writeAgentError(w, http.StatusNotFound, "project_not_found")
+		return projects.Entry{}, false
+	}
+	entry, err := d.registry().Read(id)
+	if errors.Is(err, os.ErrNotExist) {
+		writeAgentError(w, http.StatusNotFound, "project_not_found")
+		return projects.Entry{}, false
+	}
+	if err != nil {
+		writeAgentError(w, http.StatusInternalServerError, "project_library_unavailable")
+		return projects.Entry{}, false
+	}
+	return entry, true
+}
+
+func (d *Desktop) agentConflicts(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := d.agentProjectEntry(w, id); !ok {
+		return
+	}
+	d.mu.Lock()
+	conflicts, ready := d.fileConflicts[id], d.fileConflicts != nil
+	d.mu.Unlock()
+	if !ready {
+		writeAgentError(w, http.StatusServiceUnavailable, "conflicts_not_ready")
+		return
+	}
+	items := make([]agentConflict, 0, len(conflicts))
+	for _, conflict := range conflicts {
+		items = append(items, agentConflict(conflict))
+	}
+	writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": id, "conflicts": items})
+}
+
+func (d *Desktop) agentCompare(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := d.agentProjectEntry(w, id); !ok {
+		return
+	}
+	d.mu.Lock()
+	ready := d.fileConflicts != nil
+	d.mu.Unlock()
+	if !ready {
+		writeAgentError(w, http.StatusServiceUnavailable, "conflicts_not_ready")
+		return
+	}
+	var pair agentapi.ConflictPair
+	if !decodeAgentBody(w, r, 128<<10, &pair) || pair.Original == "" || pair.Copy == "" {
+		writeAgentError(w, http.StatusBadRequest, "invalid_conflict_pair")
+		return
+	}
+	result, err := d.CompareConflictFiles(id, pair.Original, pair.Copy)
+	if errors.Is(err, errConflictFileUnavailable) {
+		writeAgentError(w, http.StatusNotFound, "conflict_pair_unavailable")
+		return
+	}
+	if err != nil {
+		writeAgentError(w, http.StatusInternalServerError, "comparison_failed")
+		return
+	}
+	writeAgentDiff(w, result)
+}
+
+func writeAgentDiff(w http.ResponseWriter, result diff.Comparison) {
+	hunks := make([][]agentDiffLine, 0, len(result.Hunks))
+	for _, hunk := range result.Hunks {
+		lines := make([]agentDiffLine, 0, len(hunk))
+		for _, line := range hunk {
+			lines = append(lines, agentDiffLine(line))
+		}
+		hunks = append(hunks, lines)
+	}
+	writeAgentJSON(w, http.StatusOK, map[string]any{"mode": result.Mode, "hunks": hunks})
+}
+
+func decodeAgentBody(w http.ResponseWriter, r *http.Request, limit int64, body any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(body) == nil && decoder.Decode(new(json.RawMessage)) == io.EOF
+}
+
+func writeAgentError(w http.ResponseWriter, status int, code string) {
+	writeAgentJSON(w, status, map[string]string{"error": code})
+}
+
+func writeAgentJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}

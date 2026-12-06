@@ -1,0 +1,136 @@
+name: Syncworking release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. v1.2.3). Leave blank for the next patch version.'
+        type: string
+        required: false
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+concurrency:
+  group: windows-installer-release
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  select-version:
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select release tag
+        id: version
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: ./.github/scripts/select-release-tag.ps1
+
+  linux-agents:
+    needs: select-version
+    uses: ./.github/workflows/linux-agent.yml
+    with:
+      version: ${{ needs.select-version.outputs.tag }}
+
+  release-windows:
+    needs: [select-version, linux-agents]
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    env:
+      GOOS: windows
+      GOARCH: amd64
+      RELEASE_TAG: ${{ needs.select-version.outputs.tag }}
+      PACKAGE_NAME: Syncworking-${{ needs.select-version.outputs.tag }}-windows-amd64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+
+      - name: Build and scan the Windows sync engine
+        shell: bash
+        run: bash packaging/build-syncthing.sh windows amd64 "$(cygpath -u "$RUNNER_TEMP")/$PACKAGE_NAME/syncthing"
+
+      - name: Embed the engine for existing Windows installations
+        shell: pwsh
+        run: ./packaging/windows/embed-engine.ps1 "$env:RUNNER_TEMP/$env:PACKAGE_NAME/syncthing"
+
+      - name: Test Windows build
+        run: go test -mod=readonly -tags bundledengine ./...
+
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          go build -mod=readonly -trimpath -tags production,bundledengine -ldflags "-H windowsgui -X main.releaseVersion=$env:RELEASE_TAG" -o "$package/Syncworking.exe" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath "$package/Syncworking.exe" -Destination "$package.exe"
+          Copy-Item -LiteralPath README.md, INSTALL.README.md, LICENSE, LICENSES.md, THIRD_PARTY_NOTICES.txt -Destination $package
+
+      - name: Build and verify Windows installer
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          $version = $env:RELEASE_TAG.Substring(1)
+          $wixBin = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14/bin'
+          ./packaging/windows/Build-Msi.ps1 -Version $version -PackageDir $package -WixBin $wixBin -OutputDir $env:RUNNER_TEMP
+
+          $installer = "$package.msi"
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs/Syncworking'
+          $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Syncworking.lnk'
+          $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)." }
+          $appPath = Join-Path $installDir 'Syncworking.exe'
+          $expectedFiles = $appPath, $shortcutPath, (Join-Path $installDir 'INSTALL.README.md')
+          foreach ($file in $expectedFiles) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Expected $file after installation." }
+          }
+          if ((Get-FileHash -LiteralPath $appPath).Hash -ne (Get-FileHash -LiteralPath "$package.exe").Hash) {
+            throw 'The in-app update must match the executable installed by the MSI.'
+          }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+          if ($shortcut.TargetPath -ne $appPath) { throw 'The Start Menu shortcut points to the wrong executable.' }
+          & "$installDir/syncthing/syncthing.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)." }
+          foreach ($file in $expectedFiles) {
+            if (Test-Path -LiteralPath $file) { throw "The uninstaller left $file in place." }
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-agent-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/linux-agents
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # A non-forced push also lets a retry reuse a tag on the same commit.
+            git -c 'credential.helper=' -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/tags/$env:RELEASE_TAG"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $linuxAmd64 = Join-Path $env:RUNNER_TEMP "linux-agents/Syncworking-agent-$env:RELEASE_TAG-linux-amd64.tar.gz"
+          $linuxArm64 = Join-Path $env:RUNNER_TEMP "linux-agents/Syncworking-agent-$env:RELEASE_TAG-linux-arm64.tar.gz"
+          gh release create $env:RELEASE_TAG "$package.msi" "$package.exe" $linuxAmd64 $linuxArm64 --verify-tag --generate-notes --title $env:RELEASE_TAG
