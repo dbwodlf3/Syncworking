@@ -149,7 +149,14 @@ func (idx *activityIndex) openDB(ctx context.Context, directory string) error {
 
 func activityTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
-func (idx *activityIndex) page(ctx context.Context, where, order string, args []any, page activityPage) ([]json.RawMessage, int, error) {
+func (idx *activityIndex) page(ctx context.Context, since time.Time, page activityPage) ([]json.RawMessage, int, error) {
+	from := activityTime(since)
+	where, order := "latest=1 AND at>=?", "at DESC,device,folder,path"
+	args := []any{from}
+	if file := page.history; file != nil {
+		where, order = "device=? AND folder=? AND path=? AND at>=?", "at DESC,batch,seq"
+		args = []any{file.deviceID, file.folderID, file.path, from}
+	}
 	var total int
 	if err := idx.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE "+where, args...).Scan(&total); err != nil {
 		return nil, 0, err

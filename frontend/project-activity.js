@@ -1,6 +1,6 @@
 import { call, copyText } from './desktop.js';
 import { locale, t, translateError } from './i18n.js';
-import { projectName } from './project-list.js';
+import { projectName } from './project.js';
 import { showActivityHistory } from './activity-history.js';
 import { el, setMessage } from './ui.js';
 

@@ -70,7 +70,7 @@ func TestReleaseUnregisteredProjectPorts(t *testing.T) {
 func TestActivityIndexBudgetAndLegacyTrust(t *testing.T) {
 	d := testDesktop(t)
 	entry := registerAgentProject(t, d, "History")
-	dir := d.taskManifest(entry)
+	dir := d.projectManifestDir(entry)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

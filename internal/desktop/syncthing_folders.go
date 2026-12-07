@@ -15,11 +15,6 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
-func isInside(parent, child string) bool {
-	relative, err := filepath.Rel(parent, child)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
 func prepareIgnores(folder, ignoreTemplate string) error {
 	file := filepath.Join(folder, ".stignore")
 	target, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -85,11 +80,11 @@ func sharedFolderPaths(folders []projects.Folder, profileRoot string) ([]string,
 			return nil, err
 		}
 		if !filepath.IsAbs(workspace) || !info.IsDir() || filepath.Dir(workspace) == workspace ||
-			isInside(workspace, filepath.Dir(profileRoot)) || isInside(filepath.Dir(profileRoot), workspace) {
+			projects.FoldersOverlap(workspace, filepath.Dir(profileRoot)) {
 			return nil, fmt.Errorf("이 경로는 공유할 수 없습니다: %s", folder.Path)
 		}
 		for _, existing := range paths {
-			if isInside(workspace, existing) || isInside(existing, workspace) {
+			if projects.FoldersOverlap(workspace, existing) {
 				return nil, fmt.Errorf("서로 겹치는 폴더는 한 프로젝트에 넣을 수 없습니다: %s", folder.Path)
 			}
 		}

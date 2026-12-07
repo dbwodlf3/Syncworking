@@ -1,6 +1,6 @@
 import { call } from './desktop.js';
 import { locale, t, translateError } from './i18n.js';
-import { projectName } from './project-list.js';
+import { projectName } from './project.js';
 import { el } from './ui.js';
 
 export function createProjectRemoval({ perform, notice, disconnected }) {
@@ -9,9 +9,13 @@ export function createProjectRemoval({ perform, notice, disconnected }) {
   const confirm = el('confirm-project-removal');
   let project, copy, blocked, moved, working, didDisconnect;
 
+  function shouldRecycleCopy() {
+    return Boolean(copy?.Path && (!project || option.checked));
+  }
+
   function render() {
     if (!dialog.open) return;
-    const trash = Boolean(copy?.Path && (!project || option.checked));
+    const trash = shouldRecycleCopy();
     el('remove-project-title').textContent = t(project ? 'removeProject' : 'cleanLocalCopy');
     const description = el('remove-project-description');
     description.hidden = !project;
@@ -59,7 +63,7 @@ export function createProjectRemoval({ perform, notice, disconnected }) {
   el('remove-project-form').addEventListener('submit', event => {
     event.preventDefault();
     perform(async () => {
-      const trash = Boolean(copy?.Path && (!project || option.checked));
+      const trash = shouldRecycleCopy();
       working = true;
       render();
       try {

@@ -33,10 +33,7 @@ func (ws *App) updateProject(id, spaceID, name string) error {
 				return err
 			}
 			entry.PendingRename = &projects.PendingRename{ID: changeID, Name: name}
-			entry.Project.DisplayName = name
-			if name == entry.Project.Name {
-				entry.Project.DisplayName = ""
-			}
+			entry.Project.SetDisplayName(name)
 		}
 	}
 	if err := ws.store.Save(entry); err != nil {
@@ -182,12 +179,9 @@ func (ws *App) completeFolderAdds() error {
 	if len(entry.PendingFolderAdds) == 0 {
 		return nil
 	}
-	folders := make(map[string]projects.Folder, len(entry.Project.Folders))
-	for _, folder := range entry.Project.ForSharing().Folders {
-		folders[folder.ID] = folder
-	}
+	shared := entry.Project.ForSharing()
 	for _, folderID := range entry.PendingFolderAdds {
-		folder, exists := folders[folderID]
+		folder, exists := shared.FolderByID(folderID)
 		id, matches := strings.CutPrefix(folderID, entry.Project.ID+"-")
 		if !exists || !matches || !projects.ValidChangeID(id) {
 			return errors.New("저장된 폴더 추가 정보를 읽을 수 없습니다")

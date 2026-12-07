@@ -1,5 +1,6 @@
 import { call } from './desktop.js';
 import { t } from './i18n.js';
+import { maxProjectFolders } from './project.js';
 import { el, setMessage } from './ui.js';
 
 export function createProjectForm({ openFolderButton, perform, notice, showError, binary, onCreated }) {
@@ -38,7 +39,7 @@ export function createProjectForm({ openFolderButton, perform, notice, showError
   function updateControls(disabled) {
     busy = disabled;
     paintValidation();
-    el('choose-folder').disabled = busy || draft.length >= 12;
+    el('choose-folder').disabled = busy || draft.length >= maxProjectFolders;
     for (const open of el('selected-folders').querySelectorAll('.open-folder')) {
       open.disabled = busy || !open.dataset.path;
     }

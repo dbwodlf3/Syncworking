@@ -61,43 +61,42 @@ func escapeXML(value string) string {
 	return result.String()
 }
 
-func (engine *syncEngine) profilePath(profileID string) string {
-	hash := sha256.Sum256([]byte(profileID))
-	return filepath.Join(engine.root, hex.EncodeToString(hash[:]))
+func projectProfilePath(root, role, entryID string) string {
+	hash := sha256.Sum256([]byte(role + ":" + entryID))
+	return filepath.Join(root, hex.EncodeToString(hash[:]))
 }
 
-func (engine *syncEngine) prepare(profileID string) (string, string, error) {
-	profile := engine.profilePath(profileID)
+func (engine *syncEngine) prepareProfile(profile string) (string, error) {
 	if err := os.MkdirAll(profile, 0700); err != nil {
-		return "", "", err
+		return "", err
 	}
 	keyPath := filepath.Join(profile, "control-key")
 	key, err := os.ReadFile(keyPath)
 	if os.IsNotExist(err) {
 		newKey := make([]byte, 32)
 		if _, err := rand.Read(newKey); err != nil {
-			return "", "", err
+			return "", err
 		}
 		key = []byte(hex.EncodeToString(newKey))
 		err = os.WriteFile(keyPath, key, 0600)
 	}
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	config := filepath.Join(profile, "config.xml")
 	if _, err := os.Stat(config); os.IsNotExist(err) {
 		contents := fmt.Sprintf(xmlConfig, engine.guiPort, escapeXML(string(key)), engine.syncPort)
 		pending := filepath.Join(profile, "config.pending")
 		if err := os.WriteFile(pending, []byte(contents), 0600); err != nil {
-			return "", "", err
+			return "", err
 		}
 		if err := os.Rename(pending, config); err != nil {
-			return "", "", err
+			return "", err
 		}
 	} else if err != nil {
-		return "", "", err
+		return "", err
 	}
-	return profile, string(key), nil
+	return string(key), nil
 }
 
 const xmlConfig = `<configuration version="37">
@@ -147,7 +146,8 @@ func (engine *syncEngine) start(projectID, entryID, role, binary string, folders
 		}
 		_ = listener.Close()
 	}
-	profile, key, err := engine.prepare(role + ":" + entryID)
+	profile := projectProfilePath(engine.root, role, entryID)
+	key, err := engine.prepareProfile(profile)
 	if err != nil {
 		return SyncStatus{}, err
 	}

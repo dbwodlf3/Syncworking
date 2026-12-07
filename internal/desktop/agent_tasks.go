@@ -43,13 +43,55 @@ func (s taskStart) valid() bool {
 		strings.TrimSpace(s.Scope) != "" && len(s.Scope) <= 1024
 }
 
-func taskStatusValid(status string) bool {
-	return status == "working" || status == "completed"
+type taskAssignment struct {
+	taskStart
+	FolderID string `json:"folder_id,omitempty"`
 }
 
-func (d *Desktop) taskManifest(entry projects.Entry) string {
-	profile := (&syncEngine{root: d.root}).profilePath(entry.Role + ":" + entry.ID)
-	return filepath.Join(profile, "manifest")
+// Folder-scoped clients supply paths relative to their workspace. Project-wide
+// clients supply the recorded scope and can omit the folder for older tasks.
+func readTaskAssignment(w http.ResponseWriter, r *http.Request, entry projects.Entry, workspace *taskWorkspace) (taskAssignment, bool) {
+	var assignment taskAssignment
+	if workspace == nil {
+		if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &assignment) {
+			writeAgentError(w, http.StatusBadRequest, "invalid_task")
+			return taskAssignment{}, false
+		}
+		if assignment.FolderID != "" {
+			if _, exists := entry.Project.FolderByID(assignment.FolderID); !exists {
+				writeAgentError(w, http.StatusBadRequest, "invalid_folder")
+				return taskAssignment{}, false
+			}
+		} else if len(entry.Project.Folders) == 1 {
+			assignment.FolderID = entry.Project.Folders[0].ID
+		}
+	} else {
+		var input struct {
+			Agent string   `json:"agent"`
+			Title string   `json:"title"`
+			Paths []string `json:"paths"`
+		}
+		if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &input) {
+			writeAgentError(w, http.StatusBadRequest, "invalid_task")
+			return taskAssignment{}, false
+		}
+		scope, ok := workspace.taskScope(input.Paths)
+		if !ok {
+			writeAgentError(w, http.StatusBadRequest, "invalid_workspace_paths")
+			return taskAssignment{}, false
+		}
+		assignment.taskStart = taskStart{Agent: input.Agent, Title: input.Title, Scope: scope}
+		assignment.FolderID = workspace.folder.ID
+	}
+	if !assignment.valid() {
+		writeAgentError(w, http.StatusBadRequest, "invalid_task")
+		return taskAssignment{}, false
+	}
+	return assignment, true
+}
+
+func taskStatusValid(status string) bool {
+	return status == "working" || status == "completed"
 }
 
 func readAgentTask(dir, projectID, id string) (AgentTask, bool, error) {
@@ -90,7 +132,7 @@ func (d *Desktop) ProjectTasks(id string) ([]AgentTask, error) {
 }
 
 func (d *Desktop) readProjectTasks(entry projects.Entry, status, folderID string) ([]AgentTask, error) {
-	dir := d.taskManifest(entry)
+	dir := d.projectManifestDir(entry)
 	ids, err := manifest.RecordIDs(dir, "task-")
 	if err != nil {
 		return nil, err
@@ -139,44 +181,11 @@ func (d *Desktop) agentWriteTask(w http.ResponseWriter, r *http.Request) {
 	var update taskUpdate
 	creating := r.Method == http.MethodPut
 	if creating {
-		if workspace != nil {
-			var input struct {
-				Agent string   `json:"agent"`
-				Title string   `json:"title"`
-				Paths []string `json:"paths"`
-			}
-			if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &input) {
-				writeAgentError(w, http.StatusBadRequest, "invalid_task")
-				return
-			}
-			scope, ok := workspace.taskScope(input.Paths)
-			if !ok {
-				writeAgentError(w, http.StatusBadRequest, "invalid_workspace_paths")
-				return
-			}
-			start = taskStart{Agent: input.Agent, Title: input.Title, Scope: scope}
-		} else {
-			var input struct {
-				taskStart
-				FolderID string `json:"folder_id,omitempty"`
-			}
-			if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &input) {
-				writeAgentError(w, http.StatusBadRequest, "invalid_task")
-				return
-			}
-			start, folderID = input.taskStart, input.FolderID
-			if folderID != "" && !hasProjectFolder(entry, folderID) {
-				writeAgentError(w, http.StatusBadRequest, "invalid_folder")
-				return
-			}
-			if folderID == "" && len(entry.Project.Folders) == 1 {
-				folderID = entry.Project.Folders[0].ID
-			}
-		}
-		if !start.valid() {
-			writeAgentError(w, http.StatusBadRequest, "invalid_task")
+		assignment, ok := readTaskAssignment(w, r, entry, workspace)
+		if !ok {
 			return
 		}
+		start, folderID = assignment.taskStart, assignment.FolderID
 	} else if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &update) || !taskStatusValid(update.Status) ||
 		update.Revision == 0 || strings.TrimSpace(update.Note) == "" || len(update.Note) > 2048 {
 		writeAgentError(w, http.StatusBadRequest, "invalid_update")
@@ -185,7 +194,7 @@ func (d *Desktop) agentWriteTask(w http.ResponseWriter, r *http.Request) {
 
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
-	dir := d.taskManifest(entry)
+	dir := d.projectManifestDir(entry)
 	task, found, err := readAgentTask(dir, entry.Project.ID, id)
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")

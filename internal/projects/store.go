@@ -69,7 +69,7 @@ func (s Store) Remove(id string) error {
 
 func (s Store) readStoredEntry(id string) (Entry, error) {
 	var entry Entry
-	if !entryIDPattern.MatchString(id) {
+	if !ValidEntryID(id) {
 		return entry, errors.New("저장된 프로젝트 ID가 올바르지 않습니다")
 	}
 	data, err := os.ReadFile(filepath.Join(s.Directory, id+".json"))
@@ -115,7 +115,7 @@ func (s Store) readProjectsLocked() ([]Entry, error) {
 	var legacy []Entry
 	for _, file := range files {
 		id, isJSON := strings.CutSuffix(file.Name(), ".json")
-		if file.IsDir() || !isJSON || !entryIDPattern.MatchString(id) {
+		if file.IsDir() || !isJSON || !ValidEntryID(id) {
 			continue
 		}
 		entry, err := s.readStoredEntry(id)
@@ -132,6 +132,12 @@ func (s Store) readProjectsLocked() ([]Entry, error) {
 			entries = append(entries, entry)
 		}
 	}
+	return s.migrateLegacyProjects(entries, legacy)
+}
+
+func (s Store) migrateLegacyProjects(entries, legacy []Entry) ([]Entry, error) {
+	firstLegacy := len(entries)
+	// Reserve existing labels before assigning suffixes to duplicates.
 	var duplicates []Entry
 	for _, entry := range legacy {
 		if projectNameTaken(entries, entry, entry.Label()) {
@@ -144,11 +150,9 @@ func (s Store) readProjectsLocked() ([]Entry, error) {
 		assignUniqueProjectName(entries, &entry)
 		entries = append(entries, entry)
 	}
-	if len(legacy) > 0 {
-		for _, entry := range entries[len(entries)-len(legacy):] {
-			if err := s.writeEntryLocked(entry); err != nil {
-				return nil, err
-			}
+	for _, entry := range entries[firstLegacy:] {
+		if err := s.writeEntryLocked(entry); err != nil {
+			return nil, err
 		}
 	}
 	return entries, nil

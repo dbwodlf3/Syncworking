@@ -1,0 +1,18 @@
+# Working on Syncworking
+
+## Before every commit
+
+Review `git status --short`, `git diff --cached --name-status` and `git diff --cached` immediately before committing. Check every staged path and hunk against the requested Syncworking change, including new files and renames. Stage only the intended changes. Preserve other contributors' work if the index contains unrelated edits.
+
+Check the proposed commit message, trailers, author and committer for personal details. Use an identity intended for publication. Git shows the effective identities with `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`.
+
+## Before opening or updating a pull request
+
+Use the PR's actual target branch as `<base>`. Review `git diff --name-status <base>...HEAD`, `git diff <base>...HEAD` and the messages and patches of every commit in `<base>..HEAD`. A file removed in a later commit is still visible in earlier commits. Also review the branch name, PR title and body, screenshots, attachments and pasted output before publishing them.
+
+## Privacy and scope checks for both reviews
+
+- Confirm each change serves the current task. Look for personal documents, editor or agent logs, credentials, runtime state and material copied from another project. Check filenames, examples and comments for usernames, home directories, device and share names, internal addresses and details that could identify a private project indirectly.
+- Check visible content and embedded metadata in changed images and documents. Inspect archive entries and build paths in generated artifacts. Use placeholders or temporary directories for examples and fixtures.
+- If a local term list exists at the path returned by `git rev-parse --git-path info/private-review-terms`, use its entries as case-insensitive literals. Run `git grep --cached -i -F -q -f <term-file>` on the staged snapshot and `git grep -i -F -q -f <term-file> <commit>` on each PR commit. Exit status 0 means a match, 1 means no match, and any other status means the check failed. Check filenames, messages and attachments separately. Keep one term per line in Git's local metadata and report findings privately with the value redacted.
+- Resolve findings before committing or publishing the PR. If sensitive content is already in published history, alert the maintainer privately before changing that history.

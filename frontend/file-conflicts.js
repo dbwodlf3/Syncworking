@@ -1,6 +1,7 @@
 import { call } from './desktop.js';
 import { locale, t, translateError } from './i18n.js';
-import { focusProjectButton, projectConflicts, projectName } from './project-list.js';
+import { focusProjectButton } from './project-list.js';
+import { projectConflicts, projectName } from './project.js';
 import { button, el, row, setMessage } from './ui.js';
 import { diffHunk } from './text-diff.js';
 

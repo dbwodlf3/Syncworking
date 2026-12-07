@@ -52,7 +52,7 @@ func TestMCPProjectInspection(t *testing.T) {
 	}
 	mcpCall(t, client, "list_project_handoffs", target, nil)
 
-	data := d.taskManifest(entry)
+	data := d.projectManifestDir(entry)
 	device := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
 	now := time.Now().UTC()
 	before, after := activityHash([]byte("one"), activityBlockSize), activityHash([]byte("two"), activityBlockSize)
@@ -149,7 +149,7 @@ func TestMCPManageProjectLifecycle(t *testing.T) {
 	var created agentProjectState
 	mcpCall(t, manager, "create_project", create, &created)
 	if created.SpaceID != space.ID || !created.Sync.Running || len(created.Folders) != 2 ||
-		created.Folders[0].Path != linked || !isInside(host.joinRoot, created.Folders[1].Path) {
+		created.Folders[0].Path != linked || !projects.ContainsPath(host.joinRoot, created.Folders[1].Path) {
 		t.Fatal(created)
 	}
 	rejectedTool(t, manager, "create_project", create)

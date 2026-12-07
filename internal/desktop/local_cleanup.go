@@ -95,7 +95,7 @@ func (d *Desktop) checkCopyProfiles(path string, needHistory bool) (bool, error)
 				} else if !os.IsNotExist(err) {
 					return false, err
 				}
-				if isInside(path, location) || isInside(location, path) {
+				if projects.FoldersOverlap(path, location) {
 					return false, errCopyActive
 				}
 			}

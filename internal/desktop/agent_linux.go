@@ -57,7 +57,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 	if err != nil {
 		return err
 	}
-	if isInside(stateDir, workspace) || isInside(workspace, stateDir) {
+	if projects.FoldersOverlap(stateDir, workspace) {
 		return errors.New("state-dir and workspace must be separate directories")
 	}
 	store := projects.Store{Directory: filepath.Join(stateDir, "projects"), FolderRoot: workspace}

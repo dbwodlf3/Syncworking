@@ -2,16 +2,13 @@ package desktop
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"io/fs"
 	"net/http"
 	"os"
 	"strconv"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
-	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 type agentFileChange struct {
@@ -33,6 +30,7 @@ type agentDeviceChange struct {
 
 type activityPage struct {
 	days, offset, limit int
+	history             *fileHistoryTarget
 }
 
 func readActivityPage(w http.ResponseWriter, r *http.Request) (activityPage, bool) {
@@ -48,7 +46,7 @@ func readActivityPage(w http.ResponseWriter, r *http.Request) (activityPage, boo
 			*field = number
 		}
 	}
-	if (page.days != 0 && page.days != 7 && page.days != 30) || page.offset < 0 || page.limit < 1 || page.limit > 500 {
+	if !validActivityDays(page.days) || page.offset < 0 || page.limit < 1 || page.limit > 500 {
 		writeAgentError(w, http.StatusBadRequest, "invalid_activity_range")
 		return activityPage{}, false
 	}
@@ -77,17 +75,13 @@ func (d *Desktop) serveActivityPage(w http.ResponseWriter, r *http.Request, hist
 		writeAgentError(w, http.StatusInternalServerError, "activity_unavailable")
 		return
 	}
-	where, order := "latest=1 AND at>=?", "at DESC,device,folder,path"
-	args := []any{activityTime(since)}
 	if history {
 		query := r.URL.Query()
-		device, folder, path := query.Get("device_id"), query.Get("folder_id"), query.Get("path")
-		if !deviceIDPattern.MatchString(device) || !projects.ValidFolderID(project, folder) || !fs.ValidPath(path) {
+		page.history = &fileHistoryTarget{deviceID: query.Get("device_id"), folderID: query.Get("folder_id"), path: query.Get("path")}
+		if !page.history.validFor(project) {
 			writeAgentError(w, http.StatusBadRequest, "invalid_history_target")
 			return
 		}
-		where, order = "device=? AND folder=? AND path=? AND at>=?", "at DESC,batch,seq"
-		args = []any{device, folder, path, activityTime(since)}
 	}
 	idx, err := d.activityIndexes.acquire(directory)
 	if err != nil {
@@ -111,7 +105,7 @@ func (d *Desktop) serveActivityPage(w http.ResponseWriter, r *http.Request, hist
 		writeAgentJSON(w, http.StatusAccepted, map[string]any{"status": "indexing", "retry_after_ms": 250})
 		return
 	}
-	changes, total, err := idx.page(ctx, where, order, args, page)
+	changes, total, err := idx.page(ctx, since, page)
 	if err != nil {
 		writeActivityQueryError(w, ctx)
 		return
@@ -125,14 +119,6 @@ func writeActivityQueryError(w http.ResponseWriter, ctx context.Context) {
 		return
 	}
 	writeAgentError(w, http.StatusInternalServerError, "activity_unavailable")
-}
-
-func validVersionHash(hash string) bool {
-	if len(hash) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(hash)
-	return err == nil
 }
 
 func (d *Desktop) agentActivityVersion(w http.ResponseWriter, r *http.Request) {
@@ -169,17 +155,4 @@ func (d *Desktop) agentActivityDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeAgentDiff(w, result)
-}
-
-func (d *Desktop) agentProjectHandoffs(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := d.agentProjectEntry(w, id); !ok {
-		return
-	}
-	rows, err := d.ProjectHandoffs(id)
-	if err != nil {
-		writeAgentError(w, http.StatusInternalServerError, "handoff_store_unavailable")
-		return
-	}
-	writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": id, "handoffs": rows})
 }

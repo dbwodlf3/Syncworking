@@ -100,11 +100,16 @@ func activityBytes(directory, relative string) ([]byte, error) {
 	return data[:n], nil
 }
 
-func activityVersion(directory, hash string) ([]byte, error) {
+func validVersionHash(hash string) bool {
 	if len(hash) != sha256.Size*2 {
-		return nil, errActivityVersion
+		return false
 	}
-	if _, err := hex.DecodeString(hash); err != nil {
+	_, err := hex.DecodeString(hash)
+	return err == nil
+}
+
+func activityVersion(directory, hash string) ([]byte, error) {
+	if !validVersionHash(hash) {
 		return nil, errActivityVersion
 	}
 	data, err := activityBytes(directory, activityVersionName(hash))
@@ -114,20 +119,11 @@ func activityVersion(directory, hash string) ([]byte, error) {
 	return data, err
 }
 
-func (s *syncSession) activityFolderPath(id string) string {
-	for _, f := range s.project.Folders {
-		if f.ID == id {
-			return f.Path
-		}
-	}
-	return ""
-}
-
 func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, scanSequence int64, publish bool) error {
 	file.Comparison = "unavailable"
 	relative, err := filepath.Localize(file.Path)
-	folder := s.activityFolderPath(file.FolderID)
-	if err != nil || relative == "." || !filepath.IsAbs(folder) {
+	folder, _ := s.project.FolderByID(file.FolderID)
+	if err != nil || relative == "." || !filepath.IsAbs(folder.Path) {
 		return nil
 	}
 	var index struct {
@@ -154,7 +150,7 @@ func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, sca
 		return nil
 	}
 	after := hex.EncodeToString(local.BlocksHash)
-	data, err := activityBytes(folder, relative)
+	data, err := activityBytes(folder.Path, relative)
 	if err != nil || int64(len(data)) != local.Size || !matchesActivityHash(data, after) {
 		return nil // The on-disk file may already be newer than this scan.
 	}
@@ -240,7 +236,7 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 		}
 		query := url.Values{"folder": {item.folder}, "prefix": {item.path}, "levels": {"0"}}
 		if err := s.api(http.MethodGet, "db/browse?"+query.Encode(), nil, &entries); err != nil {
-			if s.activityFolderPath(item.folder) != "" {
+			if folder, _ := s.project.FolderByID(item.folder); folder.Path != "" {
 				s.activitySeedQueue = append(s.activitySeedQueue, item)
 			}
 			return // Retry a temporary index outage on the next pass.
@@ -257,17 +253,26 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 	}
 }
 
+type fileHistoryTarget struct {
+	deviceID, folderID, path string
+}
+
+func (target fileHistoryTarget) validFor(projectID string) bool {
+	return deviceIDPattern.MatchString(target.deviceID) && projects.ValidFolderID(projectID, target.folderID) && fs.ValidPath(target.path)
+}
+
 func (d *Desktop) ProjectFileHistory(id, deviceID, folderID, name string, days int) ([]ActivityFile, error) {
 	directory, projectID, since, err := d.activityQuery(id, days)
 	if err != nil {
 		return nil, err
 	}
-	if !deviceIDPattern.MatchString(deviceID) || !projects.ValidFolderID(projectID, folderID) || !fs.ValidPath(name) {
+	target := fileHistoryTarget{deviceID: deviceID, folderID: folderID, path: name}
+	if !target.validFor(projectID) {
 		return nil, errActivityVersion
 	}
 	var result []ActivityFile
-	err = visitProjectActivity(directory, projectID, deviceID, since, func(_, _ string, file ActivityFile) {
-		if file.FolderID == folderID && file.Path == name {
+	err = visitProjectActivity(directory, projectID, target.deviceID, since, func(_, _ string, file ActivityFile) {
+		if file.FolderID == target.folderID && file.Path == target.path {
 			result = append(result, file)
 		}
 	})

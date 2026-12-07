@@ -3,7 +3,6 @@ package desktop
 import (
 	"errors"
 	"maps"
-	"slices"
 
 	"github.com/dbwodlf3/Syncworking/internal/gitrepo"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -41,7 +40,7 @@ func (ws *App) saveGitFolder(id, folderID string, binding *gitrepo.Binding) erro
 	if err != nil {
 		return err
 	}
-	if !hasProjectFolder(entry, folderID) {
+	if _, exists := entry.Project.FolderByID(folderID); !exists {
 		return errors.New("프로젝트 폴더를 찾을 수 없습니다")
 	}
 	if entry.GitFolders == nil {
@@ -61,10 +60,6 @@ func (ws *App) saveGitFolder(id, folderID string, binding *gitrepo.Binding) erro
 	return nil
 }
 
-func hasProjectFolder(entry projects.Entry, folderID string) bool {
-	return slices.ContainsFunc(entry.Project.Folders, func(folder projects.Folder) bool { return folder.ID == folderID })
-}
-
 func (d *Desktop) PullGitFolder(id, folderID string) (string, error) {
 	return d.runGitFolder(id, folderID, false)
 }
@@ -78,8 +73,8 @@ func (d *Desktop) runGitFolder(id, folderID string, push bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	binding, ok := entry.GitFolders[folderID]
-	if !ok || !hasProjectFolder(entry, folderID) {
+	binding, bound := entry.GitFolders[folderID]
+	if _, exists := entry.Project.FolderByID(folderID); !exists || !bound {
 		return "", errors.New("이 폴더에 Git 공동 저장소를 먼저 연결하세요")
 	}
 	if err := d.registry().CheckFolderOwnership(id, []projects.Folder{{Path: binding.Path}}); err != nil {

@@ -39,37 +39,35 @@ func (d *Desktop) AddAgentInstructions(projectID, folderID string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	for _, folder := range entry.Project.Folders {
-		if folder.ID != folderID || !filepath.IsAbs(folder.Path) {
-			continue
-		}
-		if err := d.registry().CheckFolderOwnership(entry.ID, []projects.Folder{folder}); err != nil {
-			return false, err
-		}
-		d.agentMu.Lock()
-		defer d.agentMu.Unlock()
-		root, err := os.OpenRoot(folder.Path)
-		if err != nil {
-			return false, err
-		}
-		defer root.Close()
-		// If AGENTS.md points to CLAUDE.md, update their one source of truth.
-		if target, err := root.Readlink("AGENTS.md"); err == nil && filepath.Clean(target) == "CLAUDE.md" {
-			return appendAgentGuidance(root, "CLAUDE.md")
-		}
-		added, err := appendAgentGuidance(root, "AGENTS.md")
-		if err != nil {
-			return false, err
-		}
-		agents, aerr := root.Stat("AGENTS.md")
-		claude, cerr := root.Stat("CLAUDE.md")
-		if aerr == nil && cerr == nil && os.SameFile(agents, claude) {
-			return added, nil
-		}
-		linked, err := appendInstructions(root, "CLAUDE.md", "@AGENTS.md", "@AGENTS.md", "@./AGENTS.md")
-		return added || linked, err
+	folder, exists := entry.Project.FolderByID(folderID)
+	if !exists || !filepath.IsAbs(folder.Path) {
+		return false, errors.New("프로젝트 폴더를 찾을 수 없습니다")
 	}
-	return false, errors.New("프로젝트 폴더를 찾을 수 없습니다")
+	if err := d.registry().CheckFolderOwnership(entry.ID, []projects.Folder{folder}); err != nil {
+		return false, err
+	}
+	d.agentMu.Lock()
+	defer d.agentMu.Unlock()
+	root, err := os.OpenRoot(folder.Path)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	// If AGENTS.md points to CLAUDE.md, update their one source of truth.
+	if target, err := root.Readlink("AGENTS.md"); err == nil && filepath.Clean(target) == "CLAUDE.md" {
+		return appendAgentGuidance(root, "CLAUDE.md")
+	}
+	added, err := appendAgentGuidance(root, "AGENTS.md")
+	if err != nil {
+		return false, err
+	}
+	agents, aerr := root.Stat("AGENTS.md")
+	claude, cerr := root.Stat("CLAUDE.md")
+	if aerr == nil && cerr == nil && os.SameFile(agents, claude) {
+		return added, nil
+	}
+	linked, err := appendInstructions(root, "CLAUDE.md", "@AGENTS.md", "@AGENTS.md", "@./AGENTS.md")
+	return added || linked, err
 }
 
 // Only count instructions in Markdown prose. An import inside a fenced or
