@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/dbwodlf3/Syncworking/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -17,6 +18,8 @@ type WindowService struct {
 	*Desktop
 	native             *application.App
 	updates            *update.Manager
+	updateMu           sync.Mutex
+	startup            chan startupProjectsResult
 	updateTrayLanguage func(nativeLabels)
 }
 
@@ -68,7 +71,10 @@ func NewApplication(frontend fs.FS, icon []byte, ignoreTemplate, version string)
 	service.agentServer, err = startAgentAPI(service, root, agentAPIPort)
 	if err != nil {
 		log.Printf("agent API: %v", err)
+	} else if service.stopReceiver, err = service.startReceiver(root, true); err != nil {
+		log.Printf("agent receiver: %v", err)
 	}
+	service.agentSetupUnavailable = service.stopReceiver == nil
 	app := application.New(application.Options{
 		Name: "SyncWorking", Description: "LAN project collaboration powered by Syncthing",
 		Icon:       icon,
@@ -83,7 +89,7 @@ func NewApplication(frontend fs.FS, icon []byte, ignoreTemplate, version string)
 		return nil, nil, err
 	}
 	app.OnShutdown(updates.Close)
-	ui := &WindowService{Desktop: service, native: app, updates: updates}
+	ui := &WindowService{Desktop: service, native: app, updates: updates, startup: make(chan startupProjectsResult, 1)}
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "SyncWorking", Width: 1130, Height: 800, MinWidth: 635, MinHeight: 500, URL: "/",
 		Frameless: runtime.GOOS == "windows",

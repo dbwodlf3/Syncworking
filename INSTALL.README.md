@@ -24,7 +24,15 @@ For a source build on macOS or Linux, install the Go and Wails dependencies and 
 
 ## Connect Codex or Claude Code on each computer
 
-Start the MCP-capable Syncworking desktop app on each PC, or enable the local API on its headless agent. Use the same OS account for Syncworking and the AI client. Open the local copy of the registered shared folder as the AI client's project. Each client starts the installed Syncworking executable with the `mcp` subcommand and communicates over stdio. The two computers can use different paths, AI tools and accounts.
+Run this version of Syncworking on each participating PC under the OS account that uses the AI client. Once the invitation is approved and the local project folder is registered, Syncworking checks for signed-in Codex and Claude Code CLIs. It configures each available client and checks again after a later installation or login. No provider credentials are copied between PCs.
+
+Open the registered folder in a fresh agent session. Accept the client's project trust prompt if shown. In Codex, use `/hooks` to review and enable the Syncworking commands. **Project settings → Project folders** shows what has been configured on this PC and when the app has seen an MCP connection or a task hook since startup. The client can also list its MCP servers with `/mcp`. [Codex hook trust](https://developers.openai.com/codex/hooks/#review-and-trust-hooks) · [Claude Code project settings](https://code.claude.com/docs/en/settings)
+
+Codex uses `.codex/config.toml` and `.codex/hooks.json`. Claude Code uses its own local-scope MCP registration and `.claude/settings.local.json`. For Claude in a Git repository, register the main checkout's root as the shared folder. Syncworking reports a scope conflict if Claude would register the server for a larger checkout. The default Syncthing rules exclude both clients' local settings directories. In a Git checkout, automatic setup writes machine-specific settings only to files Git ignores. Tracked or unignored settings show a configuration conflict. Existing entries with conflicting commands or disabled hooks are shown in project settings for review.
+
+### Manual MCP configuration
+
+Use the following examples for clients you configure by hand. A folder marked as configured already has its MCP connection and task hooks.
 
 **Codex.** In the trusted shared project, add the following entry to its local `.codex/config.toml`. Substitute the absolute executable path on this PC. The single quotes in TOML preserve Windows backslashes. On Linux or macOS use the installed executable's absolute path. The default sync rules keep `.codex` local.
 
@@ -57,7 +65,7 @@ env_vars = ["APPDATA", "XDG_CONFIG_HOME"]
 
 For Claude Code, use `claude mcp add --transport stdio --scope local syncworking-projects -- "$syncworking" mcp -manage` in PowerShell. Call `list_projects`, then use a returned ID with `get_project`, `list_project_tasks` or `list_project_activity`. In an empty library, start with `create_project_space` or `create_project`. [Project tools, HTTP endpoints and invitation steps](docs/agent-api.md#project-management-and-inspection)
 
-**Headless Linux.** Start the participating Syncworking instance with its API enabled, then use its executable for MCP with the same absolute state directory and port. For example, replace `<STATE_DIR>` in `mcp -state-dir <STATE_DIR> -api-port 22255` with the instance's absolute state directory. Append `-claude-project` for Claude Code. [Linux agent setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/linux-agents.md)
+**Headless Linux.** An enrolled instance automatically selects a free loopback API port and configures signed-in clients under its service account. For a manual connection use `mcp -state-dir <STATE_DIR>` with the instance's absolute state directory. Append `-claude-project` for Claude Code. [Linux agent setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/linux-agents.md)
 
 ## Add Syncworking to your project's AGENTS.md
 
@@ -67,17 +75,48 @@ An agent doing setup without the desktop UI can append the same template to the 
 
 If the folder already has an `AGENTS.override.md`, add a line there asking Codex to read the Syncworking section in the adjacent `AGENTS.md`. Codex gives the override precedence in that directory. [Instruction file precedence](https://developers.openai.com/codex/guides/agents-md/)
 
-On a project that already has the task-reporting section, press **Add agent instructions** again to append the folder MCP and compute handoff guidance. Keep both Syncworking comment markers when adapting the text. Repeating the action preserves the team's edits.
+On a project that already has the task-reporting section, press **Add agent instructions** again to append missing guidance on folder MCP, completion and task questions. Keep the Syncworking comment markers when adapting the text. Repeating the action preserves the team's edits.
+
+### Manual task reporting hooks
+
+With the updated app and folder MCP connected, merge these events into the trusted project's local `.codex/hooks.json`. For Claude Code, use `.claude/settings.local.json` and change `-task-hook codex` to `-task-hook claude` in each command. The example assumes `Syncworking` is on the agent's PATH. Otherwise use the installed executable's absolute path, quoted for the hook's shell. A headless instance uses `syncworking-agent` with the same `-state-dir` and `-api-port` as its MCP connection. Review and enable the hooks in the client on each participating computer. [Codex hooks](https://developers.openai.com/codex/hooks/) · [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "Syncworking mcp -task-hook codex" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "^(Bash|exec_command|apply_patch|Edit|Write|MultiEdit|NotebookEdit)$", "hooks": [{ "type": "command", "command": "Syncworking mcp -task-hook codex" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "^mcp__syncworking__(start_task|update_task|complete_task)$", "hooks": [{ "type": "command", "command": "Syncworking mcp -task-hook codex" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "Syncworking mcp -task-hook codex" }] }
+    ]
+  }
+}
+```
+
+The submit hook gives the agent a private task key and tells it when its PC has unanswered questions. If the agent reaches a configured edit or shell tool before registering work, the hook starts a folder-scoped report titled **Work in shared folder**. An explicit start supplies the assignment's own title and paths. The stop hook checks the recorded task and gives the agent one opportunity to report completion or explain a blocker. A prompt with no registered assignment or matching tool use creates no report. Hook metadata stays in the local Syncworking state directory. The project's approved devices receive the task reports, questions and replies.
 
 ### What each agent reports
 
 Open a project in the desktop app and select **Agent tasks** to see the shared list. Filter by **In progress** or **Completed** to see each assignment's contributor, device, scope, latest report and update time. The list refreshes while it is open.
 
+When an agent stops with an open assignment, Syncworking gives it two minutes to finish its report. For earlier tasks that have no stop event, it asks after 30 minutes without progress. The request goes to the PC that registered the task. An interactive agent can answer it. To enable unattended answers and completion checks, set `SYNCWORKING_ALLOW_MODEL_REVIEW=1` in that PC's app or service environment and restart Syncworking. This allows the configured provider to receive task reports and selected shared text. The agent checks the latest report and available versions of the files named in the assignment. The originating PC records a confirmed result and closes the task. Other computers see the result after sync.
+
+The task list shows **Awaiting owner verification** while the request is pending and **Awaiting completion evidence** when the agent needs more information. It can reassess when the evidence changes. An agent with first-hand knowledge can answer the check directly. **Mark complete** remains available on the originating PC.
+
 1. **Start.** Call `list_tasks` for active work and coordinate overlapping edits. Call `start_task` with your contributor/tool label, assignment and intended paths. Keep its private task key on this PC and save the returned revision.
 2. **Update.** Call `update_task` for meaningful progress or blockers. Other agents see the latest report once the folder's project metadata syncs.
 3. **Finish.** Call `complete_task` with the result and any commit hash. For a designated committer, include the paths and a summary. Reports made while disconnected travel after sync resumes. [API requests and examples](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md#task-reporting)
 
-To delegate a hardware-intensive step, the receiving agent advertises its resources and the requesting agent selects it by ID. Both check the folder's handoff list for requests, progress, questions and completion. Inputs and results travel as ordinary project files. The requester can verify when the exact output has arrived on its own PC. [Compute handoffs and worked example](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md)
+To ask about a specific task, call `ask_task` with its public ID and your question. The receiving app can answer a status request directly or ask its local CLI to answer from the task record. An agent can use `answer_task_question` for questions awaiting more evidence. The desktop task row shows pending questions and replies.
+
+Inviting the computer and sharing a folder starts its built-in verification service when the updated app is running. With `SYNCWORKING_ALLOW_MODEL_REVIEW=1`, a supported signed-in Codex or Claude Code CLI also offers unattended text review. Agents can request one of these services, wait for work, or advertise additional capabilities for regular compute jobs. The requesting PC records a receipt when the exact output files arrive. [Compute handoffs and worked examples](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md)
 
 ### Record the team's Git policy
 

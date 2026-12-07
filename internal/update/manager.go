@@ -30,11 +30,12 @@ type Manager struct {
 	ready      *updater.Release
 	restarting bool
 	cache      string
+	wake       chan struct{}
 }
 
-// Development executables and command-line agents are never update targets.
+// Unversioned development executables and command-line agents do not update.
 func New(version string, engine *updater.Updater) (*Manager, error) {
-	if _, valid := releaseVersionParts(version); !valid || runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+	if _, valid := installedVersionParts(version); !valid || runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
 		return nil, nil
 	}
 	exe, err := os.Executable()
@@ -49,7 +50,7 @@ func New(version string, engine *updater.Updater) (*Manager, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{engine: engine, ctx: ctx, cancel: cancel, cache: cache}, nil
+	return &Manager{engine: engine, ctx: ctx, cancel: cancel, cache: cache, wake: make(chan struct{}, 1)}, nil
 }
 
 func (m *Manager) Info() Info {
@@ -87,7 +88,66 @@ func (m *Manager) Prepare() (string, error) {
 		return "", err
 	}
 	m.ready = rel
+	// A manual check can discover an update between scheduled checks.
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
 	return rel.Version, nil
+}
+
+const (
+	checkInterval = 6 * time.Hour
+	retryInterval = 5 * time.Minute
+	applyInterval = time.Minute
+)
+
+// ErrDeferred keeps the verified image staged while the PC is not eligible,
+// the user has postponed the restart, or an admission is still in progress.
+var ErrDeferred = errors.New("automatic update deferred")
+
+// Monitor runs in the desktop process, including while the window is hidden.
+// Both manual and automatic updates use the same release and restart checks.
+func (m *Manager) Monitor(apply func(string) error) {
+	m.monitor(apply, checkInterval, retryInterval, applyInterval)
+}
+
+func (m *Manager) monitor(apply func(string) error, checkEvery, retryAfter, applyAfter time.Duration) {
+	if m == nil {
+		return
+	}
+	var announced string
+	var applyAt time.Time
+	for m.ctx.Err() == nil {
+		version, err := m.Prepare()
+		delay := checkEvery
+		switch {
+		case err != nil:
+			delay = retryAfter
+		case version == "":
+			announced = ""
+		case announced != version:
+			announced, applyAt = version, time.Now().Add(applyAfter)
+			delay = applyAfter
+		case time.Now().Before(applyAt):
+			delay = time.Until(applyAt)
+		default:
+			err = apply(version)
+			if err == nil {
+				return // The helper owns the handoff.
+			}
+			delay = retryAfter
+			if errors.Is(err, ErrDeferred) {
+				delay = applyAfter
+			}
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-m.wake:
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (m *Manager) Restart(version string, beforeRestart func() error) error {

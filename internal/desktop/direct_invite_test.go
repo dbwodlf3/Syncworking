@@ -17,15 +17,17 @@ import (
 
 func TestDirectOfferFitsReleasedInboxDeadline(t *testing.T) {
 	deviceID := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"myID": deviceID})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rest/system/ping" {
+			http.NotFound(w, r)
+		}
 	}))
 	defer api.Close()
 	project, err := projects.New("Linked folder", []string{t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := &syncEngine{active: &syncSession{url: api.URL, project: project, projectID: project.ID, port: 22001}}
+	engine := &syncEngine{active: &syncSession{url: api.URL, deviceID: deviceID, project: project, projectID: project.ID, port: 22001}}
 	issued := time.Now()
 	active, result, err := engine.makeInvitation("127.0.0.1", 0, true)
 	if err != nil {
@@ -33,7 +35,7 @@ func TestDirectOfferFitsReleasedInboxDeadline(t *testing.T) {
 	}
 	defer active.close()
 	code, err := parseCode(result.Code)
-	if err != nil || !code.VerifyGuest || code.Expires != result.Expires || code.Expires != active.expires.Unix() {
+	if err != nil || code.DeviceID != deviceID || !code.VerifyGuest || code.Expires != result.Expires || code.Expires != active.expires.Unix() {
 		t.Fatalf("inconsistent direct invitation: %v", err)
 	}
 	// Released inboxes compare this timestamp with their own ten-minute deadline.

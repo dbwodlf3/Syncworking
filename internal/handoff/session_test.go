@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestPrivateArtifactPaths(t *testing.T) {
+	for _, name := range []string{"keys/receiver-secret", ".env.local", "sub/.SSH/config", "notes/key.PEM", "sub/.claude/settings.json", "task-hooks/session.json", "sub/client_secret-test.json"} {
+		if artifactPath(name) || validArtifactManifest([]File{{Path: name, SHA256: strings.Repeat("0", 64)}}) {
+			t.Fatalf("accepted private artifact path %q", name)
+		}
+	}
+	if !artifactPath("notes/public-keywords.md") {
+		t.Fatal("rejected ordinary artifact")
+	}
+}
+
 func TestRequestRechecksWorkspaceBeforePublishing(t *testing.T) {
 	catalog := OpenCatalog(filepath.Join(t.TempDir(), "manifest"), "shared-folder")
 	bound := true

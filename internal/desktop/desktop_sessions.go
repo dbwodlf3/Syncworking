@@ -218,6 +218,9 @@ func (d *Desktop) monitor() {
 
 func (d *Desktop) shutdown() {
 	close(d.done)
+	if d.stopReceiver != nil {
+		d.stopReceiver()
+	}
 	if d.agentServer != nil {
 		_ = d.agentServer.Close()
 	}

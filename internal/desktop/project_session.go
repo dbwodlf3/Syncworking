@@ -76,7 +76,7 @@ func (app *App) open(entry projects.Entry, binary string) (DesktopState, error) 
 	if err := app.store.CheckFolderOwnership(entry.ID, entry.Project.Folders); err != nil {
 		return DesktopState{}, err
 	}
-	if _, err := app.engine.start(entry.Project.ID, entry.ID, entry.Role, strings.TrimSpace(binary), entry.Project.Folders); err != nil {
+	if _, err := app.startEngine(entry.Project.ID, entry.ID, entry.Role, strings.TrimSpace(binary), entry.Project.Folders); err != nil {
 		return DesktopState{}, err
 	}
 	if err := app.engine.configure(entry.Project); err != nil {

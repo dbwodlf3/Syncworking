@@ -112,7 +112,8 @@ const xmlConfig = `<configuration version="37">
 </configuration>
 `
 
-func (engine *syncEngine) start(projectID, entryID, role, binary string, folders []projects.Folder) (SyncStatus, error) {
+func (app *App) startEngine(projectID, entryID, role, binary string, folders []projects.Folder) (SyncStatus, error) {
+	engine := app.engine
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	if engine.active != nil {
@@ -129,6 +130,23 @@ func (engine *syncEngine) start(projectID, entryID, role, binary string, folders
 	executable, err := locateSyncthing(binary)
 	if err != nil {
 		return SyncStatus{}, errors.New("Syncthing 2.x를 설치한 뒤 실행 파일을 선택하세요")
+	}
+	entries, err := app.store.Projects()
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	var shares []string
+	for _, f := range folders {
+		shares = append(shares, f.Path)
+	}
+	for _, entry := range entries {
+		for _, f := range entry.Project.Folders {
+			shares = append(shares, f.Path)
+		}
+	}
+	executable, ok := process.LocalExecutable(executable, shares)
+	if !ok {
+		return SyncStatus{}, errors.New("공유 폴더 밖에 설치된 Syncthing 실행 파일을 선택하세요")
 	}
 	if engine.guiPort == 0 {
 		engine.guiPort, err = freePort("127.0.0.1", 0)
@@ -201,7 +219,6 @@ func (engine *syncEngine) start(projectID, entryID, role, binary string, folders
 		engine.stopLocked()
 		return SyncStatus{}, err
 	}
-	session.deviceID = status.DeviceID
 	return status, nil
 }
 
@@ -219,6 +236,17 @@ func (session *syncSession) waitUntilReady(logPath string) (SyncStatus, error) {
 		}
 		if !strings.HasPrefix(version.Version, "v2.") {
 			return SyncStatus{}, errors.New("Syncthing 2.x가 필요합니다")
+		}
+		// The device certificate and its ID stay fixed for this process.
+		if session.deviceID == "" {
+			var system struct{ MyID string }
+			if err := session.api(http.MethodGet, "system/status", nil, &system); err != nil {
+				continue
+			}
+			if !deviceIDPattern.MatchString(system.MyID) {
+				return SyncStatus{}, errors.New("Syncthing 기기 ID를 확인할 수 없습니다")
+			}
+			session.deviceID = system.MyID
 		}
 		listen := map[string][]string{"listenAddresses": {fmt.Sprintf("tcp://0.0.0.0:%d", session.port)}}
 		if err := session.api(http.MethodPatch, "config/options", listen, nil); err != nil {

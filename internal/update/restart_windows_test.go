@@ -55,15 +55,24 @@ func runUpdateFixture() error {
 		return err
 	}
 	defer m.Close()
-	version, err := m.Prepare()
-	if err != nil {
+	// No window or button click. The first pass represents an admission
+	// still in progress; the next one uses the real Windows swap helper.
+	attempts := 0
+	timeout := time.AfterFunc(15*time.Second, m.cancel)
+	defer timeout.Stop()
+	m.monitor(func(version string) error {
+		attempts++
+		if attempts == 1 {
+			return ErrDeferred
+		}
+		err = m.Restart(version, func() error { return nil })
+		if err != nil {
+			m.cancel()
+		}
 		return err
-	}
-	if err := m.Restart(version, func() error { return nil }); err != nil {
-		return err
-	}
-	if !host.quit {
-		return fmt.Errorf("helper did not request a graceful shutdown")
+	}, time.Hour, time.Millisecond, 10*time.Millisecond)
+	if err != nil || !host.quit || attempts != 2 {
+		return fmt.Errorf("automatic restart: %v (attempts %d, quit %t)", err, attempts, host.quit)
 	}
 	return nil
 }

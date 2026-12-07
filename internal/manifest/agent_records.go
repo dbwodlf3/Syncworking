@@ -36,28 +36,32 @@ func ScopedID(kind, folderID, key string) string {
 	return hex.EncodeToString(hash[:16])
 }
 
-// Persist the local identity outside the synced manifest. Peers see its ID
-// on each task but continue to write under their own identity.
-// The caller holds the installation lock while reading or creating the ID.
+// LocalWriterID reads the installation identity without creating one on a peer.
+func LocalWriterID(dir string) (string, error) {
+	var writer string
+	found, err := Read(filepath.Join(filepath.Dir(dir), "task-writer.json"), &writer)
+	if err != nil || !found {
+		return "", err
+	}
+	if !projects.ValidChangeID(writer) {
+		return "", errors.New("invalid task writer ID")
+	}
+	return writer, nil
+}
+
+// Persist the local identity outside the synced manifest. The caller holds
+// the installation lock while reading or creating the ID.
 func WriterID(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(filepath.Dir(dir), "task-writer.json")
-	var writer string
-	found, err := Read(path, &writer)
-	if err != nil {
-		return "", err
-	}
-	if found {
-		if !projects.ValidChangeID(writer) {
-			return "", errors.New("invalid task writer ID")
-		}
-		return writer, nil
+	writer, err := LocalWriterID(dir)
+	if err != nil || writer != "" {
+		return writer, err
 	}
 	writer, err = projects.NewChangeID()
 	if err != nil {
 		return "", err
 	}
-	return writer, atomicfile.WriteJSON(path, writer)
+	return writer, atomicfile.WriteJSON(filepath.Join(filepath.Dir(dir), "task-writer.json"), writer)
 }

@@ -12,7 +12,7 @@ In the Windows installation folder and Linux agent archives, `syncthing/LICENSE.
 | License | Components |
 | --- | --- |
 | Apache-2.0 and MIT (upstream licensing transition) | Model Context Protocol Go SDK |
-| MIT | Wails v3, Go Common File Dialog (included in Wails), `adrg/xdg`, `go-ole/go-ole`, `mattn/go-colorable`, `mattn/go-isatty`, `google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding` |
+| MIT | Wails v3, Go Common File Dialog (included in Wails), `BurntSushi/toml`, `adrg/xdg`, `go-ole/go-ole`, `mattn/go-colorable`, `mattn/go-isatty`, `google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding` |
 | BSD-3-Clause | Go runtime and standard library, `golang.org/x/sys`, `golang.org/x/oauth2`, `golang.org/x/sync`, `golang.org/x/time`, `pmezard/go-difflib`, `yosida95/uritemplate/v3` |
 | BSD-2-Clause | `godbus/dbus/v5` |
 | ISC | `coder/websocket`, WebView2 loader (included in Wails) |

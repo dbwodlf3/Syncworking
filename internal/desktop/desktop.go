@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentsetup"
+	"github.com/dbwodlf3/Syncworking/internal/agentworker"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/gitrepo"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -24,6 +26,8 @@ type fileLauncher interface {
 type Desktop struct {
 	launcher                fileLauncher
 	agentServer             *http.Server
+	stopReceiver            func()
+	agentSetupUnavailable   bool
 	supervisedGuest         *App // The single session owned by the headless Linux supervisor.
 	agentMu                 sync.Mutex
 	activityIndexes         activityIndexes
@@ -34,6 +38,9 @@ type Desktop struct {
 	sessions                map[string]*App
 	failures                map[string]string
 	fileConflicts           map[string][]FileConflict
+	agentConnections        map[string]map[string][]agentsetup.Status
+	agentContacts           map[clientFolder]agentsetup.Contact
+	signedInAgents          []agentworker.Agent
 	gitOperations           gitrepo.Operations
 	done                    chan struct{}
 	nearby                  *nearbyDiscovery
@@ -44,13 +51,15 @@ type Desktop struct {
 }
 
 type ProjectList struct {
-	LocalCleanup  bool
-	Spaces        []projects.Space
-	Projects      []projects.Entry
-	Open          []string
-	Waiting       []string
-	WaitingSpaces map[string]string         `json:",omitempty"`
-	FileConflicts map[string][]FileConflict `json:",omitempty"`
+	AgentSetupUnavailable bool                                      `json:",omitempty"`
+	AgentConnections      map[string]map[string][]agentsetup.Status `json:",omitempty"`
+	LocalCleanup          bool
+	Spaces                []projects.Space
+	Projects              []projects.Entry
+	Open                  []string
+	Waiting               []string
+	WaitingSpaces         map[string]string         `json:",omitempty"`
+	FileConflicts         map[string][]FileConflict `json:",omitempty"`
 }
 
 func (d *Desktop) registry() projects.Store {
@@ -70,8 +79,9 @@ func (d *Desktop) Projects() (ProjectList, error) {
 	if err != nil {
 		return ProjectList{}, err
 	}
-	result := ProjectList{Spaces: spaces, Projects: entries, LocalCleanup: recycle.Supported}
+	result := ProjectList{Spaces: spaces, Projects: entries, LocalCleanup: recycle.Supported, AgentSetupUnavailable: d.agentSetupUnavailable}
 	d.mu.Lock()
+	result.AgentConnections = d.agentConnections
 	for _, entry := range entries {
 		if conflicts := d.fileConflicts[entry.ID]; len(conflicts) > 0 {
 			if result.FileConflicts == nil {

@@ -18,7 +18,7 @@ For cloud VMs and Linux servers, the headless agent can join a desktop Manager o
 
 ## Set up Syncworking for your team's AI agents
 
-If you are setting up agents for another project, connect each computer's Codex or Claude Code to the shared folder using MCP. Under **Project settings → Project folders**, **Add agent instructions** adds the workflow to **that project's** `AGENTS.md` and connects `CLAUDE.md`. Record the team's Git policy there. Agents can then see each other's tasks, report progress and ask a teammate's workstation to run a compute job with verified input and output files. [Installation and MCP setup](INSTALL.README.md) · [Compute handoffs](docs/agent-handoffs.md)
+After a PC joins and registers its folder, Syncworking finds signed-in Codex and Claude Code CLIs on that PC and configures the folder's MCP server and task hooks. **Project settings → Project folders** shows each client's setup and whether its MCP connection and a hook have run. Open the folder in a new agent session and accept any trust prompts in the client. **Add agent instructions** adds the shared workflow to that project's `AGENTS.md` and connects `CLAUDE.md`. Agents can report work, ask the originating PC about a task and request verified results from another workstation. [Installation and MCP setup](INSTALL.README.md) · [Compute handoffs](docs/agent-handoffs.md)
 
 On Windows builds that include the guide, the installed copy is at `%LOCALAPPDATA%\Programs\Syncworking\INSTALL.README.md`. [Online copy](https://github.com/dbwodlf3/Syncworking/blob/main/INSTALL.README.md)
 

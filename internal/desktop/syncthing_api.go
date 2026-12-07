@@ -103,7 +103,6 @@ func (engine *syncEngine) status() (SyncStatus, error) {
 }
 
 func (session *syncSession) status() (SyncStatus, error) {
-	var system struct{ MyID string }
 	var links struct {
 		Connections map[string]struct {
 			Connected bool
@@ -120,14 +119,13 @@ func (session *syncSession) status() (SyncStatus, error) {
 		endpoint string
 		output   any
 	}{
-		{"system/status", &system},
 		{"system/connections", &links}, {"config/devices", &devices},
 	} {
 		if err := session.api(http.MethodGet, request.endpoint, nil, request.output); err != nil {
 			return SyncStatus{}, err
 		}
 	}
-	result := SyncStatus{Running: true, DeviceID: system.MyID}
+	result := SyncStatus{Running: true, DeviceID: session.deviceID}
 	for _, expected := range session.project.Folders {
 		var stats struct {
 			State          string
@@ -144,7 +142,7 @@ func (session *syncSession) status() (SyncStatus, error) {
 		result.Addresses = append(result.Addresses, net.JoinHostPort(address.IP, strconv.Itoa(session.port)))
 	}
 	for _, device := range devices {
-		if device.DeviceID == system.MyID {
+		if device.DeviceID == session.deviceID {
 			continue
 		}
 		link := links.Connections[device.DeviceID]
@@ -182,11 +180,7 @@ func (engine *syncEngine) pairFor(expected *syncSession, id, address string) (Sy
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	var system struct{ MyID string }
-	if err := session.api(http.MethodGet, "system/status", nil, &system); err != nil {
-		return SyncStatus{}, err
-	}
-	if system.MyID == id {
+	if session.deviceID == id {
 		return SyncStatus{}, errors.New("다른 장치의 Device ID를 입력하세요")
 	}
 
@@ -277,11 +271,7 @@ func (engine *syncEngine) revoke(id string) error {
 	if session == nil || !deviceIDPattern.MatchString(id) {
 		return errors.New("접근을 해제할 기기를 확인하세요")
 	}
-	var system struct{ MyID string }
-	if err := session.api(http.MethodGet, "system/status", nil, &system); err != nil {
-		return err
-	}
-	if id == system.MyID {
+	if id == session.deviceID {
 		return errors.New("이 PC의 접근 권한은 해제할 수 없습니다")
 	}
 	return session.api(http.MethodDelete, "config/devices/"+id, nil, nil)

@@ -1,3 +1,12 @@
+// Per-installation agent state.
+receiver-secret
+task-hooks
+task-writer.json
+agent-connections
+agent-api-port
+.claude.json
+.claude.json.*
+
 // Local authentication files.
 agent-api-token
 agent-api-management-token

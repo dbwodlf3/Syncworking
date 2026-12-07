@@ -34,6 +34,9 @@ func TestWindowsReleaseSelection(t *testing.T) {
 	}{
 		{"newer", "v1.9.2", body, 200, "v1.10.0"},
 		{"unversioned build", "", body, 200, "error"},
+		{"preview receives next stable", "v1.9.2+preview", body, 200, "v1.10.0"},
+		{"preview keeps its baseline", "v1.10.0+preview", body, 200, ""},
+		{"remote preview excluded", "v1.9.2", fixtureRelease("v1.10.0+preview", []byte("preview")), 200, "error"},
 		{"same version", "v1.10.0", body, 200, ""},
 		{"older release", "v1.11.0", body, 200, ""},
 		{"wrong repository", "v1.0.0", strings.Replace(body, "/Syncworking/releases", "/other/releases", 1), 200, "error"},

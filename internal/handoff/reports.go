@@ -18,6 +18,8 @@ func workerStatus(status string) bool {
 
 func terminalReport(status string) bool { return status == "completed" || status == "declined" }
 
+var errInputsPending = conflict("inputs do not match yet; verify inputs and report an issue or wait for sync")
+
 // prepareReport checks the intended worker and revision under the writer lock.
 func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
 	var d Detail
@@ -51,6 +53,10 @@ func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
 }
 
 func (s *Session) Report(ctx context.Context, in Progress) (Report, error) {
+	return s.report(ctx, in, nil)
+}
+
+func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence) (Report, error) {
 	var report Report
 	if !projects.ValidID(in.WorkerKey) || !textWithin(in.Note, 2048) || !workerStatus(in.Status) {
 		return report, invalid("provide your private worker key, a valid report status and a note (up to 2048 bytes)")
@@ -68,10 +74,13 @@ func (s *Session) Report(ctx context.Context, in Progress) (Report, error) {
 			return report, err
 		}
 		if !verification.AllReady {
-			return report, conflict("inputs do not match yet; verify inputs and report an issue or wait for sync")
+			return report, errInputsPending
 		}
 	}
 	if in.Status == "completed" {
+		if d.Request.Service != "" && evidence == nil {
+			return report, conflict("the receiving service must record its input evidence")
+		}
 		outputs, err = s.snapshotFiles(ctx, d.Request.OutputPaths)
 		if err != nil {
 			return report, err
@@ -83,6 +92,6 @@ func (s *Session) Report(ctx context.Context, in Progress) (Report, error) {
 	if err != nil || retry {
 		return d.Report, err
 	}
-	report = Report{Status: in.Status, Note: in.Note, Revision: in.Revision + 1, UpdatedAt: time.Now().UTC(), Outputs: outputs}
+	report = Report{Status: in.Status, Note: in.Note, Revision: in.Revision + 1, UpdatedAt: time.Now().UTC(), Outputs: outputs, Evidence: evidence}
 	return report, saveRecord(s, "report", in.ID, storedRecord[Report]{Owner: owner, Value: report})
 }

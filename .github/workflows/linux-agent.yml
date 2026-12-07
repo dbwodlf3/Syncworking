@@ -42,7 +42,7 @@ jobs:
           test "$("$RUNNER_TEMP/$package/syncworking-agent" -version)" = "syncworking-agent $VERSION"
           export SYNCWORKING_TEST_SYNCTHING="$RUNNER_TEMP/$package/syncthing/syncthing"
           go test -count=1 -mod=readonly -tags headless ./...
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-agent-${{ matrix.arch }}
           path: ${{ runner.temp }}/Syncworking-agent-${{ env.VERSION }}-linux-${{ matrix.arch }}.tar.gz

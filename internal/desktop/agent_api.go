@@ -72,6 +72,10 @@ func startAgentAPI(d *Desktop, configDir, port string) (*http.Server, error) {
 		listener.Close()
 		return nil, err
 	}
+	if err := agentapi.SavePort(configDir, listener.Addr().(*net.TCPAddr).Port); err != nil {
+		listener.Close()
+		return nil, err
+	}
 	server := &http.Server{
 		Addr: listener.Addr().String(), Handler: d.agentHandler(token, managementToken), TLSConfig: config,
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
@@ -92,8 +96,15 @@ func (d *Desktop) agentHandler(token, managementToken string) http.Handler {
 	mux.HandleFunc("GET /api/v1/projects", d.agentProjects)
 	mux.HandleFunc("GET /api/v1/workspace", d.agentResolveWorkspace)
 	mux.HandleFunc("GET /api/v1/projects/{id}/folders/{folder}/tasks", d.agentTasks)
+	mux.HandleFunc("GET /api/v1/projects/{id}/folders/{folder}/tasks/{task}", d.agentFolderTask)
+	mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/tasks/check_work_scope", d.agentCheckScope)
 	mux.HandleFunc("PUT /api/v1/projects/{id}/folders/{folder}/tasks", d.agentWriteTask)
 	mux.HandleFunc("PATCH /api/v1/projects/{id}/folders/{folder}/tasks", d.agentWriteTask)
+	mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/tasks/turn-ended", d.agentWriteTask)
+	const questions = "POST /api/v1/projects/{id}/folders/{folder}/task-questions/"
+	mux.HandleFunc(questions+"ask_task", questionEndpoint(d, d.askTask))
+	mux.HandleFunc(questions+"list_task_questions", questionEndpoint(d, d.listTaskQuestions))
+	mux.HandleFunc(questions+"answer_task_question", d.agentAnswerTaskQuestion)
 	d.registerHandoffRoutes(mux)
 	mux.HandleFunc("GET /api/v1/projects/{id}/tasks", d.agentTasks)
 	mux.HandleFunc("PUT /api/v1/projects/{id}/tasks/{task}", d.agentWriteTask)

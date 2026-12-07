@@ -77,6 +77,10 @@ func (c *connection) projectServer(version string, canManage bool) *mcp.Server {
 	addProjectTool[struct{}](s, c, "list_projects", "List this computer's project spaces, projects, shared folders and their local paths.", "GET", "/projects", true)
 	addProjectTool[projectTarget](s, c, "get_project", "Read folder IDs, names and absolute local paths, project role, sync state, devices and pending invitations.", "GET", project, true)
 	addProjectTool[projectTasks](s, c, "list_project_tasks", "List task reports across this project's folders, including older project-wide tasks.", "GET", project+"/tasks", true)
+	addProjectTool[struct {
+		projectTarget
+		agentapi.QuestionFilter
+	}](s, c, "list_project_task_questions", "Read questions and answers across the project, including legacy tasks. Set inbox=true for unanswered questions on this PC.", "POST", project+"/task-questions/list_task_questions", true)
 	addProjectTool[projectTarget](s, c, "list_project_handoffs", "Read compute handoff summaries from all shared folders in the project.", "GET", project+"/handoffs", true)
 	addProjectTool[activityFilter](s, c, "list_project_activity", "List the latest change per device and file, newest first. Signed records take precedence. author_verified identifies signatures from the named device. Retry the same call after retry_after_ms when status is indexing.", "GET", project+"/activity", true)
 	addProjectTool[fileHistory](s, c, "get_file_history", "Get this device's recorded changes to a file, newest first, with version hashes and author_verified. Unsigned historical claims are unverified. Retry after retry_after_ms when status is indexing.", "GET", project+"/activity/history", true)
@@ -84,6 +88,18 @@ func (c *connection) projectServer(version string, canManage bool) *mcp.Server {
 	addProjectTool[versionPair](s, c, "compare_file_versions", "Compare two recorded text snapshots and return line-level changes or the availability mode.", "POST", project+"/activity/compare", true)
 	addProjectTool[projectTarget](s, c, "list_project_conflicts", "List known file conflicts with their original and copy paths.", "GET", project+"/conflicts", true)
 	addProjectTool[conflictPair](s, c, "compare_conflict_files", "Compare an original and one of its listed conflict copies.", "POST", project+"/conflicts/compare", true)
+	addProjectTool[struct {
+		projectTarget
+		agentapi.CompleteLocalTask
+	}](s, c, "complete_local_task", "After verifying an assignment finished on this PC, close its report even if the original private key was lost. Requires the observed revision.", "POST", project+"/tasks/complete", false)
+	addProjectTool[struct {
+		projectTarget
+		agentapi.AskTask
+	}](s, c, "ask_project_task", "Ask the originating PC about a project task, including legacy tasks. Use kind=completion to request verification.", "POST", project+"/task-questions/ask_task", false)
+	addProjectTool[struct {
+		projectTarget
+		agentapi.AnswerTask
+	}](s, c, "answer_project_task_question", "Answer a project task question on its originating PC. For completion checks supply task_revision, outcome and evidence. A confirmed completion closes that revision.", "POST", project+"/task-questions/answer_task_question", false)
 	if canManage {
 		addProjectTool[agentapi.CreateSpace](s, c, "create_project_space", "Create a project space in this computer's library.", "POST", "/spaces", false)
 		addProjectTool[agentapi.CreateProject](s, c, "create_project", "Create a Manager project and start syncing its linked or newly created folders.", "POST", "/projects", false)

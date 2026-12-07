@@ -17,12 +17,14 @@ export function createAppUpdates({ onSupportChange, refreshControls, showError }
 
   function render() {
     el('update-current-version').textContent = info?.Version ? t('currentUpdateVersion', { version: info.Version }) : '';
-    const text = ready ? t('updateReady', { version: ready }) : status ? t(status, { percent }) : '';
+    const readyText = ready ? t(info?.Automatic && !info.Postponed ? 'updateAutoReady' : 'updateReady', { version: ready }) : '';
+    const text = readyText || (status ? t(status, { percent }) : '');
     const message = el('update-status');
     message.textContent = text;
     message.hidden = !text;
     checkButton.textContent = t(ready ? 'restartUpdate' : 'checkUpdate');
-    el('update-banner-text').textContent = ready ? t('updateReady', { version: ready }) : '';
+    el('update-banner-text').textContent = readyText;
+    laterButton.textContent = t(info?.Automatic ? 'deferAutoUpdate' : 'deferUpdate');
     banner.hidden = !ready || dismissed === ready || operation === 'restart';
   }
 
@@ -69,26 +71,35 @@ export function createAppUpdates({ onSupportChange, refreshControls, showError }
 
   checkButton.addEventListener('click', () => ready ? restart() : check());
   restartButton.addEventListener('click', restart);
-  laterButton.addEventListener('click', () => {
-    dismissed = ready;
-    render();
+  laterButton.addEventListener('click', async () => {
+    if (!ready || operation) return;
+    const version = ready;
+    try {
+      await call('DeferUpdate', version);
+      info.Postponed = true;
+      dismissed = version;
+      render();
+    } catch (error) {
+      showError(error);
+    }
   });
   Events.On('wails:updater:download-progress', ({ data }) => {
-    if (operation !== 'check' || !data?.total) return;
+    if (!data?.total) return;
     percent = Math.min(100, Math.floor(100 * data.written / data.total));
     status = 'downloadingUpdate';
     render();
   });
-  call('UpdateInfo').then((result) => {
-    info = result;
+  async function refreshInfo() {
+    info = await call('UpdateInfo');
     ready = info.ReadyVersion || '';
+    if (info.Postponed) dismissed = ready;
     render();
     onSupportChange();
-    if (info.Supported) {
-      check();
-      window.setInterval(check, 6 * 60 * 60 * 1000);
-    }
-  }).catch(showError);
+  }
+  Events.On('wails:updater:update-ready', () => refreshInfo().catch(showError));
+  Events.On('wails:updater:no-update', () => { status = 'noNewerUpdate'; render(); });
+  Events.On('wails:updater:error', () => { status = 'updateCheckFailed'; render(); });
+  refreshInfo().catch(showError);
 
   return {
     get supported() { return Boolean(info?.Supported); },

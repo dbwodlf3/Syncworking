@@ -7,23 +7,29 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Run is called before GUI, device discovery or headless enrollment starts.
 func Run(ctx context.Context, args []string, version string) error {
 	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	port := flags.Int("api-port", 22255, "Syncworking API port on 127.0.0.1")
+	portFlag := flags.String("api-port", "", "override this instance's API port on 127.0.0.1")
+	folderID := flags.String("folder-id", "", "require the originally registered folder")
 	state := flags.String("state-dir", "", "local directory containing the agent-api-token file")
 	claudeProject := flags.Bool("claude-project", false, "use the project root supplied by Claude Code")
 	manage := flags.Bool("manage", false, "inspect and manage this computer's Syncworking projects from any directory")
+	hook := flags.String("task-hook", "", "handle a Codex or Claude Code task lifecycle hook (codex or claude)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *port < 1 || *port > 65535 {
-		return errors.New("usage: mcp [-api-port PORT] [-state-dir DIRECTORY] [-claude-project] [-manage]")
+	projectID, _, _ := strings.Cut(*folderID, "-")
+	if flags.NArg() != 0 || (*folderID != "" && (*manage || !projects.ValidID(projectID) || !projects.ValidFolderID(projectID, *folderID))) || (*hook != "" && (*manage || (*hook != "codex" && *hook != "claude"))) {
+		return errors.New("usage: mcp [-api-port PORT] [-state-dir DIRECTORY] [-claude-project] [-folder-id ID] [-manage | -task-hook codex|claude]")
 	}
 	if *state == "" {
 		config, err := os.UserConfigDir()
@@ -34,6 +40,16 @@ func Run(ctx context.Context, args []string, version string) error {
 	}
 	if !filepath.IsAbs(*state) {
 		return errors.New("the state directory must be absolute")
+	}
+	var port int
+	var err error
+	if *portFlag != "" {
+		port, err = strconv.Atoi(*portFlag)
+	} else {
+		port, err = agentapi.Port(*state)
+	}
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("a valid local agent API port is required")
 	}
 	config, err := agentapi.ClientTLS(*state)
 	if err != nil {
@@ -50,8 +66,17 @@ func Run(ctx context.Context, args []string, version string) error {
 	if err != nil {
 		return err
 	}
-	c := newConnection(*port, token, config)
+	c := newConnection(port, token, config)
+	c.expectedFolder = *folderID
+	c.clientName = "codex"
+	if *claudeProject {
+		c.clientName = "claude"
+	}
 	defer c.client.CloseIdleConnections()
+	if *hook != "" {
+		c.clientName, c.contact = *hook, "hook"
+		return c.taskHook(ctx, *state, *hook, os.Stdin, os.Stdout)
+	}
 	if version == "" {
 		version = "dev"
 	}

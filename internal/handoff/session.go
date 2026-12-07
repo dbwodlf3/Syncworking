@@ -3,6 +3,7 @@ package handoff
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,9 +66,17 @@ func textWithin(value string, limit int) bool {
 }
 
 func (s *Session) Advertise(_ context.Context, in Advertise) (Worker, error) {
+	return s.offer(in, "")
+}
+
+func (s *Session) offer(in Advertise, service string) (Worker, error) {
 	var worker Worker
 	if !projects.ValidID(in.WorkerKey) || !projects.ValidLabel(in.Agent) || !textWithin(in.Capabilities, 1024) {
 		return worker, invalid("provide a private worker key (32 lowercase hex), agent label and capabilities (up to 1024 bytes)")
+	}
+	tags, err := sortedTags(in.Tags)
+	if err != nil {
+		return worker, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,6 +92,11 @@ func (s *Session) Advertise(_ context.Context, in Advertise) (Worker, error) {
 	if found && record.Owner != owner {
 		return worker, conflict("this worker belongs to another installation")
 	}
-	worker = Worker{ID: id, Agent: in.Agent, Device: s.deviceName(), Capabilities: in.Capabilities, Available: in.Available, UpdatedAt: time.Now().UTC()}
+	worker = Worker{ID: id, Agent: in.Agent, Device: s.deviceName(), Capabilities: in.Capabilities, Available: in.Available, UpdatedAt: time.Now().UTC(), Service: service, Tags: tags}
+	if found && service != "" && record.Value.Service == service && record.Value.Agent == worker.Agent && record.Value.Device == worker.Device &&
+		record.Value.Capabilities == worker.Capabilities && slices.Equal(record.Value.Tags, tags) && record.Value.Available == in.Available &&
+		record.Value.UpdatedAt.After(worker.UpdatedAt.Add(-offerLifetime/3)) && !record.Value.UpdatedAt.After(worker.UpdatedAt) {
+		return record.Value, nil
+	}
 	return worker, saveRecord(s, "worker", id, storedRecord[Worker]{Owner: owner, Value: worker})
 }

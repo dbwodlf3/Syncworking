@@ -12,9 +12,13 @@ If you have a portable ZIP, extract the entire archive and run `Syncworking.exe`
 
 ### Check for updates
 
-The Windows desktop app checks GitHub Releases on startup and every six hours. You can also select **Settings → General → Check for updates**. It downloads the new app executable in the background and verifies its SHA-256. Keep working until you are ready, then select **Restart to apply**. Open projects reconnect after the restart. Choose **Later** to dismiss the notification and apply the prepared update from Settings when convenient.
+The Windows x64 desktop app checks the official GitHub release on startup and every six hours, including while running in the system tray. It downloads the release executable and verifies its size and SHA-256 against the release metadata. Network failures are retried after five minutes. You can also select **Settings → General → Check for updates**.
 
-For v1.0.1 and earlier, install the first MSI that includes in-app updates once. New installations and repairs also use the MSI, which includes Syncthing and its notices. In-app updates replace the Syncworking executable.
+On a PC with an approved guest project, a prepared update gets a one-minute grace period and then applies automatically. An outstanding project admission postpones the restart. **Postpone for 6 hours** delays this version on this computer. A PC with only host projects can use **Restart to apply** whenever convenient.
+
+After the restart, Syncworking reopens the projects that were syncing, using their saved device identities and folders. The local task receiver resumes checking unfinished reports, including requests queued before the update. With `SYNCWORKING_ALLOW_MODEL_REVIEW=1` set before launch, unattended completion checks use a signed-in Claude Code or Codex CLI and the evidence available on the originating PC. [Automatic task verification](../INSTALL.README.md#what-each-agent-reports)
+
+**First transition on existing installations.** Once a newer stable release is published, v1.0.6 downloads it and offers **Restart to apply**. Select that once on each PC running that version. Versions through v1.0.1 and older unversioned development builds need a one-time installation of an update-capable build. Existing project registrations and device identities are reused. A preview marked `vMAJOR.MINOR.PATCH+preview` accepts official stable releases newer than the version preceding `+preview`.
 
 ## macOS and Linux
 
@@ -26,4 +30,4 @@ Build the app for your platform and provide a Syncthing 2.x executable. [Build f
 
 Choose English, Korean, Japanese, or Simplified Chinese under **Settings → General → Language**. Syncworking remembers your choice between sessions.
 
-Use **Search settings** to find an option such as your device name or Syncthing. To select a Syncthing executable yourself, open **Settings → Sync → Executable path** and select **Choose file**. Leave the field empty for automatic detection.
+Use **Search settings** to find an option such as your device name or Syncthing. To select a Syncthing executable yourself, open **Settings → Sync → Executable path** and select **Choose file**. Choose an installation outside every shared project folder. Leave the field empty for automatic detection.

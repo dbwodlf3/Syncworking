@@ -19,11 +19,13 @@ import (
 )
 
 type connection struct {
-	client     *http.Client
-	base       string
-	workspace  string
-	token      string
-	folderPath string
+	client              *http.Client
+	base                string
+	workspace           string
+	token               string
+	folderPath          string
+	expectedFolder      string
+	clientName, contact string
 }
 
 func newConnection(port int, token string, config *tls.Config) *connection {
@@ -54,6 +56,9 @@ func (c *connection) bind(ctx context.Context) error {
 	}
 	if !projects.ValidEntryID(target.ProjectID) || !projects.ValidFolderID(target.ProjectID[:32], target.FolderID) {
 		return errors.New("the local API returned an invalid shared folder")
+	}
+	if c.expectedFolder != "" && c.expectedFolder != target.FolderID {
+		return errFolderInactive
 	}
 	c.folderPath = "/projects/" + target.ProjectID + "/folders/" + target.FolderID
 	return nil
@@ -91,6 +96,11 @@ func (c *connection) do(ctx context.Context, method, path string, query url.Valu
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if path == "/workspace" && c.contact != "" {
+		req.Header.Set("X-Syncworking-Folder", c.expectedFolder)
+		req.Header.Set("X-Syncworking-Client", c.clientName)
+		req.Header.Set("X-Syncworking-Contact", c.contact)
+	}
 	if key != "" {
 		req.Header.Set("X-Syncworking-Task-Key", key)
 	}
@@ -114,29 +124,38 @@ func (c *connection) do(ctx context.Context, method, path string, query url.Valu
 	return decoder.Decode(result)
 }
 
+var errTaskNotFound = errors.New("this task has not been registered in this folder")
+var errFolderInactive = errors.New("this folder is no longer registered for this connection")
+
 func responseError(resp *http.Response) error {
 	var problem struct{ Error, Message string }
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem)
 	switch problem.Error {
-	case "handoff_rejected", "project_operation_rejected":
+	case "handoff_rejected", "project_operation_rejected", "task_question_rejected":
 		return errors.New(problem.Message)
 	case "handoff_store_unavailable", "invalid_handoff_body":
 		return fmt.Errorf("Syncworking could not process this handoff (%s)", problem.Error)
 	case "workspace_not_shared":
-		return errors.New("this workspace is not inside the registered Syncworking folder for this connection")
+		return errFolderInactive
 	case "ambiguous_workspace":
 		return errors.New("this workspace belongs to more than one registered folder")
 	case "invalid_workspace_paths":
-		return errors.New("use relative paths inside the shared folder (use . for the whole working directory)")
+		return errors.New("use relative paths inside the shared folder, totaling up to 1024 UTF-8 bytes in the recorded scope. Use directory names or . for the whole working directory")
 	case "invalid_task_key":
 		return errors.New("supply the private task key as 32 lowercase hex characters")
-	case "task_not_found", "task_owned_by_another_agent", "task_owned_by_another_device":
+	case "task_not_found":
+		return errTaskNotFound
+	case "task_owned_by_another_agent", "task_owned_by_another_device":
 		return errors.New("this task key cannot edit a task in this folder on this device")
 	case "task_changed":
 		return errors.New("the task was updated or completed; list tasks to check its latest revision")
 	case "task_id_in_use":
 		return errors.New("this task key already belongs to a different assignment")
-	case "invalid_status", "invalid_task", "invalid_update":
+	case "invalid_task":
+		return errors.New("supply a contributor label and a single-line task title of 1 to 100 characters each")
+	case "invalid_update":
+		return errors.New("supply a positive revision and a report of 1 to 2048 UTF-8 bytes")
+	case "invalid_status":
 		return fmt.Errorf("Syncworking rejected the tool arguments (%s)", problem.Error)
 	case "unauthorized":
 		return errors.New("the local token was rejected; check the state directory and restart the MCP connection")

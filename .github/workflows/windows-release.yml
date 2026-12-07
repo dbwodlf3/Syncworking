@@ -25,7 +25,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -54,11 +54,11 @@ jobs:
       RELEASE_TAG: ${{ needs.select-version.outputs.tag }}
       PACKAGE_NAME: Syncworking-${{ needs.select-version.outputs.tag }}-windows-amd64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.4'
 
@@ -118,7 +118,7 @@ jobs:
             if (Test-Path -LiteralPath $file) { throw "The uninstaller left $file in place." }
           }
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: linux-agent-*
           merge-multiple: true

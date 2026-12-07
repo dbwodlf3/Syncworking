@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 	"github.com/dbwodlf3/Syncworking/internal/taskmcp"
@@ -33,6 +34,9 @@ func TestMCPStdioChild(t *testing.T) {
 	if os.Getenv("SYNCWORKING_MCP_TEST_MANAGE") == "1" {
 		args = append(args, "-manage")
 	}
+	if client := os.Getenv("SYNCWORKING_MCP_TEST_HOOK"); client != "" {
+		args = append(args, "-task-hook", client)
+	}
 	if err := taskmcp.Run(context.Background(), args, "test"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -41,6 +45,19 @@ func TestMCPStdioChild(t *testing.T) {
 }
 
 func mcpSession(t *testing.T, d *Desktop, dir string, options ...string) *mcp.ClientSession {
+	t.Helper()
+	state, port := mcpTestAPI(t, d)
+	cmd := mcpTestCommand(t, state, port, dir, options...)
+	client := mcp.NewClient(&mcp.Implementation{Name: "workspace-integration", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs
+}
+
+func mcpTestAPI(t *testing.T, d *Desktop) (string, string) {
 	t.Helper()
 	state := t.TempDir()
 	server, err := startAgentAPI(d, state, "0")
@@ -52,9 +69,15 @@ func mcpSession(t *testing.T, d *Desktop, dir string, options ...string) *mcp.Cl
 	if err != nil {
 		t.Fatal(err)
 	}
+	return state, port
+}
+
+func mcpTestCommand(t *testing.T, state, port, dir string, options ...string) *exec.Cmd {
+	t.Helper()
 	args := append([]string{"mcp", "-state-dir", state, "-api-port", port}, options...)
 	exe := os.Getenv("SYNCWORKING_TEST_MCP")
 	if exe == "" {
+		var err error
 		exe, err = os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -71,13 +94,10 @@ func mcpSession(t *testing.T, d *Desktop, dir string, options ...string) *mcp.Cl
 		cmd.Dir = t.TempDir()
 		cmd.Env = append(cmd.Env, "SYNCWORKING_MCP_TEST_CLAUDE=1", "CLAUDE_PROJECT_DIR="+dir)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "workspace-integration", Version: "1"}, nil)
-	cs, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		t.Fatal(err)
+	if i := slices.Index(options, "-task-hook"); i >= 0 {
+		cmd.Env = append(cmd.Env, "SYNCWORKING_MCP_TEST_HOOK="+options[i+1])
 	}
-	t.Cleanup(func() { cs.Close() })
-	return cs
+	return cmd
 }
 
 func mcpCall(t *testing.T, cs *mcp.ClientSession, tool string, in, out any) {
@@ -147,7 +167,7 @@ func TestMCPFolderScope(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if strings.Join(names, ",") != "advertise_worker,complete_task,get_handoff,list_handoffs,list_tasks,list_workers,reply_handoff,report_handoff,request_handoff,start_task,update_task" {
+	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,check_work_scope,complete_task,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,reply_handoff,report_handoff,request_handoff,start_task,update_task,wait_for_work" {
 		t.Fatal(names)
 	}
 	key := strings.Repeat("3", 32)
@@ -170,7 +190,7 @@ func TestMCPFolderScope(t *testing.T) {
 	rejectedTool(t, a, "update_task", change)
 	change["task_key"] = key
 	rejectedTool(t, b, "update_task", change)
-	taskRequest(t, d, "PATCH", "/api/v1/projects/"+entry.ID+"/tasks/"+task.ID, taskUpdate{1, "working", "raw bypass"}, 409, nil)
+	taskRequest(t, d, "PATCH", "/api/v1/projects/"+entry.ID+"/tasks/"+task.ID, taskUpdate{Revision: 1, Status: "working", Note: "raw bypass"}, 409, nil)
 	mcpCall(t, a, "update_task", change, &task)
 	mcpCall(t, a, "update_task", change, &task)
 	if task.Revision != 2 {
@@ -365,4 +385,29 @@ func verifyMCPPeerHandoff(t *testing.T, host, guest *Desktop, hostProjectID, aDi
 		mcpCall(t, b, "list_tasks", map[string]string{"status": "completed"}, &tasks)
 		return slices.ContainsFunc(tasks.Tasks, func(found AgentTask) bool { return found.ID == task.ID && found.Note == "Verified preview" })
 	})
+	ask := agentapi.AskTask{TaskID: task.ID, Question: "Which preview was checked?"}
+	var q agentapi.TaskQuestion
+	mcpCall(t, b, "ask_task", ask, &q)
+	mcpCall(t, b, "ask_task", ask, nil)
+	answer := agentapi.AnswerTask{QuestionID: q.ID, Answer: "Frame 12"}
+	rejectedTool(t, b, "answer_task_question", answer)
+	var inbox agentapi.TaskQuestions
+	awaitPeer(t, "question on the task's originating PC", func() bool {
+		mcpCall(t, a, "list_task_questions", agentapi.QuestionFilter{Inbox: true}, &inbox)
+		return len(inbox.Questions) == 1 && inbox.Questions[0].ID == q.ID && inbox.Questions[0].Answer == nil
+	})
+	mcpCall(t, a, "answer_task_question", answer, nil)
+	mcpCall(t, a, "answer_task_question", answer, nil)
+	answer.Answer = "Different result"
+	rejectedTool(t, a, "answer_task_question", answer)
+	mcpCall(t, a, "list_task_questions", agentapi.QuestionFilter{Inbox: true}, &inbox)
+	if len(inbox.Questions) != 0 {
+		t.Fatal("answered question still in inbox")
+	}
+	awaitPeer(t, "answer on the asking PC", func() bool {
+		mcpCall(t, b, "list_task_questions", agentapi.QuestionFilter{TaskID: task.ID}, &inbox)
+		return len(inbox.Questions) == 1 && inbox.Questions[0].Answer != nil && inbox.Questions[0].Answer.Text == "Frame 12"
+	})
+	verifyResidentPeers(t, host, guest, a, b, job.ID, task.ID)
+	verifyPeerCompletionCheck(t, host, guest, hostProjectID, bDir, a, b)
 }

@@ -34,11 +34,11 @@ secretGroup = 1
 [[rules]]
 id = "local-only-file"
 description = "Credential, agent state, or log file in a commit"
-regex = '''(?im)^git-path (?:[^\r\n]*/)?(?:\.env(?:\.[^/\r\n]+)?|\.envrc|\.git-credentials|[_.]netrc|credentials\.json|client_secret[^/\r\n]*\.json|id_(?:rsa|dsa|ecdsa|ed25519)|[^/\r\n]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|log(?:\.\d+)?)|agent-api-(?:management-)?token|control-key|nearby-key|nearby-history\.json|private-review-terms)\r?$'''
+regex = '''(?im)^git-path (?:[^\r\n]*/)?(?:\.env(?:\.[^/\r\n]+)?|\.envrc|\.git-credentials|[_.]netrc|credentials\.json|client_secret[^/\r\n]*\.json|id_(?:rsa|dsa|ecdsa|ed25519)|[^/\r\n]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|log(?:\.\d+)?)|agent-api-(?:(?:management-)?token|port)|receiver-secret|task-writer\.json|\.claude\.json(?:\.[^/\r\n]+)?|control-key|nearby-key|nearby-history\.json|private-review-terms)\r?$'''
 [[rules.allowlists]]
 regexes = ['''(?i)\.env\.(?:example|sample|template)$''']
 
 [[rules]]
 id = "local-only-directory"
 description = "Machine-local directory in a commit"
-regex = '''(?im)^git-path (?:(?:[^\r\n]*/)?(?:\.aws|\.ssh|\.gnupg|\.codex|\.agents|\.stfolder|\.stversions)|Desktop|Documents|Downloads|AppData)/[^\r\n]+'''
+regex = '''(?im)^git-path (?:(?:[^\r\n]*/)?(?:\.aws|\.ssh|\.gnupg|\.codex|\.claude|\.agents|task-hooks|agent-connections|\.stfolder|\.stversions)|Desktop|Documents|Downloads|AppData)/[^\r\n]+'''

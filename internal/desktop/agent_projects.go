@@ -21,8 +21,17 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/projects/{id}/activity/version", d.agentActivityVersion)
 	mux.HandleFunc("POST /api/v1/projects/{id}/activity/compare", d.agentActivityDiff)
 	mux.HandleFunc("GET /api/v1/projects/{id}/handoffs", d.agentProjectHandoffs)
+	const questions = "POST /api/v1/projects/{id}/task-questions/"
+	mux.HandleFunc(questions+"list_task_questions", questionEndpoint(d, d.listTaskQuestions))
 
-	// A headless instance has exactly one guest session owned by its supervisor.
+	mux.HandleFunc(questions+"ask_task", questionEndpoint(d, d.askTask))
+	mux.HandleFunc(questions+"answer_task_question", d.agentAnswerTaskQuestion)
+	mux.HandleFunc("POST /api/v1/projects/{id}/tasks/complete", projectCommand(d, http.StatusOK, func(id string, in agentapi.CompleteLocalTask) (any, error) {
+		return d.CompleteProjectTask(id, in.TaskID, in.Revision, in.Note)
+	}))
+
+	// A supervised guest can coordinate work on its own reports. Its
+	// supervisor owns enrollment, project setup and the sync engine.
 	if d.supervisedGuest != nil {
 		return
 	}
