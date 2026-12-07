@@ -71,6 +71,10 @@ jobs:
         run: ./packaging/windows/embed-engine.ps1 "$env:RUNNER_TEMP/$env:PACKAGE_NAME/syncthing"
 
       - name: Test Windows build
+        # Cleanup tests need a direct project path. Windows TEMP can use an 8.3 alias.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: go test -mod=readonly -tags bundledengine ./...
 
       - name: Build and package Windows x64
