@@ -26,7 +26,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 	if options.SyncPort < 1 || options.SyncPort > 65535 {
 		return errors.New("sync-port must be between 1 and 65535")
 	}
-	if options.APIPort < 0 || options.APIPort > 65535 || options.APIPort == options.SyncPort {
+	if options.APIPort < -1 || options.APIPort > 65535 || options.APIPort == options.SyncPort {
 		return errors.New("api-port must be 0 or a port between 1 and 65535 distinct from sync-port")
 	}
 	if !filepath.IsAbs(options.StateDir) || !filepath.IsAbs(options.Workspace) {
@@ -71,9 +71,9 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 	}
 	app := &App{store: store, engine: engine}
 	defer app.Stop()
+	service := &Desktop{root: profiles, library: store.Directory, joinRoot: workspace, done: make(chan struct{}), supervisedGuest: app, ignoreTemplate: ignoreTemplate}
 	if options.APIPort != 0 {
-		service := &Desktop{root: profiles, library: store.Directory, joinRoot: workspace, done: make(chan struct{}), supervisedGuest: app}
-		server, err := startAgentAPI(service, stateDir, strconv.Itoa(options.APIPort))
+		server, err := startAgentAPI(service, stateDir, strconv.Itoa(max(0, options.APIPort)))
 		if err != nil {
 			return err
 		}
@@ -90,6 +90,11 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 		}()
 		logger.Printf("local agent API listening at %s", server.Addr)
 	}
+	stopReceiver, err := service.startReceiver(stateDir, options.APIPort != 0)
+	if err != nil {
+		return err
+	}
+	defer stopReceiver()
 	state, err := openAgentProject(ctx, app, options, logger)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

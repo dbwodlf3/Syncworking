@@ -40,6 +40,12 @@ func releaseVersionParts(tag string) ([]int, bool) {
 	return []int{major, minor, patch}, major <= 255 && minor <= 255 && patch <= 65535
 }
 
+// A locally distributed preview follows releases newer than its published
+// baseline. Remote release tags and asset names still use the strict format.
+func installedVersionParts(version string) ([]int, bool) {
+	return releaseVersionParts(strings.TrimSuffix(version, "+preview"))
+}
+
 func patchName(tag string) string { return "Syncworking-" + tag + "-windows-amd64.exe" }
 
 // GitHub supplies each uploaded asset's SHA-256 in its HTTPS release API.
@@ -63,7 +69,7 @@ func releaseRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func (p githubReleases) Check(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
-	current, known := releaseVersionParts(req.CurrentVersion)
+	current, known := installedVersionParts(req.CurrentVersion)
 	if !known || req.Platform != "windows" || req.Arch != "amd64" {
 		return nil, errors.New("a versioned Windows x64 build is required")
 	}

@@ -144,8 +144,7 @@ func (engine *syncEngine) makeInvitation(host string, port int, verifyGuest bool
 		return nil, InvitationResult{}, errors.New("공유를 시작하고 이 PC의 LAN 주소를 선택하세요")
 	}
 	session := engine.active
-	var system struct{ MyID string }
-	if err := session.api(http.MethodGet, "system/status", nil, &system); err != nil {
+	if err := session.api(http.MethodGet, "system/ping", nil, nil); err != nil {
 		return nil, InvitationResult{}, err
 	}
 	expires := time.Now().Add(codeLifetime)
@@ -169,7 +168,7 @@ func (engine *syncEngine) makeInvitation(host string, port int, verifyGuest bool
 
 	code := connectionCode{
 		Host: host, InvitePort: listener.Addr().(*net.TCPAddr).Port, SyncPort: session.port,
-		DeviceID: system.MyID, ProjectID: session.projectID,
+		DeviceID: session.deviceID, ProjectID: session.projectID,
 		Token: base64.RawURLEncoding.EncodeToString(token), Fingerprint: fingerprint, Expires: expires.Unix(),
 		VerifyGuest: verifyGuest,
 	}

@@ -12,7 +12,17 @@ var ErrFolderOwned = errors.New("다른 프로젝트가 사용하는 폴더 또�
 // LockFolderChanges serializes catalog ownership checks with configuring the
 // sync engine and saving the entry. The operating system releases it on exit.
 func (s Store) LockFolderChanges() (func(), error) {
-	file, err := os.OpenFile(filepath.Join(s.Directory, "folder-changes.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	return s.lockFile("folder-changes.lock")
+}
+
+// An update handoff may reopen projects, which acquire the folder lock.
+// Serialize handoff consumers independently of those folder operations.
+func (s Store) LockUpdateHandoff() (func(), error) {
+	return s.lockFile("update-handoff.lock")
+}
+
+func (s Store) lockFile(name string) (func(), error) {
+	file, err := os.OpenFile(filepath.Join(s.Directory, name), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,10 @@
 // Match service messages at the UI boundary so logs and protocol errors keep their original text.
 // Translations are in English, Japanese and Simplified Chinese.
 export const appErrors = {
+  '작업 보고가 변경되었습니다. 최신 상태를 확인하세요': ['The report changed. Check its latest status.', '報告が変更されました。最新の状態を確認してください。', '报告已更改。请查看最新状态。'],
+  '작업과 완료 보고를 확인하세요': ['Check the task and its completion note.', 'タスクと完了報告を確認してください。', '请检查任务和完成报告。'],
+  '작업을 찾을 수 없습니다': ['Task not found.', 'タスクが見つかりません。', '找不到任务。'],
+  '작업을 등록한 PC에서 완료로 표시할 수 있습니다': ['Mark this task complete on its originating PC.', '登録元のPCで完了にしてください。', '请在登记任务的电脑上标为已完成。'],
   '프로젝트 저장 폴더를 선택하세요': ['Choose the project storage folder.', 'プロジェクトの保存フォルダーを選択してください。', '请选择项目存储文件夹。'],
   '일반 프로젝트 폴더를 선택하세요': ['Choose a regular project folder.', '通常のプロジェクトフォルダーを選択してください。', '请选择普通项目文件夹。'],
   'SyncWorking 저장 위치에서 스페이스 바로 아래의 프로젝트 폴더를 선택하세요': ['Choose a project folder directly inside a space in SyncWorking storage.', 'SyncWorking の保存場所でスペース直下のプロジェクトフォルダーを選択してください。', '请在 SyncWorking 存储位置选择空间下一级的项目文件夹。'],
@@ -85,6 +89,7 @@ export const appErrors = {
   'Syncthing이 이미 실행 중입니다': ['Syncthing is already running.', 'Syncthing はすでに実行中です。', 'Syncthing 已在运行。'],
   '프로젝트 ID를 확인하세요': ['Check the project ID.', 'プロジェクト ID を確認してください。', '请检查项目 ID。'],
   'Syncthing 2.x를 설치한 뒤 실행 파일을 선택하세요': ['Install Syncthing 2.x and select its executable.', 'Syncthing 2.x をインストールし、実行ファイルを選んでください。', '请安装 Syncthing 2.x，然后选择其可执行文件。'],
+  '공유 폴더 밖에 설치된 Syncthing 실행 파일을 선택하세요': ['Select a Syncthing executable installed outside shared folders.', '共有フォルダーの外にインストールした Syncthing 実行ファイルを選んでください。', '请选择安装在共享文件夹之外的 Syncthing 可执行文件。'],
   'Syncthing 2.x가 필요합니다': ['Syncthing 2.x is required.', 'Syncthing 2.x が必要です。', '需要 Syncthing 2.x。'],
   'Syncthing 프로세스가 종료됐습니다': ['The Syncthing process exited.', 'Syncthing プロセスが終了しました。', 'Syncthing 进程已退出。'],
   '먼저 동기화를 시작하세요': ['Start syncing first.', '先に同期を開始してください。', '请先开始同步。'],

@@ -126,7 +126,9 @@ func TestProjectAPIManagementBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(result.Tools, func(tool *mcp.Tool) bool { return !tool.Annotations.ReadOnlyHint }) {
+	if slices.ContainsFunc(result.Tools, func(tool *mcp.Tool) bool {
+		return !tool.Annotations.ReadOnlyHint && !slices.Contains([]string{"complete_local_task", "ask_project_task", "answer_project_task_question"}, tool.Name)
+	}) {
 		t.Fatal("headless guest advertised desktop controls")
 	}
 	mcpCall(t, session, "get_project", map[string]string{"project_id": entry.ID}, nil)

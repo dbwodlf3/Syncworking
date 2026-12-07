@@ -17,10 +17,11 @@ const (
 type Empty struct{}
 
 type Advertise struct {
-	WorkerKey    string `json:"worker_key" jsonschema:"Private random UUID as 32 lowercase hex characters. Reuse it on this device for this worker."`
-	Agent        string `json:"agent" jsonschema:"Contributor and agent label."`
-	Capabilities string `json:"capabilities" jsonschema:"Resources you choose to offer, e.g. GPU model, VRAM, software and time budget."`
-	Available    bool   `json:"available" jsonschema:"Whether you are taking new requests."`
+	WorkerKey    string   `json:"worker_key" jsonschema:"Private random UUID as 32 lowercase hex characters. Reuse it on this device for this worker."`
+	Agent        string   `json:"agent" jsonschema:"Contributor and agent label."`
+	Capabilities string   `json:"capabilities" jsonschema:"Resources you choose to offer, e.g. GPU model, VRAM, software and time budget."`
+	Available    bool     `json:"available" jsonschema:"Whether you are taking new requests."`
+	Tags         []string `json:"tags,omitempty" jsonschema:"Short lowercase capability tags for automatic assignment."`
 }
 
 type Worker struct {
@@ -30,6 +31,8 @@ type Worker struct {
 	Capabilities string    `json:"capabilities"`
 	Available    bool      `json:"available"`
 	UpdatedAt    time.Time `json:"updated_at"`
+	Service      string    `json:"service,omitempty"`
+	Tags         []string  `json:"tags,omitempty"`
 }
 
 type Workers struct {
@@ -37,14 +40,22 @@ type Workers struct {
 }
 
 type Request struct {
-	RequestKey   string   `json:"request_key" jsonschema:"New private random UUID as 32 lowercase hex characters. Keep it for retries and replies."`
-	WorkerID     string   `json:"worker_id" jsonschema:"Public ID of the intended worker from list_workers."`
-	Agent        string   `json:"agent" jsonschema:"Requesting contributor and agent label."`
-	Title        string   `json:"title"`
-	Instructions string   `json:"instructions" jsonschema:"Describe the work, parameters and success criteria."`
-	Requirements string   `json:"requirements" jsonschema:"Hardware, software or resource limits needed."`
-	InputPaths   []string `json:"input_paths" jsonschema:"Existing files relative to the bound working directory. An empty list is allowed."`
-	OutputPaths  []string `json:"output_paths" jsonschema:"Expected result files relative to the bound working directory. Use unique paths for this request."`
+	RequestKey   string     `json:"request_key" jsonschema:"New private random UUID as 32 lowercase hex characters. Keep it for retries and replies."`
+	WorkerID     string     `json:"worker_id,omitempty" jsonschema:"Public worker ID. Omit to select an available matching worker on a different PC."`
+	Service      string     `json:"service,omitempty" jsonschema:"verify for independent artifact checks or review for a text review. Omit for a regular compute handoff."`
+	RequiredTags []string   `json:"required_tags,omitempty" jsonschema:"Require all of these worker tags when assigning the job."`
+	ExpectedPNG  *ImageSize `json:"expected_png,omitempty" jsonschema:"For verify with one PNG input, require a decodable image of these dimensions."`
+	Agent        string     `json:"agent" jsonschema:"Requesting contributor and agent label."`
+	Title        string     `json:"title"`
+	Instructions string     `json:"instructions" jsonschema:"Describe the work, parameters and success criteria."`
+	Requirements string     `json:"requirements" jsonschema:"Hardware, software or resource limits needed."`
+	InputPaths   []string   `json:"input_paths" jsonschema:"Existing files relative to the bound working directory. An empty list is allowed."`
+	OutputPaths  []string   `json:"output_paths,omitempty" jsonschema:"Expected result files for a regular handoff. Built-in verification and text review return their results in the report."`
+}
+
+type ImageSize struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 type File struct {
@@ -66,6 +77,9 @@ type Job struct {
 	Inputs        []File     `json:"inputs"`
 	OutputPaths   []string   `json:"output_paths"`
 	CreatedAt     time.Time  `json:"created_at"`
+	Service       string     `json:"service,omitempty"`
+	RequiredTags  []string   `json:"required_tags,omitempty"`
+	ExpectedPNG   *ImageSize `json:"expected_png,omitempty"`
 	Reply         string     `json:"reply,omitempty"`
 	ReplyRevision uint64     `json:"reply_revision"`
 	RepliedAt     *time.Time `json:"replied_at,omitempty"`
@@ -77,6 +91,19 @@ type Report struct {
 	Note      string    `json:"note,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Outputs   []File    `json:"outputs,omitempty"`
+	Evidence  *Evidence `json:"evidence,omitempty"`
+}
+
+// Evidence identifies the exact inputs examined on the receiving computer.
+type Evidence struct {
+	Inputs []File     `json:"inputs"`
+	PNG    *ImageSize `json:"png,omitempty"`
+}
+
+type Delivery struct {
+	Outputs    []File    `json:"outputs"`
+	Revision   uint64    `json:"revision"`
+	VerifiedAt time.Time `json:"verified_at"`
 }
 
 type Progress struct {
@@ -99,7 +126,8 @@ type Lookup struct {
 }
 
 type Filter struct {
-	WorkerID string `json:"worker_id,omitempty" jsonschema:"Return only requests targeted at this public worker ID."`
+	WorkerID  string `json:"worker_id,omitempty" jsonschema:"Return only requests targeted at this public worker ID."`
+	LocalOnly bool   `json:"local_only,omitempty" jsonschema:"Requests sent or received by this PC, with its role marked."`
 }
 
 type FileState struct {
@@ -116,23 +144,29 @@ type Detail struct {
 	Request      Job           `json:"request"`
 	Report       Report        `json:"report"`
 	Verification *Verification `json:"verification,omitempty"`
+	Delivery     *Delivery     `json:"delivery,omitempty"`
 }
 
 type Summary struct {
-	ID            string    `json:"id"`
-	Title         string    `json:"title"`
-	Agent         string    `json:"agent"`
-	Device        string    `json:"device"`
-	WorkerID      string    `json:"worker_id"`
-	WorkerAgent   string    `json:"worker_agent"`
-	WorkerDevice  string    `json:"worker_device"`
-	OutputPaths   []string  `json:"output_paths"`
-	Status        string    `json:"status"`
-	Note          string    `json:"note,omitempty"`
-	Revision      uint64    `json:"revision"`
-	ReplyRevision uint64    `json:"reply_revision"`
-	Reply         string    `json:"reply,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	Title          string    `json:"title"`
+	Agent          string    `json:"agent"`
+	Device         string    `json:"device"`
+	WorkerID       string    `json:"worker_id"`
+	WorkerAgent    string    `json:"worker_agent"`
+	WorkerDevice   string    `json:"worker_device"`
+	OutputPaths    []string  `json:"output_paths"`
+	Status         string    `json:"status"`
+	Note           string    `json:"note,omitempty"`
+	Revision       uint64    `json:"revision"`
+	ReplyRevision  uint64    `json:"reply_revision"`
+	Reply          string    `json:"reply,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	Service        string    `json:"service,omitempty"`
+	InputPaths     []string  `json:"input_paths,omitempty"`
+	Delivery       *Delivery `json:"delivery,omitempty"`
+	LocalRequester bool      `json:"local_requester,omitempty"`
+	LocalWorker    bool      `json:"local_worker,omitempty"`
 }
 
 type List struct {

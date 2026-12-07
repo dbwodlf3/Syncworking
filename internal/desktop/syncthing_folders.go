@@ -46,11 +46,17 @@ func prepareIgnores(folder, ignoreTemplate string) error {
 		return nil
 	}
 
-	// Older defaults started at this header. Keep the old file, including
+	// Older defaults started at these headers. Keep the old file, including
 	// its private exclusions and any user rules, after the new leading rules.
-	const previousHeader = "// Git, local tools, caches, and generated output.\n"
-	prefix, previous, found := strings.Cut(baseline, previousHeader)
-	if !found || prefix == "" || !startsWithRules(previousHeader+previous) {
+	var prefix string
+	for _, header := range []string{"// Local authentication files.\n", "// Git, local tools, caches, and generated output.\n"} {
+		before, previous, found := strings.Cut(baseline, header)
+		if found && before != "" && startsWithRules(header+previous) {
+			prefix = before
+			break
+		}
+	}
+	if prefix == "" {
 		return errors.New("기존 .stignore 맨 앞에 stignore.template 내용을 추가하고 다시 시작하세요")
 	}
 	if strings.Contains(original, "\r\n") {

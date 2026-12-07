@@ -16,6 +16,8 @@ The Windows x64 build embeds the taskbar icon from `rsrc_windows_amd64.syso`. Af
 
 Windows releases also embed the scanned Syncthing engine so existing installations receive it with an executable update. With Go 1.27.4, run `bash packaging/build-syncthing.sh windows amd64 bin/syncthing` from Git Bash, then `./packaging/windows/embed-engine.ps1 bin/syncthing` from PowerShell. Build the Windows app with `-tags production,bundledengine`.
 
+For a local Windows preview that should later transition to an official release, set `main.releaseVersion` to the published baseline followed by `+preview`, for example `v1.0.6+preview`. An empty version keeps development builds outside the update channel.
+
 On Linux with WebKitGTK 4.1, use `-tags production,gtk3`.
 
 Place the Syncthing 2.x executable in a `syncthing/` directory next to the built app or put it on your `PATH`. A macOS app bundle can include it in `Syncworking.app/Contents/Resources/syncthing/`. You can also select it in **Settings → Sync → Executable path**. [Syncthing releases](https://github.com/syncthing/syncthing/releases)

@@ -321,9 +321,30 @@
               <div><dt data-i18n="taskScope">작업 범위</dt><dd class="task-scope"></dd></div>
               <div><dt data-i18n="taskLatestNote">최근 보고</dt><dd class="task-note"></dd></div>
               <div hidden><dt data-i18n="handoffReply">요청자 답변</dt><dd class="task-reply"></dd></div>
+                <div hidden><dt data-i18n="taskChangedFiles">변경한 파일</dt><dd class="task-changes"></dd></div>
+                <div hidden><dt data-i18n="taskNextStep">다음 작업</dt><dd class="task-next"></dd></div>
+                <div hidden><dt data-i18n="handoffDelivery">결과 수신</dt><dd class="task-delivery"></dd></div>
             </dl>
+            <dl class="task-questions"></dl>
+            <button type="button" class="secondary complete-task" data-i18n="taskMarkComplete" hidden>완료로 표시</button>
           </li>
         </template>
+        <template id="task-question-row">
+          <div><dt></dt><dd class="question-text"></dd></div>
+          <div><dt data-i18n="taskOwnerAnswer">담당 PC 답변</dt><dd class="question-answer"></dd></div>
+        </template>
+        <dialog id="task-completion-dialog" aria-labelledby="task-completion-title">
+          <form id="task-completion-form" class="dialog-body">
+            <h2 id="task-completion-title"></h2>
+            <label for="task-completion-note" data-i18n="taskCompletionNote">완료 결과</label>
+            <textarea id="task-completion-note" rows="3" maxlength="2048" required autofocus></textarea>
+            <p id="task-completion-error" class="notice" role="alert" hidden></p>
+            <div class="actions">
+              <button id="cancel-task-completion" type="button" class="secondary" data-i18n="cancel">취소</button>
+              <button id="task-completion-submit" type="submit" data-i18n="taskMarkComplete">완료로 표시</button>
+            </div>
+          </form>
+        </dialog>
         <dialog id="project-activity-dialog" class="report-dialog" aria-labelledby="project-activity-title" aria-describedby="project-activity-description">
           <form method="dialog" class="project-dialog-header">
             <div>
@@ -402,7 +423,7 @@
         <template id="managed-folder-row">
           <li>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-            <div><strong></strong><small></small></div>
+            <div><strong></strong><small></small><small class="agent-connections"></small></div>
             <div class="managed-folder-actions">
               <button type="button" class="dialog-icon-action" data-folder-action="git" aria-haspopup="dialog">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="7" r="2.5"/><path d="M6 7.5v9m12-7c0 4.5-4.5 6-9.5 6.5"/></svg>

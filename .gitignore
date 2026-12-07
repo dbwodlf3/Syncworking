@@ -16,6 +16,9 @@
 node_modules/
 .agents/
 .codex/
+.claude/
+.claude.json
+.claude.json.*
 *.log
 *.log.*
 *.tmp
@@ -60,6 +63,11 @@ client_secret*.json
 /projects/
 agent-api-token
 agent-api-management-token
+agent-api-port
+receiver-secret
+task-hooks/
+task-writer.json
+agent-connections/
 control-key
 nearby-key
 nearby-history.json

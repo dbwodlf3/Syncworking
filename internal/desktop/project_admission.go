@@ -99,7 +99,7 @@ func (app *App) joinInSpace(spaceID string, code connectionCode, binary string) 
 	} else if !os.IsNotExist(err) {
 		return DesktopState{}, err
 	}
-	status, err := app.engine.start(code.ProjectID, id, "guest", strings.TrimSpace(binary), nil)
+	status, err := app.startEngine(code.ProjectID, id, "guest", strings.TrimSpace(binary), nil)
 	if err != nil {
 		return DesktopState{}, err
 	}

@@ -22,22 +22,21 @@ func (s *Session) prepareRequest(id string, in Request, inputs, outputs []string
 	}
 	if found {
 		job := record.Value
-		if record.Owner != owner || job.ID != id || job.WorkerID != in.WorkerID || job.Agent != in.Agent || job.Title != in.Title ||
+		if record.Owner != owner || job.ID != id || (in.WorkerID != "" && job.WorkerID != in.WorkerID) || job.Agent != in.Agent || job.Title != in.Title ||
+			job.Service != in.Service || !slices.Equal(job.RequiredTags, in.RequiredTags) || !sameSize(job.ExpectedPNG, in.ExpectedPNG) ||
 			job.Requirements != in.Requirements || job.Instructions != in.Instructions || !slices.Equal(fileNames(job.Inputs), inputs) || !slices.Equal(job.OutputPaths, outputs) {
 			return record, false, conflict("this private key already belongs to another request")
 		}
 		return record, true, nil
 	}
-	worker, found, err := readRecord[Worker](s.Catalog, "worker", in.WorkerID)
+	worker, err := s.selectWorker(in, owner)
 	if err != nil {
 		return record, false, err
 	}
-	if !found || worker.Value.ID != in.WorkerID || !worker.Value.Available {
-		return record, false, conflict("the selected worker is not offering resources in this folder")
-	}
 	record.Owner, record.Target = owner, worker.Owner
 	record.Value = Job{
-		ID: id, WorkerID: in.WorkerID, WorkerAgent: worker.Value.Agent, WorkerDevice: worker.Value.Device,
+		ID: id, WorkerID: worker.Value.ID, WorkerAgent: worker.Value.Agent, WorkerDevice: worker.Value.Device,
+		Service: in.Service, RequiredTags: in.RequiredTags, ExpectedPNG: in.ExpectedPNG,
 		Agent: in.Agent, Device: s.deviceName(), Title: in.Title, Instructions: in.Instructions, Requirements: in.Requirements,
 		OutputPaths: outputs, CreatedAt: time.Now().UTC(),
 	}
@@ -46,9 +45,16 @@ func (s *Session) prepareRequest(id string, in Request, inputs, outputs []string
 
 func (s *Session) Request(ctx context.Context, in Request) (Job, error) {
 	var job Job
-	if !projects.ValidID(in.RequestKey) || !projects.ValidID(in.WorkerID) || !projects.ValidLabel(in.Agent) || !projects.ValidLabel(in.Title) ||
+	if !projects.ValidID(in.RequestKey) || (in.WorkerID != "" && !projects.ValidID(in.WorkerID)) || !projects.ValidLabel(in.Agent) || !projects.ValidLabel(in.Title) ||
 		!textWithin(in.Instructions, 4096) || !textWithin(in.Requirements, 1024) {
-		return job, invalid("provide a private request key, target worker ID, agent, title, instructions (4096 bytes) and requirements (1024 bytes)")
+		return job, invalid("provide a private request key, valid agent and title, instructions and requirements")
+	}
+	if !validJobShape(in.Service, in.ExpectedPNG, len(in.InputPaths), len(in.OutputPaths)) {
+		return job, invalid("declare up to 16 files per list. Compute jobs require outputs; verify and review require only inputs. A PNG check needs one input and dimensions within 16 megapixels")
+	}
+	var err error
+	if in.RequiredTags, err = sortedTags(in.RequiredTags); err != nil {
+		return job, err
 	}
 	inputs, outputs, err := s.artifactPaths(in.InputPaths, in.OutputPaths)
 	if err != nil {

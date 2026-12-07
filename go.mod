@@ -3,6 +3,7 @@ module github.com/dbwodlf3/Syncworking
 go 1.26.0
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/pmezard/go-difflib v1.0.0
 	github.com/wailsapp/wails/v3 v3.0.0

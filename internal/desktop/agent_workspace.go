@@ -118,6 +118,9 @@ func (d *Desktop) taskWorkspace(w http.ResponseWriter, r *http.Request) (*taskWo
 
 func (d *Desktop) agentResolveWorkspace(w http.ResponseWriter, r *http.Request) {
 	if workspace, ok := d.taskWorkspace(w, r); ok {
+		if id := r.Header.Get("X-Syncworking-Folder"); id == "" || id == workspace.folder.ID {
+			d.recordAgentContact(workspace, r.Header.Get("X-Syncworking-Client"), r.Header.Get("X-Syncworking-Contact"))
+		}
 		writeAgentJSON(w, http.StatusOK, map[string]string{"project_id": workspace.entry.ID, "folder_id": workspace.folder.ID})
 	}
 }

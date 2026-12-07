@@ -32,7 +32,7 @@ func main() {
 	flag.StringVar(&options.Name, "name", "", "device name shown to the Manager (defaults to the hostname)")
 	flag.StringVar(&options.Syncthing, "syncthing", "", "Syncthing 2.x executable (defaults to bundled executable or PATH)")
 	flag.IntVar(&options.SyncPort, "sync-port", 22001, "stable IPv4 TCP sync port for this agent")
-	flag.IntVar(&options.APIPort, "api-port", 0, "loopback TCP port for the local agent API (0 disables it)")
+	flag.IntVar(&options.APIPort, "api-port", -1, "loopback TCP port for the local agent API (automatic by default, 0 disables it)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()

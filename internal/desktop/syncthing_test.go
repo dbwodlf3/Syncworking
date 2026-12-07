@@ -57,27 +57,41 @@ func TestExistingProjectProfilePaths(t *testing.T) {
 	}
 }
 
+func TestEngineRejectsSharedExecutable(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	source := registerAgentProject(t, d, "Shared tools")
+	target := registerAgentProject(t, d, "Project to open")
+	file := filepath.Join(source.Project.Folders[0].Path, "fixture.exe")
+	if err := os.WriteFile(file, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{engine: &syncEngine{}, store: d.registry()}
+	_, err := app.startEngine(target.Project.ID, target.ID, "host", file, target.Project.Folders)
+	if err == nil || !strings.Contains(err.Error(), "공유 폴더 밖") {
+		t.Fatal("accepted a sync engine from another project's share", err)
+	}
+}
+
 func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	template := strings.ReplaceAll(testIgnoreTemplate(t), "\r\n", "\n")
-	for _, name := range []string{agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "control-key", "nearby-key"} {
+	for _, name := range []string{agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "receiver-secret", "task-hooks", "control-key", "nearby-key", ".codex", ".claude"} {
 		if !strings.Contains(template, "\n"+name+"\n") {
 			t.Fatalf("missing credential exclusion for %s", name)
 		}
 	}
-	const header = "// Git, local tools, caches, and generated output."
-	_, common, ok := strings.Cut(template, header)
-	if !ok {
-		t.Fatal("missing previous defaults")
-	}
 	custom := "\n// Project-owned rules.\n/private-work\n!keep.txt"
-	for _, tc := range []struct{ name, bom, newline string }{
-		{"unix", "", "\n"}, {"windows", "\uFEFF", "\r\n"},
+	for _, tc := range []struct{ name, bom, newline, header string }{
+		{"unix", "", "\n", "// Local authentication files."}, {"windows", "\uFEFF", "\r\n", "// Git, local tools, caches, and generated output."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			file := filepath.Join(dir, ".stignore")
 			content := func(text string) string { return tc.bom + strings.ReplaceAll(text, "\n", tc.newline) }
-			if err := os.WriteFile(file, []byte(content(header+common+custom)), 0600); err != nil {
+			_, common, ok := strings.Cut(template, tc.header)
+			if !ok {
+				t.Fatal("missing previous defaults")
+			}
+			if err := os.WriteFile(file, []byte(content(tc.header+common+custom)), 0600); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
@@ -363,8 +377,9 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 			}
 		}
 	}
-	hostActivity := &Desktop{root: host.engine.root, library: host.store.Directory}
-	guestActivity := &Desktop{root: guest.engine.root, library: guest.store.Directory}
+	hostActivity := &Desktop{root: host.engine.root, library: host.store.Directory, ignoreTemplate: host.engine.ignoreTemplate}
+	guestActivity := &Desktop{root: guest.engine.root, library: guest.store.Directory, ignoreTemplate: guest.engine.ignoreTemplate,
+		sessions: map[string]*App{joined.Entry.ID: guest}, lastProjectPath: filepath.Join(t.TempDir(), "last-project.json"), releaseVersion: "v1.2.2"}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		for _, side := range []*App{host, guest} {
@@ -411,6 +426,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 	verifyActivityHistorySync(t, host, guestActivity, hostState, joined.Entry.ID)
 	verifyAgentTaskSync(t, hostActivity, guestActivity, hostState.Entry.ID, joined.Entry.ID)
 	verifyMCPPeerHandoff(t, hostActivity, guestActivity, hostState.Entry.ID, folders[0], guestFolders[0].Path)
+	checkLocalSettings := configureAdmittedAgents(t, hostActivity, guestActivity, *hostState.Entry, *joined.Entry)
 	if changed, err := hostActivity.AddAgentInstructions(hostState.Entry.ID, hostState.Entry.Project.Folders[0].ID); err != nil || !changed {
 		t.Fatal("could not install agent instructions", err)
 	}
@@ -420,6 +436,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(filepath.Join(guestFolders[0].Path, "AGENTS.md"), string(instructions))
+	checkLocalSettings()
 	scanFirstFolder := func(app *App) {
 		t.Helper()
 		if err := app.engine.active.api(http.MethodPost, "db/scan?folder="+hostState.Entry.Project.Folders[0].ID, nil, nil); err != nil {

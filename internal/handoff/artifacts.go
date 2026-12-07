@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,14 +19,23 @@ import (
 
 // Peers can use different operating systems. Accept portable file names and
 // keep repository and sync metadata out of artifact manifests on every OS.
-func artifactPath(path string) bool {
-	if path == "." || len(path) > 512 || !fs.ValidPath(path) || strings.ContainsAny(path, `\:<>"|?*`) || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+func artifactPath(name string) bool {
+	if name == "." || len(name) > 512 || !fs.ValidPath(name) || strings.ContainsAny(name, `\:<>"|?*`) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return false
 	}
-	for part := range strings.SplitSeq(strings.ToLower(path), "/") {
+	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
 		switch part {
-		case ".git", ".stfolder", ".stversions", ".stignore":
+		case ".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json",
+			".aws", ".ssh", ".gnupg", "secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
+			"credentials.json", "export_credentials.cfg", "agent-api-token", "agent-api-management-token",
+			"control-key", "nearby-key", "receiver-secret", "task-hooks", "task-writer.json", "agent-connections", "agent-api-port",
+			"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".htpasswd":
 			return false
+		}
+		for _, pattern := range privateArtifactPatterns {
+			if matches, _ := path.Match(pattern, part); matches {
+				return false
+			}
 		}
 		base, _, _ := strings.Cut(part, ".")
 		switch base {
@@ -42,10 +52,12 @@ func artifactPath(path string) bool {
 	return true
 }
 
+var privateArtifactPatterns = []string{
+	".env.*", "*.env", "*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
+	"*.htpasswd", "*.local", "*.local.*", "client_secret*.json", "*service-account*.json", ".claude.json.*",
+}
+
 func (s *Session) artifactPaths(inputs, outputs []string) ([]string, []string, error) {
-	if len(inputs) > 16 || len(outputs) < 1 || len(outputs) > 16 {
-		return nil, nil, invalid("declare up to 16 inputs and between 1 and 16 outputs")
-	}
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
 		return nil, nil, err
@@ -80,6 +92,10 @@ func (s *Session) artifactPaths(inputs, outputs []string) ([]string, []string, e
 // Hash only ordinary files in the opened share. The descriptor and path must
 // still identify the same version when the read finishes.
 func fingerprint(ctx context.Context, root *os.Root, name string, buffer []byte) (File, error) {
+	return readFingerprint(ctx, root, name, buffer, nil)
+}
+
+func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []byte, copyTo io.Writer) (File, error) {
 	if !artifactPath(name) {
 		return File{}, fs.ErrInvalid
 	}
@@ -110,6 +126,11 @@ func fingerprint(ctx context.Context, root *os.Root, name string, buffer []byte)
 		}
 		n, err := f.Read(buffer)
 		hash.Write(buffer[:n])
+		if copyTo != nil && n != 0 {
+			if _, copyErr := copyTo.Write(buffer[:n]); copyErr != nil {
+				return File{}, copyErr
+			}
+		}
 		size += int64(n)
 		if err == io.EOF {
 			break
@@ -199,6 +220,9 @@ func (s *Session) Lookup(ctx context.Context, in Lookup) (Detail, error) {
 	case "inputs":
 		detail.Verification, err = s.verifyFiles(ctx, detail.Request.Inputs)
 	case "outputs":
+		if detail.Request.Service != "" {
+			return detail, invalid("this service publishes evidence in its report. Use verify=inputs to check the examined files locally")
+		}
 		if detail.Report.Status == "completed" {
 			detail.Verification, err = s.verifyFiles(ctx, detail.Report.Outputs)
 		} else {

@@ -23,8 +23,6 @@ func TestDirectInviteChecksCurrentProjectMembership(t *testing.T) {
 	var revoked atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/rest/system/status":
-			_ = json.NewEncoder(w).Encode(map[string]string{"myID": "host"})
 		case "/rest/config/devices":
 			members := []deviceConfig{{memberID, "Editing desk"}}
 			if revoked.Load() {
@@ -38,7 +36,7 @@ func TestDirectInviteChecksCurrentProjectMembership(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	session := &syncSession{projectID: "first", manifestDir: t.TempDir(), url: api.URL, nearby: discovery}
+	session := &syncSession{projectID: "first", deviceID: "host", manifestDir: t.TempDir(), url: api.URL, nearby: discovery}
 	if err := session.writeNearbyTag(memberID, nearbyID); err != nil {
 		t.Fatal(err)
 	}

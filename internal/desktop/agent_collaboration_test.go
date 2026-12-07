@@ -160,7 +160,7 @@ func TestAgentTaskLifecycle(t *testing.T) {
 		t.Fatal("completed task missing", list.Tasks)
 	}
 	tasks, err := restarted.ProjectTasks(entry.ID)
-	if err != nil || len(tasks) != 1 || tasks[0] != task {
+	if err != nil || len(tasks) != 1 || tasks[0].AgentTask != task {
 		t.Fatalf("desktop and API task lists disagree: %+v, %v", tasks, err)
 	}
 	if tasks, err := restarted.ProjectTasks(other.ID); err != nil || tasks == nil || len(tasks) != 0 {
@@ -227,6 +227,21 @@ func TestAddAgentInstructions(t *testing.T) {
 	if read(agents) != edited || read(claude) != "# Instructions\n@./AGENTS.md\n" {
 		t.Fatal("reinstall changed team instructions")
 	}
+	old, _, _ := strings.Cut(edited, taskLifecycleMarker)
+	write(agents, old)
+	install(true)
+	upgraded := read(agents)
+	if !strings.HasPrefix(upgraded, old) || strings.Count(upgraded, taskLifecycleMarker) != 1 || !strings.Contains(upgraded, "answer_task_question") {
+		t.Fatal("existing folder MCP instructions did not receive the lifecycle upgrade")
+	}
+	install(false)
+	old, _, _ = strings.Cut(upgraded, completionCheckMarker)
+	write(agents, old)
+	install(true)
+	if got := read(agents); !strings.HasPrefix(got, old) || strings.Count(got, completionCheckMarker) != 1 || !strings.Contains(got, "task_revision") {
+		t.Fatal("existing receiver instructions did not receive the completion check upgrade")
+	}
+	install(false)
 }
 
 func TestAgentInstructionsRespectLinkedFiles(t *testing.T) {

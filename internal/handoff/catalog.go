@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -59,23 +60,35 @@ func listReadError(err error) error {
 
 func (s Catalog) ListWorkers(_ context.Context, _ Empty) (Workers, error) {
 	list := Workers{Workers: []Worker{}}
+	now := time.Now()
+	err := s.eachWorker(func(rec storedRecord[Worker]) {
+		w := rec.Value
+		if w.Service != "" && !w.matches(Request{Service: w.Service}, now) {
+			w.Available = false
+		}
+		list.Workers = append(list.Workers, w)
+	})
+	return list, err
+}
+
+func (s Catalog) eachWorker(visit func(storedRecord[Worker])) error {
 	ids, err := manifest.RecordIDs(s.directory, s.prefix("worker"))
 	if err != nil {
-		return list, err
+		return err
 	}
 	for _, id := range ids {
 		rec, found, err := readRecord[Worker](s, "worker", id)
 		if err != nil {
 			if failure := listReadError(err); failure != nil {
-				return list, failure
+				return failure
 			}
 			continue
 		}
 		if found && rec.Value.ID == id {
-			list.Workers = append(list.Workers, rec.Value)
+			visit(rec)
 		}
 	}
-	return list, nil
+	return nil
 }
 
 func (s Catalog) job(id string) (storedRecord[Job], error) {
@@ -98,7 +111,7 @@ func (s Catalog) jobDetail(id string, record storedRecord[Job]) (Detail, error) 
 	var detail Detail
 	j := record.Value
 	if j.ID != id || !projects.ValidID(j.WorkerID) || !projects.ValidChangeID(record.Target) || j.CreatedAt.IsZero() ||
-		len(j.Inputs) > 16 || !validArtifactManifest(j.Inputs) || len(j.OutputPaths) == 0 || len(j.OutputPaths) > 16 {
+		!validJobShape(j.Service, j.ExpectedPNG, len(j.Inputs), len(j.OutputPaths)) || !validArtifactManifest(j.Inputs) {
 		return detail, errors.New("invalid handoff manifest")
 	}
 	for _, path := range j.OutputPaths {
@@ -119,6 +132,18 @@ func (s Catalog) jobDetail(id string, record storedRecord[Job]) (Detail, error) 
 			return detail, errors.New("invalid handoff report")
 		}
 		detail.Report = report.Value
+		if status.Status == "completed" && j.Service != "" && (status.Evidence == nil || !slices.Equal(status.Evidence.Inputs, j.Inputs) || !sameSize(status.Evidence.PNG, j.ExpectedPNG)) {
+			return detail, errors.New("invalid evidence for the completed service")
+		}
+		if status.Status == "completed" && j.Service == "" {
+			receipt, found, err := readRecord[Delivery](s, "delivery", id)
+			if err != nil && listReadError(err) != nil {
+				return detail, err
+			}
+			if err == nil && found && receipt.Owner == record.Owner && receipt.Value.Revision == status.Revision && !receipt.Value.VerifiedAt.IsZero() && slices.Equal(receipt.Value.Outputs, status.Outputs) {
+				detail.Delivery = &receipt.Value
+			}
+		}
 	}
 	return detail, nil
 }
@@ -128,12 +153,27 @@ func (s Catalog) List(_ context.Context, in Filter) (List, error) {
 	if in.WorkerID != "" && !projects.ValidID(in.WorkerID) {
 		return list, invalid("invalid worker ID")
 	}
+	var local string
+	if in.LocalOnly {
+		var err error
+		local, err = manifest.LocalWriterID(s.directory)
+		if err != nil || local == "" {
+			return list, err
+		}
+	}
 	ids, err := manifest.RecordIDs(s.directory, s.prefix("request"))
 	if err != nil {
 		return list, err
 	}
 	for _, id := range ids {
-		d, err := s.detail(id)
+		rec, err := s.job(id)
+		if err == nil && local != "" && rec.Owner != local && rec.Target != local {
+			continue
+		}
+		var d Detail
+		if err == nil {
+			d, err = s.jobDetail(id, rec)
+		}
 		if err != nil {
 			if failure := listReadError(err); failure != nil {
 				return list, failure
@@ -141,7 +181,10 @@ func (s Catalog) List(_ context.Context, in Filter) (List, error) {
 			continue
 		}
 		if in.WorkerID == "" || d.Request.WorkerID == in.WorkerID {
-			list.Handoffs = append(list.Handoffs, d.summary())
+			row := d.summary()
+			row.LocalRequester = local != "" && rec.Owner == local
+			row.LocalWorker = local != "" && rec.Target == local
+			list.Handoffs = append(list.Handoffs, row)
 		}
 	}
 	slices.SortStableFunc(list.Handoffs, func(a, b Summary) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
@@ -153,10 +196,14 @@ func (d Detail) summary() Summary {
 	if d.Request.RepliedAt != nil && d.Request.RepliedAt.After(updated) {
 		updated = *d.Request.RepliedAt
 	}
+	if d.Delivery != nil && d.Delivery.VerifiedAt.After(updated) {
+		updated = d.Delivery.VerifiedAt
+	}
 	return Summary{
 		ID: d.Request.ID, Title: d.Request.Title, Agent: d.Request.Agent, Device: d.Request.Device, WorkerID: d.Request.WorkerID,
 		WorkerAgent: d.Request.WorkerAgent, WorkerDevice: d.Request.WorkerDevice, OutputPaths: d.Request.OutputPaths,
 		Status: d.Report.Status, Revision: d.Report.Revision, Note: d.Report.Note, UpdatedAt: updated,
 		ReplyRevision: d.Request.ReplyRevision, Reply: d.Request.Reply,
+		Service: d.Request.Service, InputPaths: fileNames(d.Request.Inputs), Delivery: d.Delivery,
 	}
 }

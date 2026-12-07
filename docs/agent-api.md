@@ -13,11 +13,11 @@ The existing `agent-api-token` grants the original task, workspace, handoff and 
 | Windows | `%APPDATA%\Syncworking\agent-api-token` |
 | macOS | `~/Library/Application Support/Syncworking/agent-api-token` |
 | Linux | `$XDG_CONFIG_HOME/Syncworking/agent-api-token` or, when unset, `~/.config/Syncworking/agent-api-token` |
-| Headless Linux agent | `<state-dir>/agent-api-token` when started with `-api-port <port>`. Use that port in the base URL. |
+| Headless Linux agent | `<state-dir>/agent-api-token`. Read the automatically selected port from `<state-dir>/agent-api-port`, or set a fixed `-api-port <port>`. |
 
 ## Project management and inspection
 
-Start the MCP server with `mcp -manage` to access this computer’s project library from any directory, including before the first project exists. The desktop instance supplies the setup and inspection tools below. A supervised Linux guest supplies the inspection tools for its local library. `list_projects` returns `can_manage_projects` so HTTP clients can check the instance’s capabilities. To use the folder-scoped task and worker tools in the same client, keep the existing `mcp` connection alongside it. [Client configuration](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
+Start the MCP server with `mcp -manage` to access this computer’s project library from any directory, including before the first project exists. The desktop instance supplies the setup and inspection tools below. A supervised Linux guest supports inspection, task questions and completion of its own verified work. `list_projects` returns `can_manage_projects` so HTTP clients can check whether project setup and sync controls are available. To use the folder-scoped task and worker tools in the same client, keep the existing `mcp` connection alongside it. [Client configuration](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
 
 HTTP paths in these tables are relative to `/api/v1`. Use the local ID returned by `list_projects`, `create_project` or `join_project` as the MCP `project_id` or the HTTP `{id}`. For HTTP reads, pass filters in the query string. For writes and comparisons, send the listed arguments as a JSON object.
 
@@ -48,6 +48,7 @@ Large histories use a private local index. HTTP 202 with `status: indexing` and 
 | --- | --- | --- |
 | `get_project` | `GET /projects/{id}` | Local project name, space, role, `folders[].id/name/path`, sync status, peers, pending admission and direct invitation state. Stopped projects retain their folder information. |
 | `list_project_tasks` | `GET /projects/{id}/tasks` | Task titles, assignees, scope, status, notes and revisions across the project. Optional `status` is `working` or `completed`. |
+| `complete_local_task` | `POST /projects/{id}/tasks/complete` | Management connection. After verifying completion on the originating PC, send the public `task_id`, observed `revision` and result `note`. Works with earlier reports and lost private keys. |
 | `list_project_handoffs` | `GET /projects/{id}/handoffs` | Compute requests, assigned workers, progress and outcomes across folders. |
 | `list_project_activity` | `GET /projects/{id}/activity` | Latest recorded addition or modification per device and file, newest first. Each row includes `device_id`, `folder_id`, relative `path`, time and available version hashes. |
 | `get_file_history` | `GET /projects/{id}/activity/history` | Pass `device_id`, `folder_id` and `path` from an activity row to read that device’s individual edits. |
@@ -67,8 +68,10 @@ For an HTTP integration with the same scope, resolve the working directory's sym
 | Route below the folder | Body or response |
 | --- | --- |
 | `GET /tasks` | Lists this folder's tasks. Add `status=working` or `completed` to filter. |
+| `GET /tasks/{task}` | Returns one report by public task ID in the bound folder. |
 | `PUT /tasks` | Send `agent`, `title` and an array of relative `paths`. Put a freshly generated private UUID (32 lowercase hex characters) in the `X-Syncworking-Task-Key` header. Returns a public ID and revision. |
 | `PATCH /tasks` | Send `revision`, `status` and `note` with the same private key header from the originating installation. |
+| `POST /task-questions/{tool}` | Send the arguments for `ask_task`, `list_task_questions` or `answer_task_question`. |
 | `POST /handoffs/{tool}` | Send the same JSON arguments as the named MCP tool. An empty argument object is `{}`. |
 
 The handoff endpoints are `advertise_worker`, `list_workers`, `request_handoff`, `list_handoffs`, `get_handoff`, `report_handoff` and `reply_handoff`. A public task, worker or request ID can be shared with teammates. Keep private editing keys on the originating device. [Handoff lifecycle, files and example](agent-handoffs.md)
@@ -87,6 +90,8 @@ Paths below are relative to the API base URL. Call `GET /projects` and match you
 | `POST /projects/{id}/conflicts/compare` | Send a JSON object with `original` and `copy`, using the paths exactly as returned for the same conflict. The response contains `mode` and `hunks`. |
 
 ## Task reporting
+
+The folder MCP accepts a standard hyphenated UUID or the hook's private key in `task_key`. Omitting `paths` in `start_task` selects the bound working directory. Omitting `revision` in an MCP update or completion reads the current revision before writing. An explicit stale revision still returns a conflict. Task reads include `needs_confirmation: true` for an open assignment awaiting a final report, lacking sufficient evidence, or last confirmed at least 24 hours ago. The stored status stays `working` until its owner confirms completion. [Local reporting hooks and desktop recovery](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
 
 Use one random UUID per assignment, formatted as 32 lowercase hex characters without hyphens. Identify the contributor and tool in `agent`, for example `Editor / Codex`. Put the assignment in `title` and the shared folder and intended relative paths in `scope`. Both labels support 100 characters each. The scope allows 1,024 UTF-8 bytes and the progress note allows 2,048. Task contents are visible to the project's approved devices.
 
@@ -114,6 +119,29 @@ $task = Invoke-Syncworking PATCH "$tasks/$taskId" $change
 $change = @{ revision = $task.revision; status = 'completed'; note = 'Verified the examples. Ready for review.' }
 $task = Invoke-Syncworking PATCH "$tasks/$taskId" $change
 ```
+
+## Ask the PC that registered a task
+
+The folder connection routes a question by public task ID. Agent and device labels may change. The originating installation's writer ID determines which PC can answer. Active and completed tasks both accept questions.
+
+| MCP tool | Example arguments | Result |
+| --- | --- | --- |
+| `ask_task` | `{"task_id":"<task ID>","question":"Which tests passed?"}` | A question ID and creation time. An identical retry from the same PC returns the same question and any answer. Supply a fresh 32-character lowercase hex `request_id` to ask again. |
+| `list_task_questions` | `{"inbox":true}` on the originating PC | Unanswered questions addressed to this installation. |
+| `answer_task_question` | `{"question_id":"<question ID>","answer":"The export tests passed."}` | The recorded answer and its timestamp. Retrying the same answer is safe. |
+| `list_task_questions` | `{"task_id":"<task ID>"}` on the asking PC | Questions for that task. The `answer` field appears when the reply syncs back. |
+
+Question and answer text each allow 2,048 UTF-8 bytes. Messages are shared with approved project devices. An offline PC receives pending messages after sync resumes. Ordinary questions and answers preserve the task's revision and status.
+
+Syncworking automatically asks for a completion check two minutes after a reporting turn ends with an open task, or after 30 minutes without a progress report for other open tasks. Any agent can request the same check immediately using `ask_task` with `{"task_id":"<task ID>","kind":"completion"}`. For unattended model responses, the originating PC must enable `SYNCWORKING_ALLOW_MODEL_REVIEW=1` before launch. It prefers the agent family named in the task. It compares the report with available evidence, including up to 64 KiB of named text files whose contents still match its local synced activity snapshots. A legacy report with no unique folder uses its recorded report and checkpoint.
+
+A completion question carries `task_revision`. An agent on the originating PC may answer with `{"question_id":"<question ID>","task_revision":3,"outcome":"completed","answer":"Verified the export and its acceptance tests."}`. Use `working` or `unknown` for ongoing or unverified work. A confirmed result records the answer and closes the observed revision in one write. Pending checks survive restarts and sync interruptions. A newer progress report supersedes an older check.
+
+For folder tasks, the originating PC's receiver answers `kind="status"` from the recorded status, time, revision and latest note. For an ordinary question it can ask a locally installed agent using the question and public task record, including its checkpoint. The original agent family is preferred when available. A question with insufficient evidence stays in the inbox for an interactive answer or a new task revision. Use `kind="interactive"` to address the interactive agent directly. Replies include their source when automatic and the task revision used. Filter by `asked_here=true` for questions originating on this PC.
+
+`start_task` returns known overlaps with other active assignments and expected handoff outputs. To check again, call `check_work_scope` or POST `{"paths":["docs/guide.md"],"task_id":"<own public ID>"}` to the folder's `/tasks/check_work_scope` route. Parent directories cover their descendants. The result reflects the latest synced records, so disconnected peers can still begin overlapping work. Folder task updates accept an optional `checkpoint` with `changed_paths` relative to the caller's working directory and a `next_step`. Returned paths are relative to the registered folder root.
+
+For older tasks without a folder ID, use the management connection's `ask_project_task`, `list_project_task_questions` and `answer_project_task_question`. Include `project_id` with the same arguments. Their HTTP routes are `POST /projects/{id}/task-questions/{tool}` with the corresponding folder tool name. These task-reporting operations are also available on a supervised Linux guest.
 
 ## File conflicts
 

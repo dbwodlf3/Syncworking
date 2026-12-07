@@ -18,14 +18,19 @@ var agentInstructions string
 
 const taskReportingMarker = "<!-- syncworking:task-reporting -->"
 const folderMCPMarker = "<!-- syncworking:folder-mcp -->"
+const taskLifecycleMarker = "<!-- syncworking:task-lifecycle -->"
+const receiverMarker = "<!-- syncworking:receiver -->"
+const completionCheckMarker = "<!-- syncworking:completion-check -->"
 
 func appendAgentGuidance(root *os.Root, name string) (bool, error) {
-	added, err := appendInstructions(root, name, agentInstructions, taskReportingMarker)
-	if added || err != nil {
-		return added, err
+	for _, marker := range []string{taskReportingMarker, folderMCPMarker, taskLifecycleMarker, receiverMarker, completionCheckMarker} {
+		_, section, _ := strings.Cut(agentInstructions, marker)
+		added, err := appendInstructions(root, name, marker+section, marker)
+		if added || err != nil {
+			return added, err
+		}
 	}
-	_, section, _ := strings.Cut(agentInstructions, folderMCPMarker)
-	return appendInstructions(root, name, folderMCPMarker+section, folderMCPMarker)
+	return false, nil
 }
 
 // AddAgentInstructions installs the editable guidance in one registered folder.

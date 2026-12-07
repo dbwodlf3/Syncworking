@@ -1,4 +1,5 @@
 import { call } from './desktop.js';
+import { renderAgentConnections } from './agent-connections.js';
 import { renderFileConflicts, showFileConflicts } from './file-conflicts.js';
 import { createGitFolderDialog } from './git-folders.js';
 import { locale, setLocale, t, translateError, translatePage } from './i18n.js';
@@ -115,6 +116,9 @@ async function loadProjects() {
   if (JSON.stringify(result) === JSON.stringify(projects)) return;
   projects = result;
   paintProjects();
+  if (projectSettings.open && state?.Entry?.ID === selected) {
+    paintFolderManagement(state.Entry.Project.Folders || [], Boolean(state.Sync.running));
+  }
   if (view === 'create') createForm.refreshStorage();
   paintProjectSpace();
   renderFileConflicts(projects, selected);
@@ -393,15 +397,23 @@ function paintFolderManagement(folders, running) {
   if (!projectSettings.open) return;
   el('folders-sync-status').hidden = running;
   el('folder-add-sync-hint').hidden = running;
+  const connections = projects?.AgentConnections?.[selected] || {};
   const key = JSON.stringify([locale(), selected, folders]);
-  if (key === managedFoldersKey) return;
+  const list = el('managed-folders');
+  const paintClients = (item, folder) => renderAgentConnections(
+    item.querySelector('.agent-connections'), connections[folder.ID], projects?.AgentSetupUnavailable);
+  if (key === managedFoldersKey) {
+    folders.forEach((folder, index) => paintClients(list.children[index], folder));
+    return;
+  }
   managedFoldersKey = key;
   const projectID = selected;
-  el('managed-folders').replaceChildren(...folders.map((folder) => {
+  list.replaceChildren(...folders.map((folder) => {
     const item = el('managed-folder-row').content.firstElementChild.cloneNode(true);
     item.querySelector('strong').textContent = folder.Name;
     const path = item.querySelector('small');
     path.textContent = path.title = folder.Path;
+    paintClients(item, folder);
     bindIconAction(item.querySelector('[data-folder-action="git"]'), t('gitRepository'), folder.Name,
       () => gitFolders.open(folder, state.Entry));
     const instructions = item.querySelector('[data-folder-action="instructions"]');

@@ -52,8 +52,12 @@ func matchesActivityHash(data []byte, hash string) bool {
 func activityVersionName(hash string) string { return "activity-text-" + hash + ".bin" }
 
 func (s *syncSession) baseline(file ActivityFile) string {
-	key := sha256.Sum256([]byte(file.FolderID + "\x00" + file.Path))
-	return filepath.Join(filepath.Dir(s.manifestDir), "activity-bases", fmt.Sprintf("%x", key))
+	return filepath.Join(filepath.Dir(s.manifestDir), "activity-bases", activityBaselineName(file.FolderID, file.Path))
+}
+
+func activityBaselineName(folderID, name string) string {
+	key := sha256.Sum256([]byte(folderID + "\x00" + name))
+	return fmt.Sprintf("%x", key)
 }
 
 func (s *syncSession) removeActivityBaseline(file ActivityFile) error {
@@ -119,6 +123,24 @@ func activityVersion(directory, hash string) ([]byte, error) {
 	return data, err
 }
 
+type indexedLocalFile struct {
+	Name, Type, ModifiedBy                string
+	Deleted, Ignored, Invalid, MustRescan bool
+	Size, Sequence                        int64
+	BlocksHash, PreviousBlocksHash        []byte
+}
+
+func (s *syncSession) indexedFile(folder, name string) (indexedLocalFile, bool) {
+	var index struct{ Local indexedLocalFile }
+	query := url.Values{"folder": {folder}, "file": {name}}
+	if err := s.api(http.MethodGet, "db/file?"+query.Encode(), nil, &index); err != nil {
+		return indexedLocalFile{}, false
+	}
+	local := index.Local
+	return local, filepath.ToSlash(local.Name) == name && local.Type == "FILE_INFO_TYPE_FILE" &&
+		!local.Deleted && !local.Invalid && !local.Ignored && !local.MustRescan
+}
+
 func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, scanSequence int64, publish bool) error {
 	file.Comparison = "unavailable"
 	relative, err := filepath.Localize(file.Path)
@@ -126,22 +148,8 @@ func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, sca
 	if err != nil || relative == "." || !filepath.IsAbs(folder.Path) {
 		return nil
 	}
-	var index struct {
-		Local struct {
-			Name, Type, ModifiedBy                string
-			Deleted, Ignored, Invalid, MustRescan bool
-			Size, Sequence                        int64
-			BlocksHash, PreviousBlocksHash        []byte
-		}
-	}
-	query := url.Values{"folder": {file.FolderID}, "file": {file.Path}}
-	if err := s.api(http.MethodGet, "db/file?"+query.Encode(), nil, &index); err != nil {
-		return nil // A removed folder or an offline index can still report activity.
-	}
-	local := index.Local
-	if filepath.ToSlash(local.Name) != file.Path || local.Type != "FILE_INFO_TYPE_FILE" ||
-		local.Deleted || local.Invalid || local.Ignored || local.MustRescan ||
-		(modifiedBy != "" && local.ModifiedBy != modifiedBy) ||
+	local, ok := s.indexedFile(file.FolderID, file.Path)
+	if !ok || (modifiedBy != "" && local.ModifiedBy != modifiedBy) ||
 		(!file.Time.IsZero() && (local.Sequence <= 0 || local.Sequence > scanSequence)) {
 		return nil
 	}

@@ -37,6 +37,9 @@ jobs:
       - name: Test registered workspace directories on Windows
         run: go test -count=1 -mod=readonly -v -run '^TestRegisteredWorkspaceDirectories$' ./internal/desktop
 
+      - name: Test private settings, shared executables and agent review boundaries
+        run: go test -count=1 -mod=readonly -run 'Test(TrackedSettingsStayPrivate|PrivateArtifactPaths|EngineRejectsSharedExecutable|SetupFollowsLocalRegistrationAndLogin|ReviewRequiresIndexedFileVersion|RoutingPreservesTargetAcrossRetries)$' ./internal/agentsetup ./internal/handoff ./internal/desktop
+
       - name: Test in-app update and project restart on Windows
         run: go test -count=1 -mod=readonly -v -run 'Test(WindowsReleaseSelection|UpdateDownloadBoundaries|PrepareVerifyAndDefer|DeferredUpdateCache|WindowsUpdateRestartsIntoVerifiedImage|UpdateRestoresOnlyOpenProjects)$' ./internal/update ./internal/desktop
 

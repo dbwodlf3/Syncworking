@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
@@ -132,5 +133,30 @@ func TestDeferredUpdateCache(t *testing.T) {
 	prepareThenQuit()
 	if downloads.Load() != 2 {
 		t.Fatal("did not replace damaged cache")
+	}
+}
+
+func TestMonitorRecoversFromOfflineReleaseCheck(t *testing.T) {
+	payload := []byte("stable release fixture")
+	var lookups, downloads atomic.Int32
+	online := fixtureTransport(payload, payload, &downloads)
+	client := &http.Client{Transport: releaseTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == updateAPI && lookups.Add(1) == 1 {
+			return nil, errors.New("offline")
+		}
+		return online.RoundTrip(r)
+	})}
+	engine := updater.New(&testHost{})
+	if err := engine.Init(updater.Config{CurrentVersion: "v1.0.6+preview", Platform: "windows", Arch: "amd64",
+		Providers: []updater.Provider{githubReleases{client: client}}, Window: updater.WindowNone}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	m := &Manager{engine: engine, ctx: ctx, cancel: cancel}
+	defer m.Close()
+	var applied string
+	m.monitor(func(version string) error { applied = version; return nil }, time.Hour, time.Millisecond, time.Millisecond)
+	if applied != "v1.2.3" || lookups.Load() != 2 || downloads.Load() != 1 {
+		t.Fatal("did not resume automatically after reconnecting", applied, lookups.Load(), downloads.Load())
 	}
 }
