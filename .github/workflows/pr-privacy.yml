@@ -1,0 +1,110 @@
+name: PR privacy
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Gitleaks
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output gitleaks.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      - name: Prepare privacy rules and PR metadata
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          git checkout --quiet --detach "$BASE_SHA"
+          git cat-file -e "$HEAD_SHA^{commit}"
+          rules=.github/pr-privacy.toml
+          # The PR introducing these rules supplies the initial configuration.
+          # Later PRs are scanned with the target branch's rules.
+          revision="$BASE_SHA"
+          if ! git cat-file -e "$BASE_SHA:$rules" 2>/dev/null; then revision="$HEAD_SHA"; fi
+          git show "$revision:$rules" > "$RUNNER_TEMP/pr-privacy.toml"
+
+          metadata="$RUNNER_TEMP/pr-metadata.txt"
+          range="$BASE_SHA..$HEAD_SHA"
+          jq -r '.pull_request | .head.ref, .title, (.body // "")' "$GITHUB_EVENT_PATH" > "$metadata"
+          git log --format='%an <%ae>%n%cn <%ce>%n%B' "$range" >> "$metadata"
+          # Include names from intermediate commits and binary files. A rename
+          # contributes its new path even when the underlying blob is unchanged.
+          git log --format= --diff-merges=first-parent --no-renames --diff-filter=AMT \
+            --name-only -z "$range" | while IFS= read -r -d '' file; do
+            printf 'git-path %s\n' "${file//$'\n'/ }"
+          done >> "$metadata"
+
+      - name: Scan commit history and PR metadata for secrets and personal data
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scan() {
+            local source="$1" result=0
+            shift
+            local report="$RUNNER_TEMP/$source-report.json"
+            "$RUNNER_TEMP/gitleaks" "$@" --config "$RUNNER_TEMP/pr-privacy.toml" \
+              --no-banner --redact=100 --ignore-gitleaks-allow --exit-code 10 \
+              --report-format json --report-path "$report" > /dev/null 2>&1 || result=$?
+            if [[ "$result" == 10 ]]; then
+              echo "::error::Privacy findings in $source. Review the affected commit or PR metadata locally."
+              jq -ac '[.[] | {rule: .RuleID, commit: .Commit}] | unique[]' "$report"
+            elif [[ "$result" != 0 ]]; then
+              echo "::error::The $source scan could not complete (exit $result)."
+            fi
+            return "$result"
+          }
+          status=0
+          scan history git --log-opts="--diff-merges=remerge $BASE_SHA..$HEAD_SHA" || status=1
+          scan metadata stdin < "$RUNNER_TEMP/pr-metadata.txt" || status=1
+          exit "$status"
+
+      - name: Test proposed rules with synthetic inputs
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/proposed-privacy.toml"
+          report="$RUNNER_TEMP/privacy-rule-test.json"
+          git show "$HEAD_SHA:.github/pr-privacy.toml" > "$config"
+          scanner=("$RUNNER_TEMP/gitleaks" stdin --no-banner --redact=100 --config "$config")
+          {
+            printf 'C:\\%s\\%s\\work\n' Users fixture_account
+            printf '%s-%s\n' DESKTOP Q1W2E3R
+            printf '\\\\%s\\%s\n' fixture-host fixture-share
+            printf '%s.%s.%s.%s\n' 192 168 74 31
+            printf 'git-path %s\n' config/.env.live .codex/history.jsonl
+            printf 'token=ghp_%.36s\n' "$(printf '%s' synthetic | sha256sum)"
+          } | "${scanner[@]}" --exit-code 0 --report-format json --report-path "$report"
+          jq -e 'map(.RuleID) as $found |
+            (["workstation-home-directory", "workstation-identity", "network-share",
+              "private-network-address", "local-only-file", "local-only-directory", "github-pat"] - $found) == []' \
+            "$report" > /dev/null
+          printf '%s\n' 'fixture@example.org' 'C:\Users\YOUR_NAME\work' 'git-path .env.example' \
+            | "${scanner[@]}"

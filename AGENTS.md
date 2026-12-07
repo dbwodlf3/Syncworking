@@ -16,3 +16,7 @@ Use the PR's actual target branch as `<base>`. Review `git diff --name-status <b
 - Check visible content and embedded metadata in changed images and documents. Inspect archive entries and build paths in generated artifacts. Use placeholders or temporary directories for examples and fixtures.
 - If a local term list exists at the path returned by `git rev-parse --git-path info/private-review-terms`, use its entries as case-insensitive literals. Run `git grep --cached -i -F -q -f <term-file>` on the staged snapshot and `git grep -i -F -q -f <term-file> <commit>` on each PR commit. Exit status 0 means a match, 1 means no match, and any other status means the check failed. Check filenames, messages and attachments separately. Keep one term per line in Git's local metadata and report findings privately with the value redacted.
 - Resolve findings before committing or publishing the PR. If sensitive content is already in published history, alert the maintainer privately before changing that history.
+
+## Automated PR checks
+
+The PR privacy workflow runs Gitleaks on the PR commits, changed filenames, commit messages and identities, branch name, PR title and description. It runs again when the PR is edited. Findings report the rule and commit when available. Use the local term list and manual review above for project-specific names and embedded document or image metadata.
