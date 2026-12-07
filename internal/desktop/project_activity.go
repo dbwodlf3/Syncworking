@@ -281,20 +281,23 @@ func (d *Desktop) ProjectActivity(id string, days int) ([]ProjectContributor, er
 	return readProjectActivity(directory, projectID, since)
 }
 
+func validActivityDays(days int) bool {
+	return days == 0 || days == 7 || days == 30
+}
+
 func (d *Desktop) activityQuery(id string, days int) (string, string, time.Time, error) {
-	if days != 7 && days != 30 && days != 0 {
+	if !validActivityDays(days) {
 		return "", "", time.Time{}, errors.New("파일 활동 기간을 확인하세요")
 	}
 	entry, err := d.registry().Read(id)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	profile := (&syncEngine{root: d.root}).profilePath(entry.Role + ":" + entry.ID)
 	var since time.Time
 	if days != 0 {
 		since = time.Now().AddDate(0, 0, -days)
 	}
-	return filepath.Join(profile, "manifest"), entry.Project.ID, since, nil
+	return d.projectManifestDir(entry), entry.Project.ID, since, nil
 }
 
 func visitProjectActivity(manifestDir, projectID, deviceID string, since time.Time, visit func(string, string, ActivityFile)) error {

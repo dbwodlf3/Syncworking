@@ -6,11 +6,13 @@ import { createProjectForm } from './create-project.js';
 import { createInvitations } from './invitations.js';
 import { createNearbyView } from './nearby.js';
 import { showProjectActivity } from './project-activity.js';
-import { projectName, renderProjectList } from './project-list.js';
+import { renderProjectList } from './project-list.js';
+import { createProjectMembers } from './project-members.js';
+import { maxProjectFolders, projectName } from './project.js';
 import { createProjectRemoval } from './project-removal.js';
 import { refreshProjectTasks, showProjectTasks, updateTaskDialog } from './project-tasks.js';
 import { createRenameDialog } from './rename.js';
-import { bindIconAction, el, row, setMessage } from './ui.js';
+import { bindIconAction, el, setMessage } from './ui.js';
 import { createWorkspace } from './workspace.js';
 
 const projectSettings = el('project-settings-dialog');
@@ -33,7 +35,6 @@ let busy = false;
 let projects = null;
 let projectListRequest = 0;
 let managedFoldersKey = '';
-let managedPeersKey = '';
 let noticeState = {};
 try { el('binary').value = localStorage.getItem('syncthing-binary') || ''; } catch { /* Use the bundled executable. */ }
 
@@ -63,7 +64,7 @@ function controls() {
   workspace.updateControls(busy);
   createForm.updateControls(busy);
   const running = Boolean(state?.Sync.running);
-  el('add-folder').disabled ||= !state?.Entry || state.Entry.Project.Folders?.length >= 12;
+  el('add-folder').disabled ||= !state?.Entry || state.Entry.Project.Folders?.length >= maxProjectFolders;
   for (const button of el('managed-folders').querySelectorAll('[data-folder-action="unshare"]')) {
     button.disabled ||= !running && !state?.Entry?.PendingFolderAdds?.includes(button.dataset.folderId);
   }
@@ -167,9 +168,7 @@ async function loadSelected() {
 function paint() {
   const entry = state?.Entry;
   const running = Boolean(state?.Sync.running);
-  const isManager = entry?.Role === 'host';
   const waiting = Boolean(state?.WaitingID);
-  const peers = state?.Sync.peers || [];
   el('welcome').hidden = view !== 'welcome';
   el('create-panel').hidden = view !== 'create';
   el('join-panel').hidden = view !== 'join';
@@ -177,7 +176,6 @@ function paint() {
   el('waiting').hidden = !waiting;
   el('waiting-id').textContent = state?.WaitingID || '';
   el('project').hidden = !entry || waiting;
-  el('project-settings-members').hidden = !isManager;
   el('project-name').textContent = projectName(entry);
   el('settings-project-name').textContent = projectName(entry);
   updateTaskDialog(entry, running);
@@ -185,12 +183,9 @@ function paint() {
   renderFileConflicts(projects, selected);
   el('sync-toggle').toggleAttribute('data-running', running);
   el('sync-toggle-label').textContent = t(running ? 'stopSync' : 'startSync');
-  el('empty-members').hidden = peers.length > 0;
-  el('empty-members').textContent = t(running ? 'noMembers' : 'startToSeeMembers');
 
   paintFolders(entry, running);
-  el('peers').replaceChildren(...peers.map(peer => projectPeerRow(peer)));
-  paintPeerManagement(peers, running);
+  members.render(state);
   invitations.render(selected, state);
   nearby.paintDirectTargets();
   controls();
@@ -345,7 +340,7 @@ function openProjectSettings() {
   projectSettings.querySelector('.project-dialog-body').scrollTop = 0;
   refreshSettingsStorage().catch(showError);
   paintFolderManagement(project.Folders || [], Boolean(state.Sync.running));
-  paintPeerManagement(state.Sync.peers || [], Boolean(state.Sync.running));
+  members.renderSettings(state);
   controls();
   paintNotice();
 }
@@ -428,46 +423,6 @@ function paintFolderManagement(folders, running) {
   }));
 }
 
-function peerName(peer) {
-  return peer.displayName || peer.name || peer.id.slice(0, 7);
-}
-
-function projectPeerRow(peer, action) {
-  const item = row(peerName(peer), '', action, t(peer.connected ? 'connected' : 'awaitingConnection'));
-  item.dataset.connected = String(peer.connected);
-  const name = item.querySelector('strong');
-  name.title = peer.id;
-  if (peer.name && peer.displayName && peer.name !== peer.displayName) {
-    const computer = document.createElement('span');
-    computer.className = 'peer-computer-name';
-    computer.textContent = peer.name;
-    item.querySelector('.record-status').after(computer);
-  }
-  return item;
-}
-
-function paintPeerManagement(peers, running) {
-  if (!projectSettings.open || state?.Entry?.Role !== 'host') return;
-  el('empty-managed-peers').hidden = peers.length > 0 || Boolean(running && (state.Pending || state.Sent));
-  el('empty-managed-peers').textContent = t(running ? 'noMembers' : 'startToSeeMembers');
-  const count = el('managed-peer-count');
-  count.hidden = !running || !peers.length;
-  count.textContent = `(${new Intl.NumberFormat(locale()).format(peers.length)})`;
-  const key = JSON.stringify([locale(), selected, peers]);
-  if (key === managedPeersKey) return;
-  managedPeersKey = key;
-  el('managed-peers').replaceChildren(...peers.map((peer) => {
-    const revoke = el('revoke-peer-action').content.firstElementChild.cloneNode(true);
-    bindIconAction(revoke, t('revokeAccess'), peerName(peer), async () => {
-      await perform(async () => update(await call('RevokeGuest', selected, peer.id)));
-      if (projectSettings.open && document.activeElement === document.body) {
-        (revoke.isConnected ? revoke : el('close-project-settings')).focus();
-      }
-    });
-    return projectPeerRow(peer, revoke);
-  }));
-}
-
 function respondToInvite(id, accept) {
   if (!id) return;
   perform(async () => {
@@ -517,6 +472,8 @@ const workspace = createWorkspace({
   showError,
 });
 const gitFolders = createGitFolderDialog({ perform, notice, reloadProject: loadSelected, refreshControls: controls });
+const members = createProjectMembers((projectID, deviceID) =>
+  perform(async () => update(await call('RevokeGuest', projectID, deviceID))));
 const invitations = createInvitations({
   getProject: () => ({ id: selected, state }), perform, submitAction, notice, update,
   reloadProject: loadSelected, refreshControls: controls,

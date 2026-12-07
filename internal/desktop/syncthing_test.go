@@ -41,6 +41,22 @@ func testApp(t *testing.T, name string, ports *Desktop) *App {
 	return app
 }
 
+func TestExistingProjectProfilePaths(t *testing.T) {
+	d := &Desktop{root: t.TempDir()}
+	projectID := strings.Repeat("a", 32)
+	// These directory names are part of the on-disk format for existing devices.
+	for _, tc := range []struct{ role, entryID, directory string }{
+		{"host", projectID, "eea3f18a2a459ec9786d10e2fcdc22cd242b625bb568439b6ecfc50b00b53512"},
+		{"guest", projectID + "-" + strings.Repeat("b", 16), "4cbaf17a4da1fecaf746db9491e0ae3eec6e1e6a01488d5a5a6b0dc0a310f285"},
+	} {
+		entry := projects.Entry{ID: tc.entryID, Role: tc.role}
+		want := filepath.Join(d.root, tc.directory, "manifest")
+		if got := d.projectManifestDir(entry); got != want {
+			t.Errorf("%s manifest = %q, want %q", tc.role, got, want)
+		}
+	}
+}
+
 func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	template := strings.ReplaceAll(testIgnoreTemplate(t), "\r\n", "\n")
 	for _, name := range []string{agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "control-key", "nearby-key"} {

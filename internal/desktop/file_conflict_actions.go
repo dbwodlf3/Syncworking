@@ -75,7 +75,7 @@ func (d *Desktop) readConflictFile(id, path string) (diff.Preview, string, error
 		return diff.Preview{}, "", errConflictFileUnavailable
 	}
 	for _, folder := range entry.Project.Folders {
-		if !filepath.IsAbs(folder.Path) || !isInside(folder.Path, path) {
+		if !filepath.IsAbs(folder.Path) || !projects.ContainsPath(folder.Path, path) {
 			continue
 		}
 		if err := d.registry().CheckFolderOwnership(entry.ID, []projects.Folder{folder}); err != nil {
@@ -96,7 +96,7 @@ func readSharedConflictFile(folder, relative string) (diff.Preview, string, erro
 		return diff.Preview{}, "", errConflictFileUnavailable
 	}
 	resolved, err := filepath.EvalSymlinks(filepath.Join(resolvedFolder, relative))
-	if err != nil || !isInside(resolvedFolder, resolved) {
+	if err != nil || !projects.ContainsPath(resolvedFolder, resolved) {
 		return diff.Preview{}, "", errConflictFileUnavailable
 	}
 	root, err := os.OpenRoot(resolvedFolder)

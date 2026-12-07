@@ -1,6 +1,6 @@
 import { call } from './desktop.js';
 import { locale, t, translateError } from './i18n.js';
-import { projectName } from './project-list.js';
+import { projectName } from './project.js';
 import { el, setMessage } from './ui.js';
 
 const dialog = el('project-tasks-dialog');

@@ -1,12 +1,33 @@
 package desktop
 
 import (
+	"crypto/ed25519"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/lan"
 )
+
+func TestNearbyKeyPreservesFirstIdentity(t *testing.T) {
+	dir := t.TempDir()
+	first, err := newNearbyDiscovery(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two processes can both see a missing key before either publishes one.
+	if err := publishNearbyKey(filepath.Join(dir, "nearby-key"), make([]byte, ed25519.SeedSize)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := newNearbyDiscovery(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.self.ID != first.self.ID {
+		t.Fatal("a second publisher replaced the existing discovery identity")
+	}
+}
 
 func TestNearbyLegacyInviteIsVisibleButCannotInvite(t *testing.T) {
 	receiver, err := newNearbyDiscovery(t.TempDir())

@@ -254,7 +254,7 @@ func (d *Desktop) disconnectRegistration(id string, releasePort bool) error {
 		return err
 	}
 	if err == nil {
-		profile := (&syncEngine{root: d.root}).profilePath(entry.Role + ":" + id)
+		profile := projectProfilePath(d.root, entry.Role, entry.ID)
 		if active, err := recycle.ProfileInUse(profile); err != nil {
 			return err
 		} else if active {

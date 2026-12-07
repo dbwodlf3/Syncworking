@@ -108,6 +108,12 @@ func freePort(host string, port int) (int, error) {
 	return listener.Addr().(*net.TCPAddr).Port, nil
 }
 
+const projectPortLimit = syncPort + 128
+
+func validProjectPort(port int) bool {
+	return port >= syncPort && port < projectPortLimit
+}
+
 // A profile keeps its LAN port across restarts so previously approved peers still reach it.
 func (d *Desktop) projectPort(id string) (int, error) {
 	path := filepath.Join(d.library, id+".port")
@@ -121,8 +127,7 @@ func (d *Desktop) projectPort(id string) (int, error) {
 			continue
 		}
 		owner := strings.TrimSuffix(file.Name(), ".port")
-		reservation := filepath.Join(d.library, file.Name())
-		data, err := os.ReadFile(reservation)
+		data, err := os.ReadFile(filepath.Join(d.library, file.Name()))
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -130,37 +135,22 @@ func (d *Desktop) projectPort(id string) (int, error) {
 			return 0, err
 		}
 		port, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-		if projects.ValidEntryID(owner) && d.sessions[owner] == nil {
-			if _, err := os.Stat(filepath.Join(d.library, owner+".json")); os.IsNotExist(err) {
-				info, err := file.Info()
-				if os.IsNotExist(err) {
-					continue
-				}
-				if err != nil {
-					return 0, err
-				}
-				// A second application may still be launching or awaiting approval.
-				// Normal failed operations release immediately through releaseSession.
-				live := port >= syncPort && port < syncPort+128 && listeningOnLoopback(port)
-				if time.Since(info.ModTime()) > time.Minute && !live {
-					if err := os.Remove(reservation); err != nil && !os.IsNotExist(err) {
-						return 0, err
-					}
-					continue
-				}
-			} else if err != nil {
-				return 0, err
-			}
+		released, err := d.releaseStalePort(owner, port, file)
+		if err != nil {
+			return 0, err
+		}
+		if released {
+			continue
 		}
 		if owner == id {
-			if port < syncPort || port >= syncPort+128 {
+			if !validProjectPort(port) {
 				return 0, errors.New("저장된 프로젝트 포트를 읽을 수 없습니다")
 			}
 			return port, nil
 		}
 		reserved[port] = true
 	}
-	for port := syncPort; port < syncPort+128; port++ {
+	for port := syncPort; port < projectPortLimit; port++ {
 		if reserved[port] {
 			continue
 		}
@@ -170,6 +160,31 @@ func (d *Desktop) projectPort(id string) (int, error) {
 		return port, atomicfile.Replace(path, d.library, []byte(strconv.Itoa(port)))
 	}
 	return 0, errors.New("프로젝트에 사용할 LAN 포트가 없습니다")
+}
+
+func (d *Desktop) releaseStalePort(owner string, port int, file os.DirEntry) (bool, error) {
+	if !projects.ValidEntryID(owner) || d.sessions[owner] != nil {
+		return false, nil
+	}
+	if _, err := os.Stat(filepath.Join(d.library, owner+".json")); !os.IsNotExist(err) {
+		return false, err
+	}
+	info, err := file.Info()
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Another instance may still be launching or awaiting approval.
+	live := validProjectPort(port) && listeningOnLoopback(port)
+	if time.Since(info.ModTime()) <= time.Minute || live {
+		return false, nil
+	}
+	if err := os.Remove(filepath.Join(d.library, file.Name())); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	return true, nil
 }
 
 func (d *Desktop) monitor() {

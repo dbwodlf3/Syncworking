@@ -1,8 +1,7 @@
 import { t } from './i18n.js';
+import { projectConflicts, projectName } from './project.js';
 import { createSidebarOrder } from './sidebar-order.js';
 import { button, el } from './ui.js';
-
-export const projectName = (entry) => entry?.LocalName || entry?.Project?.DisplayName || entry?.Project?.Name || '';
 
 let pendingRender;
 const sidebarOrder = createSidebarOrder(el('projects'), () => {
@@ -109,8 +108,4 @@ function projectTab(item, selected, conflictCount, actions) {
 export function focusProjectButton(id, preferBadge) {
   const badge = preferBadge && el('sidebar-conflicts-' + id);
   (badge || el('sidebar-project-' + id))?.focus();
-}
-
-export function projectConflicts(projects, id) {
-  return projects?.FileConflicts?.[id] || [];
 }

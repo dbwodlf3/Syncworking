@@ -77,9 +77,15 @@ func physicalFolder(path string) (string, error) {
 	}
 }
 
-func containsFolder(parent, child string) bool {
+// ContainsPath compares path components and includes the parent itself.
+// Callers resolve symlinks first when comparing physical locations.
+func ContainsPath(parent, child string) bool {
 	rel, err := filepath.Rel(parent, child)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func FoldersOverlap(a, b string) bool {
+	return ContainsPath(a, b) || ContainsPath(b, a)
 }
 
 func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder) error {
@@ -93,7 +99,7 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 			return err
 		}
 		for _, other := range paths {
-			if containsFolder(path, other) || containsFolder(other, path) {
+			if FoldersOverlap(path, other) {
 				return errors.New("서로 겹치는 폴더는 한 프로젝트에 넣을 수 없습니다")
 			}
 		}
@@ -108,7 +114,7 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 			return err
 		}
 		for _, candidate := range paths {
-			if containsFolder(root, candidate) || containsFolder(candidate, root) {
+			if FoldersOverlap(root, candidate) {
 				return ErrFolderOwned
 			}
 		}

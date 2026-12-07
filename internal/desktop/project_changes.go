@@ -19,6 +19,10 @@ type projectChange struct {
 	Revision uint64           `json:",omitempty"`
 }
 
+func (d *Desktop) projectManifestDir(entry projects.Entry) string {
+	return filepath.Join(projectProfilePath(d.root, entry.Role, entry.ID), "manifest")
+}
+
 func (session *syncSession) writeProjectManifest(project projects.Project) error {
 	project = project.ForSharing()
 	baseline := filepath.Join(session.manifestDir, "baseline.json")
@@ -132,10 +136,7 @@ func (session *syncSession) mergeProject(current projects.Project) (projects.Pro
 		case change.Revision > 0 && change.Revision < ^uint64(0) &&
 			change.Revision >= revision && projects.ValidLabel(change.Name):
 			revision = change.Revision
-			base.DisplayName = change.Name
-			if change.Name == base.Name {
-				base.DisplayName = ""
-			}
+			base.SetDisplayName(change.Name)
 		}
 	}
 	base.Folders = nil

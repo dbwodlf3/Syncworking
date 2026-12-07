@@ -84,11 +84,27 @@ func (project Project) ForSharing() Project {
 	return public
 }
 
+func (project Project) FolderByID(id string) (Folder, bool) {
+	for _, folder := range project.Folders {
+		if folder.ID == id {
+			return folder, true
+		}
+	}
+	return Folder{}, false
+}
+
 func (project Project) Label() string {
 	if project.DisplayName != "" {
 		return project.DisplayName
 	}
 	return project.Name
+}
+
+func (project *Project) SetDisplayName(name string) {
+	if name == project.Name {
+		name = ""
+	}
+	project.DisplayName = name
 }
 
 var changeIDPattern = regexp.MustCompile("^[a-f0-9]{24}$")

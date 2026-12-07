@@ -23,7 +23,7 @@ func (d *Desktop) registerHandoffRoutes(mux *http.ServeMux) {
 }
 
 func (d *Desktop) handoffSession(ws *taskWorkspace) *handoff.Session {
-	catalog := handoff.OpenCatalog(d.taskManifest(ws.entry), ws.folder.ID)
+	catalog := handoff.OpenCatalog(d.projectManifestDir(ws.entry), ws.folder.ID)
 	return catalog.Bind(ws.folder.Path, ws.relative, &d.agentMu, d.activityDeviceName, func() bool {
 		current, problem := d.resolveTaskWorkspace(ws.workingDir)
 		return problem == nil && current.entry.ID == ws.entry.ID && current.folder.ID == ws.folder.ID &&
@@ -75,6 +75,19 @@ func handoffStatus(kind handoff.RejectionKind) int {
 	}
 }
 
+func (d *Desktop) agentProjectHandoffs(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := d.agentProjectEntry(w, id); !ok {
+		return
+	}
+	rows, err := d.ProjectHandoffs(id)
+	if err != nil {
+		writeAgentError(w, http.StatusInternalServerError, "handoff_store_unavailable")
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": id, "handoffs": rows})
+}
+
 // ProjectHandoffs supplies the selected desktop project's read-only task list.
 // It reads synced metadata without opening or hashing any artifacts.
 func (d *Desktop) ProjectHandoffs(id string) ([]handoff.Summary, error) {
@@ -83,7 +96,7 @@ func (d *Desktop) ProjectHandoffs(id string) ([]handoff.Summary, error) {
 		return nil, err
 	}
 	result := []handoff.Summary{}
-	directory := d.taskManifest(entry)
+	directory := d.projectManifestDir(entry)
 	for _, folder := range entry.Project.Folders {
 		if !filepath.IsAbs(folder.Path) {
 			continue

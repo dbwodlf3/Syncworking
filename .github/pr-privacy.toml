@@ -1,0 +1,44 @@
+title = "Syncworking pull request privacy checks"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "workstation-home-directory"
+description = "Home directory containing a local account name"
+regex = '''(?im)(?:\b[a-z]:[\\/]+(?:users|documents and settings)[\\/]+|(?:^|[\s"'=(:\x60]|file://)/(?:home|users)/)([\p{L}\p{N}_-][\p{L}\p{N}_.-]*)'''
+secretGroup = 1
+[[rules.allowlists]]
+regexes = ['''(?i)^(?:YOUR_NAME|YOUR_USERNAME|USERNAME|runner|runneradmin|Public|Default)$''']
+
+[[rules]]
+id = "workstation-identity"
+description = "Machine-specific Windows host name or account SID"
+regex = '''(?i)\b(?:(?:desktop|laptop)-[a-z0-9]{7}|S-1-5-21-(?:[0-9]{4,10}-){2}[0-9]{4,10}(?:-[0-9]+)?)\b'''
+
+[[rules]]
+id = "network-share"
+description = "UNC path containing a network host and share"
+regex = '''(?im)(?:^|[\s"'=(\x60])(?:\\{2,}|//)([a-z0-9][a-z0-9_.-]*)[\\/]+[\p{L}\p{N}_$.-]+'''
+secretGroup = 1
+[[rules.allowlists]]
+regexes = ['''(?i)^(?:YOUR_SERVER|SERVER_NAME|localhost)$''']
+
+[[rules]]
+id = "private-network-address"
+description = "Private IPv4 address"
+regex = '''(?m)(?:^|[^\w.])((?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3})\b'''
+secretGroup = 1
+
+# The workflow prefixes changed Git paths so these rules also cover binary files.
+[[rules]]
+id = "local-only-file"
+description = "Credential, agent state, or log file in a commit"
+regex = '''(?im)^git-path (?:[^\r\n]*/)?(?:\.env(?:\.[^/\r\n]+)?|\.envrc|\.git-credentials|[_.]netrc|credentials\.json|client_secret[^/\r\n]*\.json|id_(?:rsa|dsa|ecdsa|ed25519)|[^/\r\n]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|log(?:\.\d+)?)|agent-api-(?:management-)?token|control-key|nearby-key|nearby-history\.json|private-review-terms)\r?$'''
+[[rules.allowlists]]
+regexes = ['''(?i)\.env\.(?:example|sample|template)$''']
+
+[[rules]]
+id = "local-only-directory"
+description = "Machine-local directory in a commit"
+regex = '''(?im)^git-path (?:(?:[^\r\n]*/)?(?:\.aws|\.ssh|\.gnupg|\.codex|\.agents|\.stfolder|\.stversions)|Desktop|Documents|Downloads|AppData)/[^\r\n]+'''

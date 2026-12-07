@@ -139,7 +139,7 @@ func TestAgentTaskLifecycle(t *testing.T) {
 	}
 	// Only the manifest travels to a peer, not the local writer identity.
 	peer := &Desktop{root: t.TempDir(), library: d.library}
-	if err := os.CopyFS(peer.taskManifest(entry), os.DirFS(d.taskManifest(entry))); err != nil {
+	if err := os.CopyFS(peer.projectManifestDir(entry), os.DirFS(d.projectManifestDir(entry))); err != nil {
 		t.Fatal(err)
 	}
 	done := taskUpdate{Revision: 2, Status: "completed", Note: "Reviewed"}

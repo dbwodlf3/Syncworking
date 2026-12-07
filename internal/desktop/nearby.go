@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/lan"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -77,7 +78,7 @@ func newNearbyDiscovery(root string) (*nearbyDiscovery, error) {
 		if keyErr != nil {
 			return nil, keyErr
 		}
-		if err = writeNearbyFile(path, key.Seed()); err != nil {
+		if err = publishNearbyKey(path, key.Seed()); err != nil {
 			return nil, err
 		}
 		seed, err = os.ReadFile(path)
@@ -134,7 +135,7 @@ func (d *nearbyDiscovery) setName(input string) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if err := writeNearbyFile(d.namePath, []byte(name)); err != nil {
+	if err := atomicfile.Replace(d.namePath, filepath.Dir(d.namePath), []byte(name)); err != nil {
 		return err
 	}
 	if name == "" {
@@ -145,25 +146,22 @@ func (d *nearbyDiscovery) setName(input string) error {
 	return nil
 }
 
-func writeNearbyFile(path string, data []byte) error {
+// Publish a complete identity without replacing one created by another instance.
+func publishNearbyKey(path string, seed []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".nearby-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
+	_, err = tmp.Write(seed)
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	if filepath.Base(path) == "nearby-key" {
-		// Publish a complete key without replacing one created by another app instance.
-		err := os.Link(tmp.Name(), path)
-		if os.IsExist(err) {
-			return nil
-		}
-		return err
+	err = os.Link(tmp.Name(), path)
+	if os.IsExist(err) {
+		return nil
 	}
-	return os.Rename(tmp.Name(), path)
+	return err
 }
 
 func nearbyID(public ed25519.PublicKey) string {
@@ -180,11 +178,7 @@ func (d *nearbyDiscovery) remember(device NearbyDevice) {
 		return
 	}
 	d.known[name][device.ID] = device.Name
-	data, err := json.Marshal(d.known)
-	if err == nil {
-		err = writeNearbyFile(d.path, data)
-	}
-	d.saveErr = err
+	d.saveErr = atomicfile.WriteJSON(d.path, d.known)
 }
 
 func (d *nearbyDiscovery) snapshot(now time.Time) NearbyState {
