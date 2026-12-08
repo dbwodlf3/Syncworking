@@ -25,6 +25,7 @@ type connection struct {
 	token               string
 	folderPath          string
 	expectedFolder      string
+	folderPeerDesktop   bool
 	clientName, contact string
 }
 
@@ -48,8 +49,9 @@ func newConnection(port int, token string, config *tls.Config) *connection {
 
 func (c *connection) bind(ctx context.Context) error {
 	var target struct {
-		ProjectID string `json:"project_id"`
-		FolderID  string `json:"folder_id"`
+		ProjectID         string `json:"project_id"`
+		FolderID          string `json:"folder_id"`
+		FolderPeerDesktop bool   `json:"folder_peer_desktop"`
 	}
 	if err := c.request(ctx, "GET", "/workspace", "", "", nil, &target); err != nil {
 		return err
@@ -61,6 +63,7 @@ func (c *connection) bind(ctx context.Context) error {
 		return errFolderInactive
 	}
 	c.folderPath = "/projects/" + target.ProjectID + "/folders/" + target.FolderID
+	c.folderPeerDesktop = target.FolderPeerDesktop
 	return nil
 }
 

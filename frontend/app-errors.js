@@ -1,10 +1,17 @@
 // Match service messages at the UI boundary so logs and protocol errors keep their original text.
 // Translations are in English, Japanese and Simplified Chinese.
 export const appErrors = {
+  'SSH 계정 이름과 포트(1–65535)를 확인하세요': ['Check the SSH username and port (1–65535).', 'SSH のユーザー名とポート（1–65535）を確認してください。', '请检查 SSH 用户名和端口（1–65535）。'],
+  'Windows 선택적 기능에서 이 PC에 OpenSSH 클라이언트를 설치하세요': ['Install the OpenSSH Client in Windows Optional Features on this PC.', 'この PC の Windows オプション機能から OpenSSH クライアントをインストールしてください。', '请在本机的 Windows 可选功能中安装 OpenSSH 客户端。'],
+  'SSH 서버 설정의 관리자 승인이 취소됐습니다': ['Administrator approval for SSH server setup was cancelled.', 'SSH サーバー設定の管理者承認がキャンセルされました。', '已取消 SSH 服务设置的管理员授权。'],
+  'Windows를 다시 시작한 뒤 SSH 서버 설정을 다시 실행하세요': ['Restart Windows and run SSH server setup again.', 'Windows を再起動して SSH サーバーを再設定してください。', '请重启 Windows 后再次设置 SSH 服务。'],
+  'OpenSSH 서버를 시작하지 못했습니다. Windows 선택적 기능과 sshd 서비스를 확인하세요': ['Could not start OpenSSH Server. Check Windows Optional Features and the sshd service.', 'OpenSSH サーバーを起動できませんでした。Windows のオプション機能と sshd サービスを確認してください。', '无法启动 OpenSSH 服务。请检查 Windows 可选功能和 sshd 服务。'],
   '선택한 기기의 직접 LAN 연결을 확인하세요': ['Check that the selected device has a direct LAN connection.', '選択した機器が LAN で直接接続されていることを確認してください。', '请确认所选设备已通过局域网直接连接。'],
   '원격 화면은 Windows 데스크톱에서 열 수 있습니다': ['Open the remote screen from the Windows desktop app.', 'Windows デスクトップアプリからリモート画面を開いてください。', '请从 Windows 桌面应用打开远程屏幕。'],
   'Moonlight를 시작할 수 없습니다. 이 PC의 설치 상태를 확인하세요': ['Could not start Moonlight. Check its installation on this PC.', 'Moonlight を起動できません。この PC のインストールを確認してください。', '无法启动 Moonlight。请检查本机的安装。'],
-  '이 PC의 Program Files에 Moonlight를 설치하고 옆 PC의 Sunshine과 PIN으로 페어링하세요': ['Install Moonlight under Program Files on this PC and pair it with Sunshine on the other PC using a PIN.', 'この PC の Program Files に Moonlight をインストールし、相手の PC の Sunshine と PIN でペアリングしてください。', '请在本机的 Program Files 下安装 Moonlight，然后使用 PIN 与对方电脑的 Sunshine 配对。'],
+  '설정 → 기기에서 이 PC에 Moonlight를 설치하세요': ['Install Moonlight on this PC under Settings → Device.', '設定 → 機器でこの PC に Moonlight をインストールしてください。', '请在设置 → 设备中为本机安装 Moonlight。'],
+  'Program Files의 기본 설치 위치에서 Moonlight를 찾을 수 없습니다': ['Moonlight could not be found in its default Program Files location.', 'Program Files の既定のインストール先に Moonlight が見つかりません。', '未在 Program Files 下的默认安装位置找到 Moonlight。'],
+  'Windows 앱 설치 관리자에서 WinGet을 설치하거나 업데이트하세요': ['Install or update Windows App Installer to use WinGet.', 'WinGet を使うには Windows アプリ インストーラーをインストールまたは更新してください。', '请安装或更新 Windows 应用安装程序以使用 WinGet。'],
   '작업 보고가 변경되었습니다. 최신 상태를 확인하세요': ['The report changed. Check its latest status.', '報告が変更されました。最新の状態を確認してください。', '报告已更改。请查看最新状态。'],
   '작업과 완료 보고를 확인하세요': ['Check the task and its completion note.', 'タスクと完了報告を確認してください。', '请检查任务和完成报告。'],
   '작업을 찾을 수 없습니다': ['Task not found.', 'タスクが見つかりません。', '找不到任务。'],
@@ -114,6 +121,8 @@ export const appErrors = {
 };
 
 export const formattedErrors = [
+  [/^(Moonlight|Sunshine) 설치를 완료하지 못했습니다 \(WinGet (0x[0-9A-F]+)\)$/, 'Could not finish installing $1 (WinGet $2).', '$1 をインストールできませんでした (WinGet $2)。', '未能完成 $1 安装（WinGet $2）。'],
+  [/^(Moonlight|Sunshine) 설치 시간이 초과됐습니다\. 다시 시도하세요$/, '$1 setup timed out. Try again.', '$1 のセットアップがタイムアウトしました。もう一度お試しください。', '$1 安装超时。请重试。'],
   [/^(AGENTS\.md|CLAUDE\.md): 일반 파일을 선택하세요$/, '$1 must be a regular file.', '$1 は通常のファイルにしてください。', '$1 必须是普通文件。'],
   [/^(AGENTS\.md|CLAUDE\.md): UTF-8로 저장한 뒤 다시 시도하세요$/, 'Save $1 as UTF-8 and try again.', '$1 を UTF-8 で保存して再試行してください。', '请以 UTF-8 保存 $1，然后重试。'],
   [/^(AGENTS\.md|CLAUDE\.md): 파일이 변경되었습니다\. 다시 시도하세요$/, '$1 changed. Try again.', '$1 が変更されました。再試行してください。', '$1 已更改，请重试。'],

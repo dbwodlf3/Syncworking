@@ -74,7 +74,7 @@ func TestLoadPrivateProgramSettings(t *testing.T) {
 		t.Fatal("changed executable arguments reused a worker identity", err)
 	}
 	other, err := LoadPrograms(state, strings.Repeat("b", 32)+"-01", nil)
-	if err != nil || len(other) != 0 {
+	if err != nil || slices.ContainsFunc(other, func(s LocalService) bool { return s.Kind == "compute.uppercase" }) {
 		t.Fatal("profile offered in another folder", err)
 	}
 	shares := map[string]string{"settings": state, "program": filepath.Dir(p.Executable), "planned": filepath.Join(filepath.Dir(config), "nested-share")}

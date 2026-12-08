@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
@@ -14,66 +15,140 @@ import (
 )
 
 var errPeerDesktopOffline = errors.New("선택한 기기의 직접 LAN 연결을 확인하세요")
+var errMoonlightMissing = errors.New("설정 → 기기에서 이 PC에 Moonlight를 설치하세요")
 
 // The PID identifies the visible local window for an agent's computer-use tool.
 // Moonlight displays connection, pairing and application errors in that window.
-type PeerDesktopWindow struct {
-	Viewer string `json:"viewer"`
-	PID    int    `json:"pid"`
-	Reused bool   `json:"reused"`
-}
+type PeerDesktopWindow = agentapi.PeerDesktopWindow
 
-type viewerCommand func(address string) (*exec.Cmd, error)
+type viewerCommand func(ctx context.Context, address, action string) (*exec.Cmd, error)
 
 type desktopViewer struct {
 	address string
 	process *os.Process
 	done    chan struct{}
+	pairing bool
 }
 
 func (d *Desktop) OpenPeerDesktop(projectID, deviceID string) (PeerDesktopWindow, error) {
-	return d.openPeerDesktop(context.Background(), projectID, agentapi.PeerDesktop{DeviceID: deviceID})
+	return d.launchPeerDesktop(context.Background(), projectID, "", agentapi.PeerDesktop{DeviceID: deviceID}, "stream")
 }
 
-func (d *Desktop) openPeerDesktop(ctx context.Context, projectID string, target agentapi.PeerDesktop) (PeerDesktopWindow, error) {
-	deviceID := target.DeviceID
+func (d *Desktop) PairPeerDesktop(projectID, deviceID string) (PeerDesktopWindow, error) {
+	return d.launchPeerDesktop(context.Background(), projectID, "", agentapi.PeerDesktop{DeviceID: deviceID}, "pair")
+}
+
+// The caller holds app.mu while selecting or launching a live project peer.
+func (d *Desktop) lockDesktopProject(projectID, folderID string) (*App, []Peer, error) {
 	if d.peerViewer == nil {
-		return PeerDesktopWindow{}, errors.New("원격 화면은 Windows 데스크톱에서 열 수 있습니다")
+		return nil, nil, errors.New("원격 화면은 Windows 데스크톱에서 열 수 있습니다")
 	}
+	return d.lockDirectProject(projectID, folderID)
+}
+
+func (d *Desktop) lockDirectProject(projectID, folderID string) (*App, []Peer, error) {
 	app := d.lookup(projectID)
-	if app == nil || !deviceIDPattern.MatchString(deviceID) {
-		return PeerDesktopWindow{}, errPeerDesktopOffline
+	if app == nil {
+		return nil, nil, errPeerDesktopOffline
 	}
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	if app.active == nil || app.active.ID != projectID {
-		return PeerDesktopWindow{}, errPeerDesktopOffline
+		app.mu.Unlock()
+		return nil, nil, errPeerDesktopOffline
+	}
+	if folderID != "" {
+		if _, ok := app.active.Project.FolderByID(folderID); !ok {
+			app.mu.Unlock()
+			return nil, nil, errors.New("현재 프로젝트의 공유 폴더를 선택하세요")
+		}
 	}
 	select {
 	case <-d.done:
-		return PeerDesktopWindow{}, errPeerDesktopOffline
+		app.mu.Unlock()
+		return nil, nil, errPeerDesktopOffline
 	default:
 	}
 	peers, err := app.refreshDesktopViewers()
 	if err != nil {
-		return PeerDesktopWindow{}, err
+		app.mu.Unlock()
+		return nil, nil, err
+	}
+	return app, peers, nil
+}
+
+func (d *Desktop) lockDesktopPeer(projectID, folderID, deviceID string) (*App, string, error) {
+	if !deviceIDPattern.MatchString(deviceID) {
+		return nil, "", errPeerDesktopOffline
+	}
+	app, peers, err := d.lockDesktopProject(projectID, folderID)
+	if err != nil {
+		return nil, "", err
 	}
 	address := directPeerAddress(peers, deviceID)
 	if address == "" {
-		return PeerDesktopWindow{}, errPeerDesktopOffline
+		app.mu.Unlock()
+		return nil, "", errPeerDesktopOffline
 	}
-	if target.ReadyFolderID != "" {
-		if _, ok := app.active.Project.FolderByID(target.ReadyFolderID); !ok {
-			return PeerDesktopWindow{}, errors.New("현재 프로젝트의 공유 폴더를 선택하세요")
-		}
+	return app, address, nil
+}
+
+// Moonlight's list command uses the current user's pairing and has no window.
+// A failed probe can also mean Sunshine is offline, so the UI offers both PIN
+// setup and the regular viewer with its native connection diagnostics.
+func (d *Desktop) PeerDesktopStatus(projectID, deviceID string) (string, error) {
+	app, address, err := d.lockDesktopPeer(projectID, "", deviceID)
+	if err != nil {
+		return "", err
 	}
+	_, open := app.currentViewer(deviceID)
+	app.mu.Unlock()
+	if open {
+		return "ready", nil
+	}
+	return d.probePeerDesktop(context.Background(), address)
+}
+
+func (d *Desktop) probePeerDesktop(ctx context.Context, address string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd, err := d.peerViewer(ctx, address, "list")
+	if errors.Is(err, errMoonlightMissing) {
+		return "install", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	process.HideWindow(cmd)
+	if err := cmd.Run(); err != nil {
+		return "setup", nil
+	}
+	return "ready", nil
+}
+
+func (app *App) currentViewer(deviceID string) (PeerDesktopWindow, bool) {
 	if viewer, ok := app.viewers[deviceID]; ok {
 		select {
 		case <-viewer.done:
 			delete(app.viewers, deviceID)
 		default:
-			return PeerDesktopWindow{Viewer: "Moonlight", PID: viewer.process.Pid, Reused: true}, nil
+			return PeerDesktopWindow{Viewer: "Moonlight", PID: viewer.process.Pid, Reused: true, Pairing: viewer.pairing}, true
 		}
+	}
+	return PeerDesktopWindow{}, false
+}
+
+func (d *Desktop) launchPeerDesktop(ctx context.Context, projectID, folderID string, target agentapi.PeerDesktop, action string) (PeerDesktopWindow, error) {
+	deviceID := target.DeviceID
+	app, address, err := d.lockDesktopPeer(projectID, folderID, deviceID)
+	if err != nil {
+		return PeerDesktopWindow{}, err
+	}
+	defer app.mu.Unlock()
+	if viewer, ok := app.currentViewer(deviceID); ok {
+		if action == "paired-stream" && viewer.Pairing {
+			return PeerDesktopWindow{}, errors.New("진행 중인 Moonlight PIN 페어링을 완료한 뒤 다시 연결하세요")
+		}
+		return viewer, nil
 	}
 	if target.ReadyFolderID != "" {
 		catalog := handoff.OpenCatalog(d.projectManifestDir(*app.active), target.ReadyFolderID)
@@ -87,7 +162,21 @@ func (d *Desktop) openPeerDesktop(ctx context.Context, projectID string, target 
 			return PeerDesktopWindow{}, errors.New("선택한 PC가 현재 이 작업을 받을 여유가 있는지 다시 확인하세요")
 		}
 	}
-	cmd, err := d.peerViewer(address)
+	if action == "paired-stream" {
+		status, err := d.probePeerDesktop(ctx, address)
+		if err != nil {
+			return PeerDesktopWindow{}, err
+		}
+		switch status {
+		case "install":
+			return PeerDesktopWindow{}, errMoonlightMissing
+		case "setup":
+			return PeerDesktopWindow{}, errors.New("상대 PC의 Sunshine 연결을 확인하고 처음 연결하는 경우 PIN으로 페어링하세요")
+		}
+		action = "stream"
+	}
+	// A visible window outlives the HTTP request that opened it.
+	cmd, err := d.peerViewer(context.Background(), address, action)
 	if err != nil {
 		return PeerDesktopWindow{}, err
 	}
@@ -100,7 +189,7 @@ func (d *Desktop) openPeerDesktop(ctx context.Context, projectID string, target 
 	if app.viewers == nil {
 		app.viewers = make(map[string]desktopViewer)
 	}
-	viewer := desktopViewer{address: address, process: cmd.Process, done: make(chan struct{})}
+	viewer := desktopViewer{address: address, process: cmd.Process, done: make(chan struct{}), pairing: action == "pair"}
 	app.viewers[deviceID] = viewer
 	go func() {
 		_ = cmd.Wait()
@@ -111,7 +200,7 @@ func (d *Desktop) openPeerDesktop(ctx context.Context, projectID string, target 
 			delete(app.viewers, deviceID)
 		}
 	}()
-	return PeerDesktopWindow{Viewer: "Moonlight", PID: cmd.Process.Pid}, nil
+	return PeerDesktopWindow{Viewer: "Moonlight", PID: cmd.Process.Pid, Pairing: viewer.pairing}, nil
 }
 
 func directPeerAddress(peers []Peer, deviceID string) string {
@@ -152,10 +241,10 @@ func (app *App) closeViewer(deviceID string) error {
 	return nil
 }
 
-func (d *Desktop) moonlightCommand(address string) (*exec.Cmd, error) {
+func (d *Desktop) screenToolPath(directory, filename string) (string, error) {
 	shares, err := d.registeredProgramRoots()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	shares = append(shares, d.root)
 	for _, variable := range []string{"ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"} {
@@ -163,13 +252,30 @@ func (d *Desktop) moonlightCommand(address string) (*exec.Cmd, error) {
 		if !filepath.IsAbs(base) {
 			continue
 		}
-		path, ok := process.LocalFile(filepath.Join(base, "Moonlight Game Streaming", "Moonlight.exe"), shares)
-		if !ok {
-			continue
+		if path, ok := process.LocalFile(filepath.Join(base, directory, filename), shares); ok {
+			return path, nil
 		}
-		cmd := exec.Command(path, "stream", address, "Desktop", "--display-mode", "windowed", "--absolute-mouse", "--no-quit-after")
-		cmd.Dir = filepath.Dir(path)
-		return cmd, nil
 	}
-	return nil, errors.New("이 PC의 Program Files에 Moonlight를 설치하고 옆 PC의 Sunshine과 PIN으로 페어링하세요")
+	return "", nil
+}
+
+func (d *Desktop) moonlightCommand(ctx context.Context, address, action string) (*exec.Cmd, error) {
+	path, err := d.screenToolPath("Moonlight Game Streaming", "Moonlight.exe")
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return nil, errMoonlightMissing
+	}
+	args := []string{action, address}
+	switch action {
+	case "stream":
+		args = append(args, "Desktop", "--display-mode", "windowed", "--absolute-mouse", "--no-quit-after")
+	case "pair", "list":
+	default:
+		return nil, errors.New("unknown Moonlight action")
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = filepath.Dir(path)
+	return cmd, nil
 }

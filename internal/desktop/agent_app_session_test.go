@@ -42,7 +42,7 @@ func exerciseAppSession(t *testing.T, client *mcp.ClientSession, root string, p 
 	service := "app." + p.Name
 	awaitPeerFor(t, 2*time.Minute, service+" offer", func() bool {
 		var list handoff.Workers
-		mcpCall(t, client, "list_workers", handoff.WorkerFilter{ReadyRemoteOnly: true}, &list)
+		mcpCall(t, client, "list_workers", handoff.WorkerFilter{ReadyRemoteOnly: true, NoRemoteAI: true}, &list)
 		return slices.ContainsFunc(list.Workers, func(w handoff.WorkerStatus) bool {
 			return !w.Local && w.DeviceID != "" && w.Service == service && w.App != nil && w.App.Adapter == p.Adapter && len(w.App.Commands) > 0
 		})

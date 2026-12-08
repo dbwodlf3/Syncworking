@@ -76,6 +76,8 @@ For an HTTP integration with the same scope, resolve the working directory's sym
 | `PATCH /tasks` | Send `revision`, `status` and `note` with the same private key header from the originating installation. |
 | `POST /task-questions/{tool}` | Send the arguments for `ask_task`, `list_task_questions` or `answer_task_question`. |
 | `POST /handoffs/{tool}` | Send the same JSON arguments as the named MCP tool. An empty argument object is `{}`. |
+| `POST /desktop/list_peer_desktops` | Lists the names and device IDs of approved project peers on verified direct LAN connections. Both desktop routes are available to the installed folder MCP on a desktop whose workspace reports `folder_peer_desktop=true`. The connector uses the local management credential for these workspace-bound routes. |
+| `POST /desktop/open_peer_desktop` | Send the chosen `device_id`. An explicitly selected PC can be opened independently of worker offers. Use `if_ready=true` or `min_resources` to recheck capacity when selecting a spare PC. The result identifies the local paired Moonlight window. |
 
 The handoff endpoints are `advertise_worker`, `list_workers`, `request_handoff`, `list_handoffs`, `get_handoff`, `report_handoff` and `reply_handoff`. A public task, worker or request ID can be shared with teammates. Keep private editing keys on the originating device. [Handoff lifecycle, files and example](agent-handoffs.md)
 

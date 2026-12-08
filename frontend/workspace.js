@@ -3,7 +3,7 @@ import { locale, t } from './i18n.js';
 import { el } from './ui.js';
 import { createAppUpdates } from './updates.js';
 
-export function createWorkspace({ getView, navigate, onSettingsChange, refreshControls, showError }) {
+export function createWorkspace({ getView, canOpenPeerDesktop, canOpenPeerShell, navigate, onSettingsChange, refreshControls, showError }) {
   const workspaceShell = el('workspace-shell');
   const settingsDockButton = el('show-settings');
   const settingsPage = el('settings-page');
@@ -47,7 +47,8 @@ export function createWorkspace({ getView, navigate, onSettingsChange, refreshCo
       for (const row of section.querySelectorAll('.settings-row')) {
         const labels = [...row.querySelectorAll('[data-i18n], option')].map((node) => node.textContent);
         const text = normalizeSettingText([button.textContent.trim(), ...labels].join(' '));
-        const matches = (row !== updateSettings || updates.supported) && terms.every((term) => text.includes(term));
+        const supported = (!row.dataset.screenTool || canOpenPeerDesktop()) && (!row.hasAttribute('data-ssh-server') || canOpenPeerShell()) && (row !== updateSettings || updates.supported);
+        const matches = supported && terms.every((term) => text.includes(term));
         row.hidden = !matches;
         sectionMatches ||= matches;
       }
@@ -168,6 +169,7 @@ export function createWorkspace({ getView, navigate, onSettingsChange, refreshCo
     openSettings,
     closeSettings,
     paintDock,
+    paintSettings,
     get settingsOpen() { return !settingsPage.hidden; },
     updateControls: updates.updateControls,
     render() {

@@ -37,15 +37,27 @@ func TestPeerProgramChild(t *testing.T) {
 // that two installations use. Optional Blender profiles use the installed
 // renderer and a small factory scene on builders that have Blender.
 func TestRegisteredProgramsAcrossPeers(t *testing.T) {
-	testProgramPeers(t, false)
+	testProgramPeers(t, "batch")
 }
 
 func TestAppSessionsAcrossPeers(t *testing.T) {
-	testProgramPeers(t, true)
+	testProgramPeers(t, "configured-app")
 }
 
-func testProgramPeers(t *testing.T, interactive bool) {
+func TestInstalledBlenderAcrossPeers(t *testing.T) {
+	if os.Getenv("SYNCWORKING_TEST_BLENDER") == "" {
+		t.Skip("set SYNCWORKING_TEST_BLENDER to a standard installed Blender executable")
+	}
+	testProgramPeers(t, "installed-blender")
+}
+
+func TestPortableWorkAcrossPeers(t *testing.T) {
+	testProgramPeers(t, "portable")
+}
+
+func testProgramPeers(t *testing.T, mode string) {
 	t.Helper()
+	interactive := mode == "configured-app" || mode == "installed-blender"
 	binary := os.Getenv("SYNCWORKING_TEST_SYNCTHING")
 	if binary == "" {
 		t.Skip("set SYNCWORKING_TEST_SYNCTHING to a Syncthing 2.x executable")
@@ -93,7 +105,7 @@ func testProgramPeers(t *testing.T, interactive bool) {
 			"fail":   {Args: []string{"-test.run=^TestPeerAppChild$", "--", "fail-fixture"}},
 		},
 	}}
-	if blender := os.Getenv("SYNCWORKING_TEST_BLENDER"); blender != "" {
+	if blender := os.Getenv("SYNCWORKING_TEST_BLENDER"); blender != "" && mode != "portable" {
 		scene := filepath.Join(aDir, "scene.blend")
 		const setup = `import bpy, sys
 s = bpy.context.scene
@@ -147,21 +159,29 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])`
 	}
 	receiver := folderReceiver{desktop: guest, secret: "second installation", state: t.TempDir()}
 	sender := folderReceiver{desktop: host, secret: "first installation"}
-	dir := filepath.Join(receiver.state, "compute")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
+	folderID := joined.Entry.Project.Folders[0].ID
+	if mode == "installed-blender" {
+		apps = []handoff.Program{{Name: "blender-session", Adapter: "blender", Device: "CPU"}}
 	}
 	offered := programs
 	if interactive {
 		offered = apps
 	}
-	profiles, err := json.Marshal(offered)
-	if err != nil {
-		t.Fatal(err)
+	if mode == "portable" {
+		offered = []handoff.Program{{Name: "wasi"}}
 	}
-	folderID := joined.Entry.Project.Folders[0].ID
-	if err := os.WriteFile(filepath.Join(dir, folderID+".local.json"), profiles, 0600); err != nil {
-		t.Fatal(err)
+	if mode == "batch" || mode == "configured-app" {
+		dir := filepath.Join(receiver.state, "compute")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		profiles, err := json.Marshal(offered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, folderID+".local.json"), profiles, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	var monitors sync.WaitGroup
@@ -207,6 +227,10 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])`
 	monitors.Go(func() { receiver.monitor(ctx) })
 	monitors.Go(func() { sender.monitor(ctx) })
 
+	if mode == "portable" {
+		exercisePortableWork(t, client, aDir)
+		return
+	}
 	if interactive {
 		for _, p := range apps {
 			t.Run(p.Name, func(t *testing.T) {

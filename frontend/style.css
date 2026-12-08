@@ -132,7 +132,8 @@ dialog .actions { justify-content: flex-end; }
 #rename-form:has(#rename-preview:not([hidden])) #cancel-rename { margin-inline-end: auto; }
 #link-existing-folder { margin-inline-end: auto; }
 #git-folder-dialog { width: 490px; max-width: 92vw; }
-#git-folder-dialog label { margin-top: 12px; }
+#git-folder-dialog label, #peer-shell-form label { margin-top: 12px; }
+#peer-shell-dialog { width: 460px; max-width: 92vw; }
 #git-folder-notice { white-space: pre-wrap; }
 #git-transfer { justify-content: flex-start; }
 .project-dialog {

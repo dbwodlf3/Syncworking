@@ -33,6 +33,28 @@ type PeerDesktop struct {
 	MinResources  *hostload.Minimums `json:"min_resources,omitempty" jsonschema:"CPU and RAM minimums from discovery. Supply ready_folder_id for this check."`
 }
 
+type FolderPeerDesktop struct {
+	DeviceID     string             `json:"device_id" jsonschema:"The intended PC's device_id from list_peer_desktops or list_workers."`
+	IfReady      bool               `json:"if_ready,omitempty" jsonschema:"Recheck idle worker capacity when selecting a spare PC. Omit to use a specifically requested desktop."`
+	MinResources *hostload.Minimums `json:"min_resources,omitempty" jsonschema:"CPU and RAM minimums used when choosing the PC."`
+}
+
+type DesktopPeer struct {
+	DeviceID string `json:"device_id"`
+	Name     string `json:"name"`
+}
+
+type DesktopPeers struct {
+	Peers []DesktopPeer `json:"peers"`
+}
+
+type PeerDesktopWindow struct {
+	Viewer  string `json:"viewer"`
+	PID     int    `json:"pid"`
+	Reused  bool   `json:"reused"`
+	Pairing bool   `json:"pairing,omitempty"`
+}
+
 type InvitationResponse struct {
 	InvitationID string `json:"invitation_id" jsonschema:"ID from the local nearby invitation inbox."`
 	Decision     string `json:"decision" jsonschema:"accept or decline."`

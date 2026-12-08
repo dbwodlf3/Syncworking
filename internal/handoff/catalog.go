@@ -86,6 +86,9 @@ func (s Catalog) WorkerOffers(ctx context.Context, in WorkerFilter, connected ma
 	now := time.Now()
 	err = s.eachWorker(func(rec storedRecord[Worker]) {
 		w := rec.Value
+		if in.NoRemoteAI && w.Service != Verify && !isProgramService(w.Service) && !isAppService(w.Service) {
+			return
+		}
 		if w.Service != "" && (!w.current(now) || (isProgramService(w.Service) && !w.Files.valid())) {
 			w.Available = false
 		}

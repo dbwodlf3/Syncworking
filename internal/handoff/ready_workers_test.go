@@ -128,3 +128,35 @@ func TestReadyOffersRequireCurrentEvidence(t *testing.T) {
 		t.Fatal("expired offer was considered ready")
 	}
 }
+
+func TestDiscoveryWithoutRemoteAI(t *testing.T) {
+	a, b := testPeer(t, "requester"), testPeer(t, "peer")
+	b.LocalDeviceID = func() string { return "peer" }
+	a.ConnectedDevices = func() (map[string]bool, error) { return map[string]bool{"peer": true}, nil }
+	for _, service := range []string{Verify, Review, "", "app.render", "compute.export"} {
+		p := LocalService{Name: "test", Kind: service, Capabilities: "test service"}
+		if isAppService(service) || isProgramService(service) {
+			p.Program = &Program{identity: service, ProgramFiles: ProgramFiles{Outputs: []string{"result.txt"}}}
+			if isAppService(service) {
+				p.Program.Adapter = "blender"
+			}
+		}
+		w, err := b.OfferLocal("private", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyRecord(t, b, a, "worker", w.ID)
+	}
+	list, err := a.ListWorkers(t.Context(), WorkerFilter{ReadyRemoteOnly: true, NoRemoteAI: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var services []string
+	for _, w := range list.Workers {
+		services = append(services, w.Service)
+	}
+	slices.Sort(services)
+	if !slices.Equal(services, []string{"app.render", "compute.export", Verify}) {
+		t.Fatalf("services offered without another AI: %v", services)
+	}
+}

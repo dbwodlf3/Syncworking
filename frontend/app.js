@@ -11,6 +11,8 @@ import { renderProjectList } from './project-list.js';
 import { createProjectMembers } from './project-members.js';
 import { maxProjectFolders, projectName } from './project.js';
 import { createProjectRemoval } from './project-removal.js';
+import { createRemoteScreen } from './remote-screen.js';
+import { createPeerShell } from './peer-shell.js';
 import { refreshProjectTasks, showProjectTasks, updateTaskDialog } from './project-tasks.js';
 import { createRenameDialog } from './rename.js';
 import { bindIconAction, el, setMessage } from './ui.js';
@@ -22,6 +24,8 @@ const addFolderDialog = el('add-folder-dialog');
 const removeDialog = el('remove-project-dialog');
 const formNotices = { create: 'create-notice', join: 'join-notice' };
 const dialogNotices = [
+  [el('peer-shell-dialog'), 'peer-shell-notice'],
+  [el('screen-setup-dialog'), 'screen-setup-notice'],
   [el('rename-dialog'), 'rename-notice'],
   [el('git-folder-dialog'), 'git-folder-notice'],
   [spaceDialog, 'space-notice'],
@@ -63,6 +67,8 @@ function controls() {
     button.disabled = busy;
   }
   workspace.updateControls(busy);
+  remoteScreen.updateControls(busy);
+  peerShell.updateControls(busy);
   createForm.updateControls(busy);
   const running = Boolean(state?.Sync.running);
   el('add-folder').disabled ||= !state?.Entry || state.Entry.Project.Folders?.length >= maxProjectFolders;
@@ -115,8 +121,9 @@ async function loadProjects() {
   if (request !== projectListRequest) return;
   if (JSON.stringify(result) === JSON.stringify(projects)) return;
   projects = result;
+  workspace.paintSettings();
   paintProjects();
-  members.render(state, projects.CanOpenPeerDesktop);
+  members.render(state, projects.CanOpenPeerDesktop, projects.CanOpenPeerShell);
   if (projectSettings.open && state?.Entry?.ID === selected) {
     paintFolderManagement(state.Entry.Project.Folders || [], Boolean(state.Sync.running));
   }
@@ -190,7 +197,7 @@ function paint() {
   el('sync-toggle-label').textContent = t(running ? 'stopSync' : 'startSync');
 
   paintFolders(entry, running);
-  members.render(state, projects?.CanOpenPeerDesktop);
+  members.render(state, projects?.CanOpenPeerDesktop, projects?.CanOpenPeerShell);
   invitations.render(selected, state);
   nearby.paintDirectTargets();
   controls();
@@ -479,18 +486,20 @@ const createForm = createProjectForm({
 });
 const workspace = createWorkspace({
   getView: () => view,
+  canOpenPeerDesktop: () => Boolean(projects?.CanOpenPeerDesktop),
+  canOpenPeerShell: () => Boolean(projects?.CanOpenPeerShell),
   navigate: show,
   onSettingsChange: paintNotice,
   refreshControls: controls,
   showError,
 });
 const gitFolders = createGitFolderDialog({ perform, notice, reloadProject: loadSelected, refreshControls: controls });
+const remoteScreen = createRemoteScreen({ perform, notice, showError, refreshControls: controls });
+const peerShell = createPeerShell({ perform, notice, refreshControls: controls, showError });
 const members = createProjectMembers({
   revokeAccess: (projectID, deviceID) => perform(async () => update(await call('RevokeGuest', projectID, deviceID))),
-  openDesktop: (projectID, deviceID, name) => perform(async () => {
-    const viewer = await call('OpenPeerDesktop', projectID, deviceID);
-    notice(viewer.reused ? 'peerDesktopAlreadyOpen' : 'peerDesktopRequested', { values: { name } });
-  }),
+  openDesktop: remoteScreen.open,
+  openShell: peerShell.open,
 });
 const invitations = createInvitations({
   getProject: () => ({ id: selected, state }), perform, submitAction, notice, update,
@@ -503,6 +512,8 @@ function paintLanguage() {
   translatePage();
   removal.render();
   rename.render();
+  remoteScreen.render();
+  peerShell.render();
   workspace.render();
   paint();
   createForm.render();
@@ -534,5 +545,14 @@ perform(async () => {
     show('project', restored.Entry.ID);
     await update(restored);
   }
-}).then(poll);
+}).then(async () => {
+  const tools = await call('TakeRemoteInstallSelection');
+  if (!tools?.length) return;
+  workspace.openSettings('settings-device');
+  for (const tool of tools) {
+    if (tool === 'OpenSSH') await peerShell.setup().catch(showError);
+    else await remoteScreen.install(tool).catch(showError);
+  }
+}).catch(showError);
+poll();
 nearby.poll();

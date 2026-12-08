@@ -1,10 +1,12 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/hostload"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
@@ -22,7 +25,12 @@ import (
 )
 
 func TestMCPPeerDesktop(t *testing.T) {
-	if os.Getenv("SYNCWORKING_TEST_VIEWER") == "1" {
+	switch os.Getenv("SYNCWORKING_TEST_VIEWER") {
+	case "ready":
+		return
+	case "setup":
+		os.Exit(1)
+	case "1":
 		var closeWindow [1]byte
 		_, _ = io.ReadFull(os.Stdin, closeWindow[:])
 		return
@@ -48,7 +56,7 @@ func TestMCPPeerDesktop(t *testing.T) {
 		case "/rest/config/devices":
 			devices := []map[string]any{{"deviceID": other}}
 			if !revoked.Load() {
-				devices = append(devices, map[string]any{"deviceID": device, "addresses": []string{"tcp://192.0.2.1:22003"}})
+				devices = append(devices, map[string]any{"deviceID": device, "name": "Studio", "addresses": []string{"tcp://192.0.2.1:22003"}})
 			}
 			_ = json.NewEncoder(w).Encode(devices)
 		case "/rest/config/devices/" + device:
@@ -77,15 +85,29 @@ func TestMCPPeerDesktop(t *testing.T) {
 	defer reader.Close()
 	t.Cleanup(func() { writer.Close() })
 	var starts atomic.Int32
-	d.peerViewer = func(address string) (*exec.Cmd, error) {
+	var probeStatus string
+	d.peerViewer = func(ctx context.Context, address, action string) (*exec.Cmd, error) {
 		if address != host {
 			t.Errorf("viewer received %q, want live peer address", address)
 		}
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestMCPPeerDesktop$")
+		if action == "list" {
+			if probeStatus == "install" {
+				return nil, errMoonlightMissing
+			}
+			cmd.Env = append(os.Environ(), "SYNCWORKING_TEST_VIEWER="+probeStatus)
+			return cmd, nil
+		}
 		starts.Add(1)
-		cmd := exec.Command(exe, "-test.run=^TestMCPPeerDesktop$")
 		cmd.Env = append(os.Environ(), "SYNCWORKING_TEST_VIEWER=1")
 		cmd.Stdin = reader
 		return cmd, nil
+	}
+	for _, status := range []string{"install", "setup", "ready"} {
+		probeStatus = status
+		if got, err := d.PeerDesktopStatus(entry.ID, device); got != status || err != nil {
+			t.Fatalf("peer status %q, got %q, %v", status, got, err)
+		}
 	}
 	api := "/api/v1/projects/" + entry.ID + "/desktop/open"
 	taskRequest(t, d, "POST", api, map[string]string{"device_id": device}, http.StatusForbidden, nil)
@@ -99,6 +121,20 @@ func TestMCPPeerDesktop(t *testing.T) {
 	args := map[string]string{"project_id": entry.ID, "device_id": device}
 	var first, again PeerDesktopWindow
 	folder := entry.Project.Folders[0].ID
+	folderDir := entry.Project.Folders[0].Path
+	folderClient := mcpSession(t, d, folderDir, "-folder-id", folder)
+	var desktops agentapi.DesktopPeers
+	mcpCall(t, folderClient, "list_peer_desktops", struct{}{}, &desktops)
+	if len(desktops.Peers) != 1 || desktops.Peers[0].DeviceID != device || desktops.Peers[0].Name != "Studio" {
+		t.Fatalf("direct desktops before any worker offer: %+v", desktops)
+	}
+	directArgs := map[string]string{"device_id": device}
+	folderAPI := "/api/v1/projects/" + entry.ID + "/folders/" + folder + "/desktop/open_peer_desktop?workspace="
+	folderArgs := map[string]any{"device_id": device, "min_resources": map[string]int{"available_memory_mib": 100}}
+	taskRequest(t, d, "POST", folderAPI+url.QueryEscape(folderDir), folderArgs, http.StatusForbidden, nil)
+	credentialRequest(t, d, "manage-token", "POST", folderAPI+url.QueryEscape(t.TempDir()), folderArgs, http.StatusForbidden, nil)
+	credentialRequest(t, d, "manage-token", "POST", folderAPI+url.QueryEscape(folderDir), map[string]string{"device_id": device, "ready_folder_id": folder}, http.StatusBadRequest, nil)
+	rejectedTool(t, folderClient, "open_peer_desktop", folderArgs)
 	guarded := map[string]any{"project_id": entry.ID, "device_id": device, "ready_folder_id": folder, "min_resources": map[string]int{"available_memory_mib": 100}}
 	rejectedTool(t, client, "open_peer_desktop", guarded)
 	directory := d.projectManifestDir(entry)
@@ -123,8 +159,12 @@ func TestMCPPeerDesktop(t *testing.T) {
 	rejectedTool(t, client, "open_peer_desktop", guarded)
 	writeCapacity("1", handoff.Verify, "idle", 50)
 	rejectedTool(t, client, "open_peer_desktop", guarded)
+	rejectedTool(t, folderClient, "open_peer_desktop", folderArgs)
 	writeCapacity("1", handoff.Verify, "idle", 200)
-	mcpCall(t, client, "open_peer_desktop", guarded, &first)
+	probeStatus = "setup"
+	rejectedTool(t, folderClient, "open_peer_desktop", folderArgs)
+	probeStatus = "ready"
+	mcpCall(t, folderClient, "open_peer_desktop", folderArgs, &first)
 	writeCapacity("1", handoff.Verify, "busy", 200)
 	mcpCall(t, client, "open_peer_desktop", guarded, &again)
 	if first.PID <= 0 || first.Reused || first.Viewer != "Moonlight" || !again.Reused || again.PID != first.PID {
@@ -153,23 +193,40 @@ func TestMCPPeerDesktop(t *testing.T) {
 	} {
 		links.Store(invalid)
 		rejectedTool(t, client, "open_peer_desktop", args)
+		rejectedTool(t, folderClient, "open_peer_desktop", directArgs)
 	}
 	links.Store(map[string]link{device: direct})
 	revoked.Store(true)
+	mcpCall(t, folderClient, "list_peer_desktops", struct{}{}, &desktops)
+	if len(desktops.Peers) != 0 {
+		t.Fatal("revoked desktop was still discoverable")
+	}
 	rejectedTool(t, client, "open_peer_desktop", args)
+	rejectedTool(t, folderClient, "open_peer_desktop", folderArgs)
 	if starts.Load() != 1 {
 		t.Fatal("duplicate or rejected request launched another viewer")
 	}
+	if _, err := d.PairPeerDesktop(entry.ID, device); err == nil {
+		t.Fatal("pairing started for a revoked peer")
+	}
 	revoked.Store(false)
+	pair, err := d.PairPeerDesktop(entry.ID, device)
+	if err != nil || !pair.Pairing || pair.Reused {
+		t.Fatalf("pairing window: %+v, %v", pair, err)
+	}
 	mcpCall(t, client, "open_peer_desktop", args, &again)
-	if again.Reused || starts.Load() != 2 {
-		t.Fatal("a closed viewer could not be reopened")
+	if !again.Pairing || !again.Reused || again.PID != pair.PID || starts.Load() != 2 {
+		t.Fatal("opening the peer did not reuse its pairing window")
 	}
 	if _, err := writer.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
 	waitForExit(again.PID)
-	mcpCall(t, client, "open_peer_desktop", args, &again)
+	if err := os.Remove(filepath.Join(directory, "worker-"+folder+"."+strings.Repeat("1", 32)+".json")); err != nil {
+		t.Fatal(err)
+	}
+	rejectedTool(t, folderClient, "open_peer_desktop", map[string]any{"device_id": device, "if_ready": true})
+	mcpCall(t, folderClient, "open_peer_desktop", directArgs, &again)
 	if _, err := app.RevokeGuest(device); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +245,7 @@ func TestPeerDesktopMoonlightCommand(t *testing.T) {
 	t.Setenv("ProgramW6432", "")
 	t.Setenv("ProgramFiles(x86)", "")
 	const host = "192.0.2.2"
-	if _, err := d.moonlightCommand(host); err == nil {
+	if _, err := d.moonlightCommand(t.Context(), host, "stream"); err == nil {
 		t.Fatal("missing Moonlight accepted")
 	}
 	dir := filepath.Join(programs, "Moonlight Game Streaming")
@@ -197,7 +254,7 @@ func TestPeerDesktopMoonlightCommand(t *testing.T) {
 	}
 	path := filepath.Join(dir, "Moonlight.exe")
 	putFixture(t, path, "stand-in")
-	cmd, err := d.moonlightCommand(host)
+	cmd, err := d.moonlightCommand(t.Context(), host, "stream")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,12 +265,18 @@ func TestPeerDesktopMoonlightCommand(t *testing.T) {
 	if cmd.Path != resolved || cmd.Dir != filepath.Dir(resolved) || !slices.Equal(cmd.Args[1:], []string{"stream", host, "Desktop", "--display-mode", "windowed", "--absolute-mouse", "--no-quit-after"}) {
 		t.Fatalf("unexpected viewer command: %v in %s", cmd.Args, cmd.Dir)
 	}
+	for _, action := range []string{"list", "pair"} {
+		cmd, err := d.moonlightCommand(t.Context(), host, action)
+		if err != nil || cmd.Path != resolved || !slices.Equal(cmd.Args[1:], []string{action, host}) {
+			t.Fatalf("unexpected %s command: %v, %v", action, cmd, err)
+		}
+	}
 	entry := registerAgentProject(t, d, "Shared directory")
 	entry.Project.Folders[0].Path = dir
 	if err := d.registry().Save(entry); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.moonlightCommand(host); err == nil {
+	if _, err := d.moonlightCommand(t.Context(), host, "pair"); err == nil {
 		t.Fatal("launched the viewer from a shared folder")
 	}
 }
