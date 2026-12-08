@@ -43,6 +43,7 @@ type Peer struct {
 	Connected   bool   `json:"connected"`
 	NearbyID    string `json:"nearbyId,omitempty"`
 	DirectLAN   bool   `json:"directLan,omitempty"`
+	SSHPort     uint16 `json:"sshPort,omitempty"`
 	connectedIP string
 }
 

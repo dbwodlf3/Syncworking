@@ -111,6 +111,8 @@ func Run(ctx context.Context, args []string, version string) error {
 		if token, err := agentapi.ReadToken(*state, agentapi.ManagementTokenFile); err == nil {
 			viewer := *c
 			viewer.token = token
+			addFolderTool[agentapi.PeerSSH, agentapi.PeerSSHStatus](server, &viewer, "ssh", "check_peer_ssh",
+				"Check the SSH response from the selected direct LAN device in list_peer_desktops before using native SSH. Returns the live address, port, port source and status.", true)
 			addFolderTool[struct{}, agentapi.DesktopPeers](server, &viewer, "desktop", "list_peer_desktops",
 				"Find the named PC for desktop work. Lists approved devices on a live direct LAN connection in this project, including PCs with no worker offer or AI session.", true)
 			addFolderTool[agentapi.FolderPeerDesktop, agentapi.PeerDesktopWindow](server, &viewer, "desktop", "open_peer_desktop",

@@ -3,11 +3,15 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"net/netip"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 )
 
 type PeerShellOptions struct {
@@ -55,6 +59,19 @@ func (d *WindowService) OpenPeerShell(projectID, deviceID string, options PeerSh
 	if err != nil {
 		return err
 	}
+	d.remoteSetupMu.Lock()
+	installed, err := ensureSSHClient()
+	d.remoteSetupMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if installed {
+		// Installing a Windows feature can outlast the original LAN connection.
+		args, err = d.shellArgsForPeer(projectID, deviceID, options)
+		if err != nil {
+			return err
+		}
+	}
 	return openSSHTerminal(args)
 }
 
@@ -79,8 +96,16 @@ func powerShellSSHCommand(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-func (d *WindowService) SetupSSHServer() error {
+func (d *WindowService) CheckPeerSSH(projectID, deviceID string) (PeerSSHStatus, error) {
+	return d.checkPeerSSH(context.Background(), projectID, "", deviceID)
+}
+
+func (d *WindowService) SetupSSHServer() (uint16, error) {
 	d.remoteSetupMu.Lock()
 	defer d.remoteSetupMu.Unlock()
-	return configureSSHServer()
+	port, err := configureOpenSSH(false)
+	if err != nil {
+		return 0, err
+	}
+	return port, atomicfile.WriteJSON(filepath.Join(d.root, sshHostPortFile), port)
 }

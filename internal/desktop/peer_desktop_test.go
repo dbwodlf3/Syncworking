@@ -194,6 +194,8 @@ func TestMCPPeerDesktop(t *testing.T) {
 		links.Store(invalid)
 		rejectedTool(t, client, "open_peer_desktop", args)
 		rejectedTool(t, folderClient, "open_peer_desktop", directArgs)
+		rejectedTool(t, client, "check_peer_ssh", args)
+		rejectedTool(t, folderClient, "check_peer_ssh", directArgs)
 	}
 	links.Store(map[string]link{device: direct})
 	revoked.Store(true)
@@ -203,6 +205,8 @@ func TestMCPPeerDesktop(t *testing.T) {
 	}
 	rejectedTool(t, client, "open_peer_desktop", args)
 	rejectedTool(t, folderClient, "open_peer_desktop", folderArgs)
+	rejectedTool(t, client, "check_peer_ssh", args)
+	rejectedTool(t, folderClient, "check_peer_ssh", directArgs)
 	if starts.Load() != 1 {
 		t.Fatal("duplicate or rejected request launched another viewer")
 	}

@@ -35,7 +35,7 @@ export function createProjectMembers({ revokeAccess, openDesktop, openShell }) {
       item.firstElementChild.append(open);
     }
     if (shellSupported) {
-      const shell = button(t('openPeerShell'), () => openShell(projectID, peer.id, name));
+      const shell = button(t('openPeerShell'), () => openShell(projectID, peer.id, name, peer.sshPort));
       shell.classList.add('peer-desktop-action');
       shell.setAttribute('aria-label', t('namedPeerShell', { name }));
       shell.setAttribute('aria-haspopup', 'dialog');

@@ -68,7 +68,7 @@ type activityPublication struct {
 
 func (p activityPublication) commit(directory, cursorPath, pendingPath, projectID string) error {
 	name := fmt.Sprintf("activity-%s-%020d.json", p.Batch.DeviceID, p.Start)
-	batch := activityBatch{ProjectContributor: p.Batch, Certificate: p.Certificate, Signature: p.Signature}
+	batch := activityBatch{ProjectContributor: p.Batch, deviceSignature: deviceSignature{p.Certificate, p.Signature}}
 	if batch.Signature == nil && batch.Certificate == nil {
 		if err := batch.sign(filepath.Dir(directory), projectID, name); err != nil {
 			return err
