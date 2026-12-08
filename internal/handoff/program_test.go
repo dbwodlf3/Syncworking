@@ -77,9 +77,14 @@ func TestLoadPrivateProgramSettings(t *testing.T) {
 	if err != nil || len(other) != 0 {
 		t.Fatal("profile offered in another folder", err)
 	}
-	for _, share := range []string{state, filepath.Dir(p.Executable), filepath.Join(filepath.Dir(config), "nested-share")} {
+	shares := map[string]string{"settings": state, "program": filepath.Dir(p.Executable), "planned": filepath.Join(filepath.Dir(config), "nested-share")}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(config), alias); err == nil {
+		shares["planned under alias"] = filepath.Join(alias, "nested-share")
+	}
+	for name, share := range shares {
 		if _, err := LoadPrograms(state, folder, []string{share}); err == nil {
-			t.Fatal("accepted an overlapping share")
+			t.Errorf("accepted an overlapping share (%s)", name)
 		}
 	}
 	for _, output := range []string{"../result.txt", "input.TXT", "credentials.json", "con.txt"} {

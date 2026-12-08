@@ -112,17 +112,20 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 	if !ok {
 		return nil, errors.New("compute profiles must be outside synchronized folders")
 	}
-	dir = filepath.Dir(physical)
+	privateDir := filepath.Dir(physical)
 	for _, share := range shares {
 		if share == "" {
 			continue
 		}
-		resolved, err := filepath.EvalSymlinks(share)
-		if projects.FoldersOverlap(dir, share) || (err == nil && projects.FoldersOverlap(dir, resolved)) {
+		resolved, err := projects.ResolveFolderPath(share)
+		if err != nil {
+			return nil, err
+		}
+		if projects.FoldersOverlap(dir, share) || projects.FoldersOverlap(privateDir, resolved) {
 			return nil, errors.New("compute staging must be outside synchronized folders")
 		}
 	}
-	file, err := os.OpenInRoot(dir, filepath.Base(physical))
+	file, err := os.OpenInRoot(privateDir, filepath.Base(physical))
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +159,7 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 		if !ok {
 			return nil, fmt.Errorf("compute profile %q requires an installed executable outside synchronized folders", p.Name)
 		}
-		p.Executable, p.directory = exe, dir
+		p.Executable, p.directory = exe, privateDir
 		p.state, p.shares = state, shares
 		if p.Tags, err = sortedTags(p.Tags); err != nil {
 			return nil, err
