@@ -20,12 +20,13 @@ import (
 )
 
 const CertificateFile = "agent-api-cert.pem"
+const maxIdentityBytes = 64 << 10
 
 // The private identity lives with the installation's credentials. Only the
 // public certificate is needed by HTTP clients to authenticate this instance.
 func ServerTLS(dir string) (*tls.Config, error) {
 	path := filepath.Join(dir, "agent-api-identity.pem")
-	data, err := os.ReadFile(path)
+	data, err := atomicfile.ReadRegular(path, maxIdentityBytes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -57,7 +58,7 @@ func ServerTLS(dir string) (*tls.Config, error) {
 	}
 	public := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.Certificate[0]})
 	pin := filepath.Join(dir, CertificateFile)
-	if previous, err := os.ReadFile(pin); err != nil || !bytes.Equal(previous, public) {
+	if previous, err := atomicfile.ReadRegular(pin, maxIdentityBytes); err != nil || !bytes.Equal(previous, public) {
 		if err := atomicfile.Replace(pin, dir, public); err != nil {
 			return nil, err
 		}
@@ -94,7 +95,7 @@ func newLocalIdentity() ([]byte, error) {
 }
 
 func ClientTLS(dir string) (*tls.Config, error) {
-	data, err := os.ReadFile(filepath.Join(dir, CertificateFile))
+	data, err := atomicfile.ReadRegular(filepath.Join(dir, CertificateFile), maxIdentityBytes)
 	if err != nil {
 		return nil, err
 	}

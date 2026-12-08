@@ -808,6 +808,7 @@ main:has(> .form-page:not([hidden])) {
 #active-folders .folder-path { font-size: var(--text-label); overflow-wrap: anywhere; }
 .records li[data-connected="true"] .record-status { color: var(--positive); }
 .peer-computer-name { color: var(--muted); font-size: var(--text-caption); overflow-wrap: anywhere; }
+.peer-desktop-action { min-height: 26px; padding: 2px 8px; font-size: var(--text-caption); }
 .project-empty { margin-top: 8px; font-size: var(--text-label); }
 @container (max-width: 36rem) {
   .project-header { grid-template-columns: minmax(0, 1fr) var(--compact-size); }

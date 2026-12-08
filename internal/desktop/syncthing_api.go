@@ -12,19 +12,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/lan"
 )
 
-var (
-	deviceIDPattern = regexp.MustCompile("^(?:[A-Z2-7]{7}-){7}[A-Z2-7]{7}$")
-	localHTTP       = &http.Client{
-		Timeout:       1500 * time.Millisecond,
-		Transport:     &http.Transport{},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-)
+var deviceIDPattern = regexp.MustCompile("^(?:[A-Z2-7]{7}-){7}[A-Z2-7]{7}$")
 
 type SyncStatus struct {
 	Running   bool           `json:"running"`
@@ -50,10 +42,14 @@ type Peer struct {
 	Address     string `json:"address"`
 	Connected   bool   `json:"connected"`
 	NearbyID    string `json:"nearbyId,omitempty"`
+	DirectLAN   bool   `json:"directLan,omitempty"`
 	connectedIP string
 }
 
 func (session *syncSession) api(method, endpoint string, data, output any) error {
+	if session.client == nil {
+		return errors.New("Syncthing 제어 연결이 없습니다")
+	}
 	var body io.Reader
 	if data != nil {
 		payload, err := json.Marshal(data)
@@ -66,9 +62,12 @@ func (session *syncSession) api(method, endpoint string, data, output any) error
 	if err != nil {
 		return err
 	}
+	if session.key != "" && req.URL.Scheme != "https" {
+		return errors.New("Syncthing 제어 키를 보내려면 HTTPS 연결이 필요합니다")
+	}
 	req.Header.Set("X-API-Key", session.key)
 	req.Header.Set("Content-Type", "application/json")
-	response, err := localHTTP.Do(req)
+	response, err := session.client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -103,6 +102,68 @@ func (engine *syncEngine) status() (SyncStatus, error) {
 }
 
 func (session *syncSession) status() (SyncStatus, error) {
+	result := SyncStatus{Running: true, DeviceID: session.deviceID, LAN: lan.Addresses()}
+	var err error
+	if result.Peers, err = session.peers(result.LAN); err != nil {
+		return SyncStatus{}, err
+	}
+	for _, expected := range session.project.Folders {
+		var stats struct {
+			State          string
+			NeedTotalItems int
+		}
+		if err := session.api(http.MethodGet, "db/status?folder="+expected.ID, nil, &stats); err != nil {
+			return SyncStatus{}, err
+		}
+		result.Folders = append(result.Folders, FolderStatus{Name: expected.Name, State: stats.State, Remaining: stats.NeedTotalItems})
+		result.Remaining += stats.NeedTotalItems
+	}
+	for _, address := range result.LAN {
+		result.Addresses = append(result.Addresses, net.JoinHostPort(address.IP, strconv.Itoa(session.port)))
+	}
+	return result, nil
+}
+
+func (engine *syncEngine) connectedPeers() ([]Peer, error) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.active == nil {
+		return nil, nil
+	}
+	select {
+	case <-engine.active.done:
+		return nil, nil
+	default:
+		return engine.active.peers(lan.Addresses())
+	}
+}
+
+func (engine *syncEngine) connectedWorkerDevices(projectID, manifestDir string) (map[string]bool, error) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	s := engine.active
+	if s == nil || s.projectID != projectID || s.manifestDir != manifestDir {
+		return nil, nil
+	}
+	select {
+	case <-s.done:
+		return nil, nil
+	default:
+	}
+	peers, err := s.peers(lan.Addresses())
+	if err != nil {
+		return nil, err
+	}
+	connected := make(map[string]bool)
+	for _, p := range peers {
+		if p.Connected {
+			connected[p.ID] = true
+		}
+	}
+	return connected, nil
+}
+
+func (session *syncSession) peers(local []lan.Address) ([]Peer, error) {
 	var links struct {
 		Connections map[string]struct {
 			Connected bool
@@ -115,32 +176,13 @@ func (session *syncSession) status() (SyncStatus, error) {
 		Name      string
 		Addresses []string
 	}
-	for _, request := range []struct {
-		endpoint string
-		output   any
-	}{
-		{"system/connections", &links}, {"config/devices", &devices},
-	} {
-		if err := session.api(http.MethodGet, request.endpoint, nil, request.output); err != nil {
-			return SyncStatus{}, err
-		}
+	if err := session.api(http.MethodGet, "system/connections", nil, &links); err != nil {
+		return nil, err
 	}
-	result := SyncStatus{Running: true, DeviceID: session.deviceID}
-	for _, expected := range session.project.Folders {
-		var stats struct {
-			State          string
-			NeedTotalItems int
-		}
-		if err := session.api(http.MethodGet, "db/status?folder="+expected.ID, nil, &stats); err != nil {
-			return SyncStatus{}, err
-		}
-		result.Folders = append(result.Folders, FolderStatus{Name: expected.Name, State: stats.State, Remaining: stats.NeedTotalItems})
-		result.Remaining += stats.NeedTotalItems
+	if err := session.api(http.MethodGet, "config/devices", nil, &devices); err != nil {
+		return nil, err
 	}
-	result.LAN = lan.Addresses()
-	for _, address := range result.LAN {
-		result.Addresses = append(result.Addresses, net.JoinHostPort(address.IP, strconv.Itoa(session.port)))
-	}
+	var peers []Peer
 	for _, device := range devices {
 		if device.DeviceID == session.deviceID {
 			continue
@@ -155,10 +197,10 @@ func (session *syncSession) status() (SyncStatus, error) {
 		if len(device.Addresses) > 0 {
 			peer.Address = device.Addresses[0]
 		}
-		result.Peers = append(result.Peers, peer)
+		peers = append(peers, peer)
 	}
-	session.identifyNearbyPeers(result.Peers)
-	return result, nil
+	session.identifyPeers(peers, local)
+	return peers, nil
 }
 
 func (engine *syncEngine) pair(id, address string) (SyncStatus, error) {

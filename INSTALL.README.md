@@ -75,7 +75,7 @@ An agent doing setup without the desktop UI can append the same template to the 
 
 If the folder already has an `AGENTS.override.md`, add a line there asking Codex to read the Syncworking section in the adjacent `AGENTS.md`. Codex gives the override precedence in that directory. [Instruction file precedence](https://developers.openai.com/codex/guides/agents-md/)
 
-On a project that already has the task-reporting section, press **Add agent instructions** again to append missing guidance on folder MCP, completion and task questions. Keep the Syncworking comment markers when adapting the text. Repeating the action preserves the team's edits.
+On a project that already has the task-reporting section, press **Add agent instructions** again to append missing guidance on folder MCP, completion, task questions and using each PC's Git checkout. Keep the Syncworking comment markers when adapting the text. Repeating the action preserves the team's edits.
 
 ### Manual task reporting hooks
 

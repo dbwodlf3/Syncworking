@@ -55,6 +55,9 @@ func NewApplication(frontend fs.FS, icon []byte, ignoreTemplate, version string)
 		lastProjectPath: filepath.Join(root, "last-project.json"),
 		loginLaunch:     runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--windows-login",
 	}
+	if runtime.GOOS == "windows" {
+		service.peerViewer = service.moonlightCommand
+	}
 	service.nearby, err = newNearbyDiscovery(root)
 	if err != nil {
 		log.Printf("nearby discovery: %v", err)

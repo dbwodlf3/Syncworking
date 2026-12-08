@@ -149,7 +149,7 @@ func TestActivityCaptureBindsHistoryToIndexedVersions(t *testing.T) {
 		json.NewEncoder(w).Encode(index.Load())
 	}))
 	defer api.Close()
-	s := &syncSession{project: project, projectID: project.ID, url: api.URL, manifestDir: directory}
+	s := &syncSession{project: project, projectID: project.ID, url: api.URL, client: api.Client(), manifestDir: directory}
 	file := ActivityFile{FolderID: project.Folders[0].ID, Path: name, Time: time.Now()}
 	save := func(contents []byte) {
 		t.Helper()

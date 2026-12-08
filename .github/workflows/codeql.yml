@@ -24,6 +24,9 @@ jobs:
           - language: javascript-typescript
             runner: ubuntu-24.04
             build-mode: none
+          - language: python
+            runner: ubuntu-24.04
+            build-mode: none
           - language: actions
             runner: ubuntu-24.04
             build-mode: none

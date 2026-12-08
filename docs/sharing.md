@@ -43,4 +43,4 @@ If a local firewall blocks a feature, allow its traffic on the LAN.
 | File sync | TCP 22001–22128, one port per project |
 | Join requests | TCP 22257–22384, one port per project |
 
-The Syncthing management API listens on the local computer's loopback interface.
+The Syncthing management API listens on the local computer's loopback interface. Before sending the control key, Syncworking authenticates the HTTPS connection with the certificate from that project's local Syncthing profile.

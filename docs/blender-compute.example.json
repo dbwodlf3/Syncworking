@@ -1,0 +1,30 @@
+[
+  {
+    "name": "blender-cpu",
+    "description": "Blender Cycles on the CPU, frame 1 of a packed scene",
+    "executable": "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe",
+    "args": [
+      "--background", "--factory-startup", "--disable-autoexec", "scene.blend",
+      "-E", "CYCLES", "-F", "PNG", "-x", "1", "-o", "//frame####",
+      "-f", "1", "--", "--cycles-device", "CPU"
+    ],
+    "inputs": ["scene.blend"],
+    "outputs": ["frame0001.png"],
+    "tags": ["cpu"],
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "blender-gpu",
+    "description": "Blender Cycles on NVIDIA CUDA, frame 1 of a packed scene",
+    "executable": "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe",
+    "args": [
+      "--background", "--factory-startup", "--disable-autoexec", "scene.blend",
+      "-E", "CYCLES", "-F", "PNG", "-x", "1", "-o", "//frame####",
+      "-f", "1", "--", "--cycles-device", "CUDA"
+    ],
+    "inputs": ["scene.blend"],
+    "outputs": ["frame0001.png"],
+    "tags": ["gpu", "cuda"],
+    "timeout_seconds": 1800
+  }
+]

@@ -15,9 +15,11 @@ const awaitingOwner = task => {
   return check && (!check.answer || check.answer.outcome === 'unknown');
 };
 const active = task => !task.needs_confirmation && !awaitingOwner(task) && ['working', 'requested', 'issue'].includes(task.status);
-const needsAttention = task => task.needs_confirmation || awaitingOwner(task) || task.status === 'issue';
+const needsAttention = task => task.needs_confirmation || awaitingOwner(task) || task.status === 'issue' || task.app_step?.status === 'error';
 
 function statusLabel(task) {
+  if (task.app_stopping) return 'appStopping';
+  if (task.app_step?.status === 'error') return 'appScriptError';
   const check = currentCheck(task);
   if (check) {
     if (!check.answer) return 'taskCheckingOwner';
@@ -40,11 +42,16 @@ function taskRow(task, dates) {
   time.dateTime = task.updated_at;
   time.textContent = t('taskUpdatedAt', { time: dates.format(new Date(task.updated_at)) });
   const scope = item.querySelector('.task-scope');
-  if (task.worker_id) scope.previousElementSibling.dataset.i18n = task.service ? 'handoffInputs' : 'handoffOutputs';
-  scope.textContent = task.service ? task.input_paths?.join('\n') : task.output_paths?.join('\n') ?? task.scope;
+  const showInputs = task.service && !task.output_paths?.length;
+  if (task.worker_id) scope.previousElementSibling.dataset.i18n = showInputs ? 'handoffInputs' : 'handoffOutputs';
+  if (task.service?.startsWith('app.')) scope.previousElementSibling.dataset.i18n = 'appInputs';
+  scope.textContent = showInputs ? task.input_paths?.join('\n') : task.output_paths?.join('\n') ?? task.scope;
   const note = item.querySelector('.task-note');
-  note.textContent = task.note;
-  note.parentElement.hidden = !task.note;
+  const step = task.app_step;
+  note.textContent = step?.error
+    ? (step.line ? t('appErrorLine', { line: step.line, error: step.error }) : step.error)
+    : task.note;
+  note.parentElement.hidden = !note.textContent;
   const reply = item.querySelector('.task-reply');
   reply.textContent = task.reply ?? '';
   reply.parentElement.hidden = !task.reply;
@@ -52,7 +59,7 @@ function taskRow(task, dates) {
     ['.task-changes', task.checkpoint?.changed_paths?.join('\n')],
     ['.task-next', task.status === 'working' && task.checkpoint?.next_step],
   ];
-  if (task.worker_id && !task.service && task.status === 'completed') {
+  if (task.worker_id && task.output_paths?.length && task.status === 'completed') {
     const text = task.delivery
       ? t('handoffVerifiedDelivery', { time: dates.format(new Date(task.delivery.verified_at)) })
       : t('handoffCheckingDelivery');
@@ -81,6 +88,20 @@ function taskRow(task, dates) {
   const complete = item.querySelector('.complete-task');
   complete.hidden = !task.can_complete;
   if (task.can_complete) complete.addEventListener('click', () => showCompletion(task));
+  const stop = item.querySelector('.stop-app-session');
+  stop.hidden = !task.stop_folder;
+  if (task.stop_folder) stop.addEventListener('click', async () => {
+    const view = current;
+    stop.disabled = true;
+    try {
+      await call('StopProjectAppSession', view.id, task.stop_folder, task.id);
+      await refreshProjectTasks();
+    } catch (error) {
+      if (current === view) setMessage('project-tasks-message', translateError(error?.message || String(error)));
+    } finally {
+      stop.disabled = false;
+    }
+  });
   for (const label of item.querySelectorAll('[data-i18n]')) {
     label.textContent = t(label.dataset.i18n);
   }

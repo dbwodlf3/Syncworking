@@ -82,7 +82,8 @@ func Run(ctx context.Context, args []string, version string) error {
 	}
 	if *manage {
 		var caps struct {
-			CanManage *bool `json:"can_manage_projects"`
+			CanManage       *bool `json:"can_manage_projects"`
+			OpenPeerDesktop bool  `json:"can_open_peer_desktop"`
 		}
 		if err := c.do(ctx, "GET", "/projects", nil, "", nil, &caps); err != nil {
 			return err
@@ -90,7 +91,7 @@ func Run(ctx context.Context, args []string, version string) error {
 		if caps.CanManage == nil {
 			return errors.New("update the running Syncworking instance to a version with the project API")
 		}
-		return c.projectServer(version, *caps.CanManage).Run(ctx, &mcp.StdioTransport{})
+		return c.projectServer(version, *caps.CanManage, caps.OpenPeerDesktop).Run(ctx, &mcp.StdioTransport{})
 	}
 	if *claudeProject {
 		c.workspace = os.Getenv("CLAUDE_PROJECT_DIR")

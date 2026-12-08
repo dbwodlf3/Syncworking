@@ -16,6 +16,12 @@ The interface is available in English, Korean, Japanese, and Simplified Chinese.
 
 For cloud VMs and Linux servers, the headless agent can join a desktop Manager over private IPv4 and resume syncing at boot. The systemd template supports independent workspaces and device identities on the same machine. [Run Linux agents on a private network](docs/linux-agents.md)
 
+On Windows, choose **Open remote screen** beside a connected project device to see its current desktop. An agent with screen capture and mouse and keyboard control can open installed apps, inspect errors, and continue in the same Moonlight window. Pair the PCs once using Sunshine and Moonlight. [Set up desktop sharing](docs/agent-handoffs.md#work-in-another-pcs-desktop)
+
+An agent can run a render or another batch program on a teammate's workstation and receive the result in its own project folder. The workstation runs Syncworking and starts its installed program on demand, using its local CPU, RAM and supported GPU. [Register a program on the receiving PC](docs/agent-handoffs.md#run-an-installed-program-on-another-pc)
+
+An agent can also keep Blender open on that workstation, write short scripts to adjust the scene, inspect each preview or error and continue from the same scene. Other installed programs can expose named actions in a persistent working directory. [Set up an app session](docs/agent-handoffs.md#keep-an-app-session-open)
+
 ## Set up Syncworking for your team's AI agents
 
 After a PC joins and registers its folder, Syncworking finds signed-in Codex and Claude Code CLIs on that PC and configures the folder's MCP server and task hooks. **Project settings → Project folders** shows each client's setup and whether its MCP connection and a hook have run. Open the folder in a new agent session and accept any trust prompts in the client. **Add agent instructions** adds the shared workflow to that project's `AGENTS.md` and connects `CLAUDE.md`. Agents can report work, ask the originating PC about a task and request verified results from another workstation. [Installation and MCP setup](INSTALL.README.md) · [Compute handoffs](docs/agent-handoffs.md)

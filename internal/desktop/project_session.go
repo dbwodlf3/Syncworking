@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"log"
 	"reflect"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ type App struct {
 	mu              sync.Mutex
 	invite          *invitation
 	active          *projects.Entry
+	viewers         map[string]desktopViewer // Local viewers for this project, protected by mu.
 	waiting         *pendingJoin
 	store           projects.Store
 	invitationPort  int
@@ -110,6 +112,9 @@ func (app *App) Stop() {
 }
 
 func (app *App) stopLocked() {
+	if err := app.reconcileViewers(nil); err != nil {
+		log.Printf("closing project desktop viewers: %v", err)
+	}
 	app.invite.close()
 	app.invite, app.active, app.waiting = nil, nil, nil
 	app.engine.stop()
@@ -148,6 +153,11 @@ func (app *App) state() (DesktopState, error) {
 func (ws *App) refresh() error {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
+	if len(ws.viewers) > 0 {
+		if _, err := ws.refreshDesktopViewers(); err != nil {
+			return err
+		}
+	}
 	if ws.waiting != nil {
 		_, err := ws.checkJoin()
 		return err

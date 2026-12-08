@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,6 +36,17 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	if d.supervisedGuest != nil {
 		return
 	}
+	if d.peerViewer != nil {
+		mux.HandleFunc("POST /api/v1/projects/{id}/desktop/open", projectCommandContext(d, http.StatusOK, func(ctx context.Context, id string, in agentapi.PeerDesktop) (any, error) {
+			if !deviceIDPattern.MatchString(in.DeviceID) {
+				return nil, fmt.Errorf("%w: use a device ID from get_project", errProjectArgument)
+			}
+			if (in.MinResources != nil && in.ReadyFolderID == "") || !in.MinResources.Valid() {
+				return nil, fmt.Errorf("%w: provide ready_folder_id and valid resource minimums", errProjectArgument)
+			}
+			return d.openPeerDesktop(ctx, id, in)
+		}))
+	}
 	mux.HandleFunc("GET /api/v1/nearby", d.agentNearby)
 	mux.HandleFunc("POST /api/v1/spaces", projectCommand(d, http.StatusCreated, d.agentCreateSpace))
 	mux.HandleFunc("POST /api/v1/projects", projectCommand(d, http.StatusCreated, d.agentCreateProject))
@@ -50,6 +62,10 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 // Desktop operations accept the same inputs and take the same session locks as the UI.
 // An HTTP caller cannot supply an executable for the app to run.
 func projectCommand[In any](d *Desktop, success int, run func(string, In) (any, error)) http.HandlerFunc {
+	return projectCommandContext(d, success, func(_ context.Context, id string, input In) (any, error) { return run(id, input) })
+}
+
+func projectCommandContext[In any](d *Desktop, success int, run func(context.Context, string, In) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id != "" {
@@ -70,7 +86,7 @@ func projectCommand[In any](d *Desktop, success int, run func(string, In) (any, 
 		// Starting the engine and configuring several folders can exceed the
 		// normal HTTP write timeout, especially on the first run.
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
-		result, err := run(id, input)
+		result, err := run(r.Context(), id, input)
 		if err != nil {
 			status := http.StatusConflict
 			switch {

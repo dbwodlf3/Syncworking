@@ -8,12 +8,28 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
+func (d *Desktop) gitClient() (gitrepo.Client, error) {
+	roots, err := d.registeredProgramRoots()
+	if err != nil {
+		return gitrepo.Client{}, err
+	}
+	return gitrepo.Find(roots)
+}
+
 func (d *Desktop) InspectGitCheckout(path string) (gitrepo.Checkout, error) {
-	return gitrepo.Inspect(path)
+	client, err := d.gitClient()
+	if err != nil {
+		return gitrepo.Checkout{}, err
+	}
+	return client.Inspect(path)
 }
 
 func (d *Desktop) SaveGitFolder(id, folderID, path, remote, branch string) error {
-	binding, err := gitrepo.NewBinding(path, remote, branch)
+	client, err := d.gitClient()
+	if err != nil {
+		return err
+	}
+	binding, err := client.NewBinding(path, remote, branch)
 	if err != nil {
 		return err
 	}
@@ -80,5 +96,9 @@ func (d *Desktop) runGitFolder(id, folderID string, push bool) (string, error) {
 	if err := d.registry().CheckFolderOwnership(id, []projects.Folder{{Path: binding.Path}}); err != nil {
 		return "", err
 	}
-	return d.gitOperations.Transfer(binding, push)
+	client, err := d.gitClient()
+	if err != nil {
+		return "", err
+	}
+	return d.gitOperations.Transfer(client, binding, push)
 }

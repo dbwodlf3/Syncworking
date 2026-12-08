@@ -97,12 +97,7 @@ func (m *connectionMonitor) scan(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
-	var roots []string
-	for _, e := range entries {
-		for _, f := range e.Project.Folders {
-			roots = append(roots, f.Path)
-		}
-	}
+	roots := projects.SharedPaths(entries)
 	if len(roots) == 0 {
 		m.clients = nil
 		m.probeAt = time.Time{}

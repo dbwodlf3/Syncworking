@@ -16,20 +16,46 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/agentworker"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
+	"github.com/dbwodlf3/Syncworking/internal/hostload"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 type folderReceiver struct {
 	desktop       *Desktop
 	secret        string
+	state         string
 	agents        []agentworker.Agent
 	currentAgents func() []agentworker.Agent
+	busy          map[receiverLane]bool
+	resources     *hostload.Snapshot
 }
 
+type receiverLane int
+
+const (
+	checkLane receiverLane = iota
+	modelLane
+	programLane
+	appLane
+)
+
 type incomingWork struct {
-	id    string
-	model bool
-	run   func(context.Context) error
+	id   string
+	lane receiverLane
+	run  func(context.Context) error
+}
+
+func serviceLane(p handoff.LocalService) receiverLane {
+	switch {
+	case p.Program != nil && p.Program.Adapter != "":
+		return appLane
+	case p.Program != nil:
+		return programLane
+	case p.Kind == handoff.Review:
+		return modelLane
+	default:
+		return checkLane
+	}
 }
 
 func (d *Desktop) startReceiver(state string, connectClients bool) (func(), error) {
@@ -44,7 +70,7 @@ func (d *Desktop) startReceiver(state string, connectClients bool) (func(), erro
 	monitor.setupEnabled = connectClients
 	ctx, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	r := &folderReceiver{desktop: d, secret: secret}
+	r := &folderReceiver{desktop: d, secret: secret, state: state}
 	r.currentAgents = func() []agentworker.Agent {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -68,6 +94,22 @@ func (r *folderReceiver) services() []handoff.LocalService {
 	return services
 }
 
+func (d *Desktop) programRoots(entries []projects.Entry) []string {
+	shares := projects.SharedPaths(entries)
+	for _, entry := range entries {
+		shares = append(shares, d.projectManifestDir(entry))
+	}
+	return shares
+}
+
+func (d *Desktop) registeredProgramRoots() ([]string, error) {
+	entries, err := d.registry().Projects()
+	if err != nil {
+		return nil, err
+	}
+	return d.programRoots(entries), nil
+}
+
 func (r folderReceiver) collect(ctx context.Context) ([]incomingWork, error) {
 	if r.currentAgents != nil {
 		r.agents = r.currentAgents()
@@ -78,6 +120,7 @@ func (r folderReceiver) collect(ctx context.Context) ([]incomingWork, error) {
 	}
 	var work []incomingWork
 	services := r.services()
+	shares := r.desktop.programRoots(entries)
 	for _, entry := range entries {
 		checks, err := r.completionWork(ctx, entry)
 		if err != nil && ctx.Err() == nil {
@@ -92,7 +135,11 @@ func (r folderReceiver) collect(ctx context.Context) ([]incomingWork, error) {
 			if problem != nil || ws.entry.ID != entry.ID || ws.folder.ID != folder.ID {
 				continue
 			}
-			items, err := r.folderWork(ctx, ws, services)
+			programs, err := handoff.LoadPrograms(r.state, folder.ID, shares)
+			if err != nil {
+				log.Printf("compute profiles for %s: %v", folder.ID, err)
+			}
+			items, err := r.folderWork(ctx, ws, slices.Concat(services, programs))
 			work = append(work, items...)
 			if err != nil && ctx.Err() == nil {
 				log.Printf("agent receiver: %v", err)
@@ -149,6 +196,10 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, serv
 	session := r.desktop.handoffSession(ws)
 	local := map[string]handoff.LocalService{}
 	for _, p := range services {
+		// A peer looking for a spare PC should see work in any project or
+		// service on this receiver, including work using the same GPU.
+		p.Busy = len(r.busy) != 0
+		p.Resources = r.resources
 		p.Indexed = func(f handoff.File) bool {
 			return r.desktop.indexedArtifact(ws.entry, ws.folder, f, p.Kind == handoff.Review)
 		}
@@ -166,24 +217,32 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, serv
 	var work []incomingWork
 	for _, job := range jobs.Handoffs {
 		switch p, ours := local[job.WorkerID]; {
-		case job.LocalRequester && job.Status == "completed" && job.Service == "" && job.Delivery == nil:
+		case job.LocalRequester && job.Status == "completed" && len(job.OutputPaths) != 0 && job.Delivery == nil:
 			work = append(work, incomingWork{id: prefix + job.ID, run: func(ctx context.Context) error { return session.ConfirmDelivery(ctx, job.ID) }})
 		case ours && job.Status != "completed" && job.Status != "declined":
-			work = append(work, incomingWork{id: prefix + job.ID, model: p.Kind == handoff.Review, run: func(ctx context.Context) error { return session.Receive(ctx, r.secret, p, job.ID) }})
+			lane := serviceLane(p)
+			if job.AppStopping && job.Status != "working" {
+				lane = checkLane
+			}
+			work = append(work, incomingWork{id: prefix + job.ID, lane: lane, run: func(ctx context.Context) error { return session.Receive(ctx, r.secret, p, job.ID) }})
 		}
 	}
 	inbox, err := r.desktop.listTaskQuestions(ws.entry, ws.folder.ID, agentapi.QuestionFilter{Inbox: true})
 	for _, q := range inbox.Questions {
 		if q.Kind == "status" || ((q.Kind == "" || q.Kind == "agent") && len(r.agents) > 0) {
-			work = append(work, incomingWork{id: prefix + q.ID, model: q.Kind != "status", run: func(ctx context.Context) error { return r.answer(ctx, ws, q) }})
+			lane := checkLane
+			if q.Kind != "status" {
+				lane = modelLane
+			}
+			work = append(work, incomingWork{id: prefix + q.ID, lane: lane, run: func(ctx context.Context) error { return r.answer(ctx, ws, q) }})
 		}
 	}
 	return work, err
 }
 
-// One native check and one model turn can run concurrently. The least recently
+// A program, a native check and a model turn can run concurrently. The least recently
 // attempted jobs go first, so a missing input never starves another folder.
-func (r *folderReceiver) monitor(ctx context.Context) {
+func (r folderReceiver) monitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	var wg sync.WaitGroup
@@ -192,10 +251,13 @@ func (r *folderReceiver) monitor(ctx context.Context) {
 		work incomingWork
 		err  error
 	}
-	results := make(chan finished, 2)
-	busy := map[bool]bool{}
+	results := make(chan finished, 4)
+	r.busy = make(map[receiverLane]bool)
+	var sampler hostload.Sampler
+	running := map[string]bool{}
 	last := map[string]time.Time{}
 	for {
+		r.resources = sampler.Read(time.Now())
 		work, err := r.collect(ctx)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("agent receiver: %v", err)
@@ -204,10 +266,11 @@ func (r *folderReceiver) monitor(ctx context.Context) {
 		pending := map[string]bool{}
 		for _, item := range work {
 			pending[item.id] = true
-			if ctx.Err() != nil || busy[item.model] || time.Since(last[item.id]) < 5*time.Second {
+			if ctx.Err() != nil || r.busy[item.lane] || running[item.id] || time.Since(last[item.id]) < 5*time.Second {
 				continue
 			}
-			busy[item.model] = true
+			r.busy[item.lane] = true
+			running[item.id] = true
 			last[item.id] = time.Now()
 			wg.Go(func() { results <- finished{item, item.run(ctx)} })
 		}
@@ -221,7 +284,8 @@ func (r *folderReceiver) monitor(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case result := <-results:
-			busy[result.work.model] = false
+			delete(r.busy, result.work.lane)
+			delete(running, result.work.id)
 			var rejection *handoff.Rejection
 			if result.err != nil && !errors.As(result.err, &rejection) && ctx.Err() == nil {
 				log.Printf("agent receiver: %v", result.err)

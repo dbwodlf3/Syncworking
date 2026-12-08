@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"time"
@@ -58,15 +59,40 @@ func listReadError(err error) error {
 	return nil
 }
 
-func (s Catalog) ListWorkers(_ context.Context, _ Empty) (Workers, error) {
-	list := Workers{Workers: []Worker{}}
+func (s *Session) ListWorkers(ctx context.Context, in WorkerFilter) (Workers, error) {
+	connected, err := s.readyPeers(in.ReadyRemoteOnly || in.MinResources != nil)
+	if err != nil {
+		return Workers{}, err
+	}
+	return s.Catalog.WorkerOffers(ctx, in, connected)
+}
+
+// WorkerOffers compares the synced offers to the caller's latest authenticated
+// project connections. The same check is used for discovery and desktop launch.
+func (s Catalog) WorkerOffers(ctx context.Context, in WorkerFilter, connected map[string]bool) (Workers, error) {
+	list := Workers{Workers: []WorkerStatus{}}
+	if !in.MinResources.Valid() {
+		return list, invalid("minimum idle CPU must be between 0 and 100 percent")
+	}
+	readyOnly := in.ReadyRemoteOnly || in.MinResources != nil
+	local, err := manifest.LocalWriterID(s.directory)
+	if err != nil {
+		return list, err
+	}
+	pending, err := s.pendingWork(ctx)
+	if err != nil {
+		return list, err
+	}
 	now := time.Now()
-	err := s.eachWorker(func(rec storedRecord[Worker]) {
+	err = s.eachWorker(func(rec storedRecord[Worker]) {
 		w := rec.Value
-		if w.Service != "" && !w.matches(Request{Service: w.Service}, now) {
+		if w.Service != "" && (!w.current(now) || (isProgramService(w.Service) && !w.Files.valid())) {
 			w.Available = false
 		}
-		list.Workers = append(list.Workers, w)
+		status := WorkerStatus{Worker: w, Local: rec.Owner == local, PendingJobs: pending.byDevice[rec.Owner]}
+		if !readyOnly || (!status.Local && w.ready(now, status.PendingJobs, connected, in.MinResources)) {
+			list.Workers = append(list.Workers, status)
+		}
 	})
 	return list, err
 }
@@ -110,12 +136,15 @@ func (s Catalog) detail(id string) (Detail, error) {
 func (s Catalog) jobDetail(id string, record storedRecord[Job]) (Detail, error) {
 	var detail Detail
 	j := record.Value
+	if isAppService(j.Service) != (j.App != nil) || (j.App != nil && !s.validAppRequest(record)) {
+		return detail, errors.New("invalid app session signature")
+	}
 	if j.ID != id || !projects.ValidID(j.WorkerID) || !projects.ValidChangeID(record.Target) || j.CreatedAt.IsZero() ||
 		!validJobShape(j.Service, j.ExpectedPNG, len(j.Inputs), len(j.OutputPaths)) || !validArtifactManifest(j.Inputs) {
 		return detail, errors.New("invalid handoff manifest")
 	}
-	for _, path := range j.OutputPaths {
-		if !artifactPath(path) {
+	for _, name := range j.OutputPaths {
+		if !artifactPath(name) || (isProgramService(j.Service) && path.Dir(name) != "handoffs/"+j.ID) {
 			return detail, errors.New("invalid handoff file path")
 		}
 	}
@@ -135,7 +164,7 @@ func (s Catalog) jobDetail(id string, record storedRecord[Job]) (Detail, error) 
 		if status.Status == "completed" && j.Service != "" && (status.Evidence == nil || !slices.Equal(status.Evidence.Inputs, j.Inputs) || !sameSize(status.Evidence.PNG, j.ExpectedPNG)) {
 			return detail, errors.New("invalid evidence for the completed service")
 		}
-		if status.Status == "completed" && j.Service == "" {
+		if status.Status == "completed" && len(j.OutputPaths) != 0 {
 			receipt, found, err := readRecord[Delivery](s, "delivery", id)
 			if err != nil && listReadError(err) != nil {
 				return detail, err
@@ -148,7 +177,7 @@ func (s Catalog) jobDetail(id string, record storedRecord[Job]) (Detail, error) 
 	return detail, nil
 }
 
-func (s Catalog) List(_ context.Context, in Filter) (List, error) {
+func (s Catalog) List(ctx context.Context, in Filter) (List, error) {
 	list := List{Handoffs: []Summary{}}
 	if in.WorkerID != "" && !projects.ValidID(in.WorkerID) {
 		return list, invalid("invalid worker ID")
@@ -166,6 +195,9 @@ func (s Catalog) List(_ context.Context, in Filter) (List, error) {
 		return list, err
 	}
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return list, err
+		}
 		rec, err := s.job(id)
 		if err == nil && local != "" && rec.Owner != local && rec.Target != local {
 			continue
@@ -182,6 +214,22 @@ func (s Catalog) List(_ context.Context, in Filter) (List, error) {
 		}
 		if in.WorkerID == "" || d.Request.WorkerID == in.WorkerID {
 			row := d.summary()
+			row.workerOwner = rec.Target
+			if d.Request.App != nil && !terminalReport(row.Status) {
+				seq := d.Request.App.Sequence
+				row.AppStep = &AppStepSummary{Sequence: seq, Status: "pending"}
+				res, err := s.appResult(d.Request, seq)
+				if err == nil && res != nil {
+					row.AppStep.Status, row.AppStep.Line, row.AppStep.Error = res.Status, res.Line, res.Error
+				}
+				row.AppStopping, err = s.stopPending(d.Request)
+				if err != nil {
+					if failure := listReadError(err); failure != nil {
+						return list, failure
+					}
+					continue
+				}
+			}
 			row.LocalRequester = local != "" && rec.Owner == local
 			row.LocalWorker = local != "" && rec.Target == local
 			list.Handoffs = append(list.Handoffs, row)

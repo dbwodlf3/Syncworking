@@ -24,6 +24,10 @@ Place the Syncthing 2.x executable in a `syncthing/` directory next to the built
 
 Run `go test ./...` from the repository root. To include the Syncthing integration tests, set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Syncthing 2.x executable and run `go test -v ./...`.
 
+To exercise registered programs on two local peers, run `go test -v -run '^TestRegisteredProgramsAcrossPeers$' ./internal/desktop` with the same Syncthing setting. Set `SYNCWORKING_TEST_BLENDER` to an installed Blender executable to render and verify a CPU frame. Set `SYNCWORKING_TEST_CYCLES_GPU` to the installed Cycles GPU backend, such as `CUDA`, to render and verify a second frame.
+
+With the same environment, run `go test -v -run '^TestAppSessionsAcrossPeers$' ./internal/desktop` for persistent action workspaces and live Blender sessions. It submits multiple scripts, retries a submission, recovers from an error inside the scene and verifies the returned PNGs and exported scene. Set `SYNCWORKING_TEST_MCP` to the absolute path of the packaged Syncworking executable to exercise its folder MCP entry point.
+
 ### Headless Linux agents
 
 Build the server executable with `CGO_ENABLED=0 go build -mod=readonly -tags headless -o bin/syncworking-agent .` on Linux. It uses Go and Syncthing 2.x and builds without desktop libraries. Run `CGO_ENABLED=0 go test -tags headless ./...` for the headless build. Set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Linux Syncthing 2.x binary to exercise enrollment, two-worker sync and restart.

@@ -1,6 +1,8 @@
 // Package agentapi defines project request bodies shared by HTTP and MCP.
 package agentapi
 
+import "github.com/dbwodlf3/Syncworking/internal/hostload"
+
 type CreateSpace struct {
 	Name string `json:"name" jsonschema:"Unique name for a project space on this computer."`
 }
@@ -23,6 +25,12 @@ type Join struct {
 
 type InviteDevice struct {
 	PeerID string `json:"peer_id" jsonschema:"Nearby discovery ID of the target PC from list_nearby_devices."`
+}
+
+type PeerDesktop struct {
+	DeviceID      string             `json:"device_id" jsonschema:"Exact sync.peers[].id of the intended device with directLan=true in get_project."`
+	ReadyFolderID string             `json:"ready_folder_id,omitempty" jsonschema:"For a proposed spare PC, recheck its current offer in this project folder before opening a new viewer."`
+	MinResources  *hostload.Minimums `json:"min_resources,omitempty" jsonschema:"CPU and RAM minimums from discovery. Supply ready_folder_id for this check."`
 }
 
 type InvitationResponse struct {

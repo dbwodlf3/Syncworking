@@ -1,6 +1,12 @@
 # Share commits through a Git remote
 
-A Git remote lets one computer push commits and another pull them later, even if the two are never online together. Each computer using these Git actions needs Git on its `PATH`, an existing checkout, and access to the remote through its configured SSH key or Git credential helper.
+A Git remote lets one computer push commits and another pull them later, even if the two are never online together. Each computer using these Git actions needs Git on its `PATH`, an existing checkout, and access to the remote through its configured SSH key or Git credential helper. Install the Git executable outside the synchronized folders.
+
+## Why each PC keeps its own `.git`
+
+The default sync rules exclude `.git`. Git writes commit objects before moving branch references and keeps a staging index for each checkout. File sync could deliver a reference before its object or overwrite another PC's staging index. For example, when you save a file on PC A, the edit can arrive on PC B through Syncworking. Once A commits and pushes the change, B can also fetch that commit from the remote.
+
+A PC used only for editing can work with the files as they arrive. If it also needs Git history, use its existing checkout of the team repository. If it only has the received files, clone the agreed remote into a new directory outside the shared folder. Use that checkout for Git and bring over only the edits you intend to commit.
 
 ## Decide who creates commits
 
@@ -20,6 +26,8 @@ Git operates on the checkout you selected. If it is also the Syncthing shared fo
 
 On the first computer, commit your changes with your usual Git tools, then select **Push commits**. Syncworking uses a regular push from the configured local branch to the selected remote branch.
 
-On the receiving computer, **Pull commits** requires clean tracked files and allows fast-forward updates only. Pulling, switching branches, or stashing inside a synced checkout changes working files that can propagate to peers. Use a separate clean checkout outside the shared folder to integrate branches while teammates are editing. If the branches have diverged, reconcile them with your Git tools before trying again. [Git pull](https://git-scm.com/docs/git-pull) · [Git push](https://git-scm.com/docs/git-push)
+On the receiving PC, check the checkout root with `git rev-parse --show-toplevel` and the branch and local edits with `git status --short --branch`. To inspect new commits while keeping the working files intact, run `git fetch <remote> <branch>` using the configured names. Then `git rev-list --left-right --count HEAD...FETCH_HEAD` shows how many commits are unique to the local branch (first count) and to the fetched branch (second count).
+
+If only the fetched branch has new commits, **Pull commits** can fast-forward the checkout when its tracked files are clean. In a clean checkout you can also run `git pull --ff-only <remote> <branch>`. If the second count is zero, the local branch already contains the fetched commits. With uncommitted edits, you can review incoming commits using `git log HEAD..FETCH_HEAD`. If both branches have unique commits or applying them would disturb shared work, integrate in a separate checkout. Pulling, switching branches or stashing in a shared checkout can change working files on every connected PC. [Git pull](https://git-scm.com/docs/git-pull) · [Git push](https://git-scm.com/docs/git-push)
 
 To inspect a particular contribution, `git show --format=fuller <commit>` shows the author, committer, message, and patch. To count commits on the integrated branch including people credited by a `Co-authored-by` trailer, run `git shortlog -sne --group=author --group=trailer:co-authored-by HEAD`. A joint commit can count for several people. [Git shortlog](https://git-scm.com/docs/git-shortlog)

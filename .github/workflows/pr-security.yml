@@ -40,6 +40,12 @@ jobs:
       - name: Test private settings, shared executables and agent review boundaries
         run: go test -count=1 -mod=readonly -run 'Test(TrackedSettingsStayPrivate|PrivateArtifactPaths|EngineRejectsSharedExecutable|SetupFollowsLocalRegistrationAndLogin|ReviewRequiresIndexedFileVersion|RoutingPreservesTargetAcrossRetries)$' ./internal/agentsetup ./internal/handoff ./internal/desktop
 
+      - name: Test program permissions, session signatures and worker capacity
+        run: go test -count=1 -mod=readonly ./internal/handoff ./internal/hostload
+
+      - name: Test paired desktop access, certificate pinning and execution between peers
+        run: go test -count=1 -mod=readonly -run '^Test(MCPPeerDesktop|PeerDesktopMoonlightCommand|SyncthingControlAuthenticatesProfile|LegacySyncthingControl|RegisteredProgramsAcrossPeers|AppSessionsAcrossPeers)$' ./internal/desktop
+
       - name: Test in-app update and project restart on Windows
         run: go test -count=1 -mod=readonly -v -run 'Test(WindowsReleaseSelection|UpdateDownloadBoundaries|PrepareVerifyAndDefer|DeferredUpdateCache|WindowsUpdateRestartsIntoVerifiedImage|UpdateRestoresOnlyOpenProjects)$' ./internal/update ./internal/desktop
 

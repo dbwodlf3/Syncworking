@@ -242,6 +242,21 @@ func TestAddAgentInstructions(t *testing.T) {
 		t.Fatal("existing receiver instructions did not receive the completion check upgrade")
 	}
 	install(false)
+
+	old, _, _ = strings.Cut(read(agents), gitCheckoutMarker)
+	write(agents, old)
+	install(true)
+	if got := read(agents); !strings.HasPrefix(got, old) || strings.Count(got, gitCheckoutMarker) != 1 || !strings.Contains(got, "git pull --ff-only") {
+		t.Fatal("existing team instructions did not receive the Git checkout guidance")
+	}
+	install(false)
+	old, _, _ = strings.Cut(read(agents), remoteCapacityMarker)
+	write(agents, old)
+	install(true)
+	if got := read(agents); !strings.HasPrefix(got, old) || strings.Count(got, remoteCapacityMarker) != 1 || !strings.Contains(got, "ready_remote_only=true") {
+		t.Fatal("existing team instructions did not receive the remote capacity guidance")
+	}
+	install(false)
 }
 
 func TestAgentInstructionsRespectLinkedFiles(t *testing.T) {

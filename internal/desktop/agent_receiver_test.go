@@ -170,7 +170,7 @@ func verifyResidentPeers(t *testing.T, host, guest *Desktop, a, b *mcp.ClientSes
 				verifiers++
 			}
 		}
-		return verifiers == 2 && slices.ContainsFunc(offers.Workers, func(w handoff.Worker) bool { return w.Service == handoff.Review && w.Available })
+		return verifiers == 2 && slices.ContainsFunc(offers.Workers, func(w handoff.WorkerStatus) bool { return w.Service == handoff.Review && w.Available })
 	})
 	in := handoff.Request{RequestKey: strings.Repeat("e", 32), Agent: "Codex", Title: "Check the scene", Instructions: "Review the supplied scene text", Requirements: "Text", InputPaths: []string{"scene.txt"}, Service: handoff.Review, RequiredTags: []string{"claude"}}
 	var review handoff.Job

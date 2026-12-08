@@ -156,3 +156,16 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 	}
 	return nil
 }
+
+// SharedPaths returns the local data folders from registered projects.
+func SharedPaths(entries []Entry) []string {
+	var paths []string
+	for _, entry := range entries {
+		for _, folder := range entry.Project.Folders {
+			if folder.Path != "" {
+				paths = append(paths, folder.Path)
+			}
+		}
+	}
+	return paths
+}

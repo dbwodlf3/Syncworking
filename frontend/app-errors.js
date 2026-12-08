@@ -1,6 +1,10 @@
 // Match service messages at the UI boundary so logs and protocol errors keep their original text.
 // Translations are in English, Japanese and Simplified Chinese.
 export const appErrors = {
+  '선택한 기기의 직접 LAN 연결을 확인하세요': ['Check that the selected device has a direct LAN connection.', '選択した機器が LAN で直接接続されていることを確認してください。', '请确认所选设备已通过局域网直接连接。'],
+  '원격 화면은 Windows 데스크톱에서 열 수 있습니다': ['Open the remote screen from the Windows desktop app.', 'Windows デスクトップアプリからリモート画面を開いてください。', '请从 Windows 桌面应用打开远程屏幕。'],
+  'Moonlight를 시작할 수 없습니다. 이 PC의 설치 상태를 확인하세요': ['Could not start Moonlight. Check its installation on this PC.', 'Moonlight を起動できません。この PC のインストールを確認してください。', '无法启动 Moonlight。请检查本机的安装。'],
+  '이 PC의 Program Files에 Moonlight를 설치하고 옆 PC의 Sunshine과 PIN으로 페어링하세요': ['Install Moonlight under Program Files on this PC and pair it with Sunshine on the other PC using a PIN.', 'この PC の Program Files に Moonlight をインストールし、相手の PC の Sunshine と PIN でペアリングしてください。', '请在本机的 Program Files 下安装 Moonlight，然后使用 PIN 与对方电脑的 Sunshine 配对。'],
   '작업 보고가 변경되었습니다. 최신 상태를 확인하세요': ['The report changed. Check its latest status.', '報告が変更されました。最新の状態を確認してください。', '报告已更改。请查看最新状态。'],
   '작업과 완료 보고를 확인하세요': ['Check the task and its completion note.', 'タスクと完了報告を確認してください。', '请检查任务和完成报告。'],
   '작업을 찾을 수 없습니다': ['Task not found.', 'タスクが見つかりません。', '找不到任务。'],

@@ -14,7 +14,7 @@ const DefaultPort = 22255
 const portFile = "agent-api-port"
 
 func Port(state string) (int, error) {
-	b, err := os.ReadFile(filepath.Join(state, portFile))
+	b, err := atomicfile.ReadRegular(filepath.Join(state, portFile), 64)
 	if errors.Is(err, os.ErrNotExist) {
 		return DefaultPort, nil
 	}

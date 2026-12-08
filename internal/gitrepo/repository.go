@@ -28,26 +28,43 @@ type Checkout struct {
 	Remotes []string
 }
 
-func Inspect(path string) (Checkout, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return inspect(ctx, path)
+// Client keeps one validated Git executable for all commands in an operation.
+type Client struct {
+	executable string
 }
 
-func inspect(ctx context.Context, path string) (Checkout, error) {
+func Find(sharedPaths []string) (Client, error) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return Client{}, errors.New("Git을 설치하고 PATH에서 실행할 수 있게 설정하세요")
+	}
+	exe, ok := process.LocalFile(path, sharedPaths)
+	if !ok {
+		return Client{}, errors.New("공유 폴더 밖에 설치된 Git 실행 파일을 사용하세요")
+	}
+	return Client{executable: exe}, nil
+}
+
+func (c Client) Inspect(path string) (Checkout, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return c.inspect(ctx, path)
+}
+
+func (c Client) inspect(ctx context.Context, path string) (Checkout, error) {
 	if !filepath.IsAbs(path) {
 		return Checkout{}, errors.New("Git 작업 폴더를 선택하세요")
 	}
-	root, err := Output(ctx, path, "rev-parse", "--show-toplevel")
+	root, err := c.Output(ctx, path, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return Checkout{}, err
 	}
 	root = filepath.FromSlash(root)
-	branch, err := Output(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	branch, err := c.Output(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
 		return Checkout{}, errors.New("Git 작업 폴더에서 로컬 브랜치를 먼저 선택하세요")
 	}
-	remotes, err := Output(ctx, root, "remote")
+	remotes, err := c.Output(ctx, root, "remote")
 	if err != nil {
 		return Checkout{}, err
 	}
@@ -55,8 +72,8 @@ func inspect(ctx context.Context, path string) (Checkout, error) {
 }
 
 // Output runs Git in a checkout with the app's noninteractive environment.
-func Output(ctx context.Context, path string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", path, "-c", "protocol.ext.allow=never"}, args...)...)
+func (c Client) Output(ctx context.Context, path string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, c.executable, append([]string{"-C", path, "-c", "protocol.ext.allow=never"}, args...)...)
 	process.HideWindow(cmd)
 	for _, variable := range os.Environ() {
 		name, _, _ := strings.Cut(variable, "=")
@@ -85,10 +102,10 @@ func Output(ctx context.Context, path string, args ...string) (string, error) {
 	return text, nil
 }
 
-func NewBinding(path, remote, branch string) (Binding, error) {
+func (c Client) NewBinding(path, remote, branch string) (Binding, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	checkout, err := inspect(ctx, path)
+	checkout, err := c.inspect(ctx, path)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -99,7 +116,7 @@ func NewBinding(path, remote, branch string) (Binding, error) {
 	if branch == "" || strings.HasPrefix(branch, "-") {
 		return Binding{}, errors.New("Git 원격 브랜치를 확인하세요")
 	}
-	if _, err := Output(ctx, checkout.Path, "check-ref-format", "refs/heads/"+branch); err != nil {
+	if _, err := c.Output(ctx, checkout.Path, "check-ref-format", "refs/heads/"+branch); err != nil {
 		return Binding{}, errors.New("Git 원격 브랜치를 확인하세요")
 	}
 	return Binding{Path: checkout.Path, Remote: remote, LocalBranch: checkout.Branch, RemoteBranch: branch}, nil
@@ -110,7 +127,7 @@ type Operations struct {
 	checkouts sync.Map
 }
 
-func (ops *Operations) Transfer(binding Binding, push bool) (string, error) {
+func (ops *Operations) Transfer(c Client, binding Binding, push bool) (string, error) {
 	// A checkout may be assigned to more than one project folder.
 	key := filepath.Clean(binding.Path)
 	if root, err := filepath.EvalSymlinks(key); err == nil {
@@ -124,7 +141,7 @@ func (ops *Operations) Transfer(binding Binding, push bool) (string, error) {
 	defer lock.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	checkout, err := inspect(ctx, binding.Path)
+	checkout, err := c.inspect(ctx, binding.Path)
 	if err != nil {
 		return "", err
 	}
@@ -134,21 +151,21 @@ func (ops *Operations) Transfer(binding Binding, push bool) (string, error) {
 		return "", errors.New("Git 작업 폴더의 브랜치나 원격 저장소가 바뀌었습니다. 연결을 확인하세요")
 	}
 	remoteRef := "refs/heads/" + binding.RemoteBranch
-	if _, err := Output(ctx, checkout.Path, "check-ref-format", remoteRef); err != nil {
+	if _, err := c.Output(ctx, checkout.Path, "check-ref-format", remoteRef); err != nil {
 		return "", errors.New("Git 원격 브랜치를 확인하세요")
 	}
 	if push {
 		refspec := "refs/heads/" + binding.LocalBranch + ":" + remoteRef
-		return Output(ctx, checkout.Path, "-c", fmt.Sprintf("remote.%s.mirror=false", binding.Remote),
+		return c.Output(ctx, checkout.Path, "-c", fmt.Sprintf("remote.%s.mirror=false", binding.Remote),
 			"push", "--no-follow-tags", "--recurse-submodules=no", "--porcelain", "--", binding.Remote, refspec)
 	}
-	status, err := Output(ctx, checkout.Path, "status", "--porcelain", "--untracked-files=no")
+	status, err := c.Output(ctx, checkout.Path, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return "", err
 	}
 	if status != "" {
 		return "", errors.New("가져오기 전에 Git 작업 폴더의 수정 사항을 커밋하거나 보관하세요")
 	}
-	return Output(ctx, checkout.Path, "pull", "--ff-only", "--no-rebase", "--no-autostash",
+	return c.Output(ctx, checkout.Path, "pull", "--ff-only", "--no-rebase", "--no-autostash",
 		"--recurse-submodules=no", "--", binding.Remote, remoteRef)
 }

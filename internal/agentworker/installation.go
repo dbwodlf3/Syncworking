@@ -54,7 +54,7 @@ func findInstallation(name string, dirs, folders []string) (Installation, bool) 
 			return Installation{}, false
 		}
 		_, err := exec.LookPath(path)
-		resolved, ok := process.LocalExecutable(path, folders)
+		resolved, ok := process.LocalFile(path, folders)
 		return Installation{name, resolved}, err == nil && ok
 	}
 	for _, dir := range dirs {
@@ -98,6 +98,6 @@ func (i Installation) Login(ctx context.Context, localDir string) string {
 
 // A shared project must not supply the agent executable that probes a login.
 func (i Installation) Outside(folders []string) bool {
-	_, ok := process.LocalExecutable(i.Path, folders)
+	_, ok := process.LocalFile(i.Path, folders)
 	return ok
 }

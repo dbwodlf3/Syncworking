@@ -115,24 +115,6 @@ func issueCertificate(private crypto.Signer, expires time.Time, usage ...x509.Ex
 	return tls.Certificate{Certificate: [][]byte{certificate}, PrivateKey: private}, hex.EncodeToString(digest[:]), nil
 }
 
-func verifyInvitationPeer(usage x509.ExtKeyUsage, matchesPin func(*x509.Certificate) bool) func(tls.ConnectionState) error {
-	return func(state tls.ConnectionState) error {
-		if len(state.PeerCertificates) == 0 {
-			return errors.New("초대 연결에 상대 PC의 인증서가 없습니다")
-		}
-		leaf := state.PeerCertificates[0]
-		if !matchesPin(leaf) {
-			return errors.New("상대 PC의 인증서가 초대 정보와 일치하지 않습니다")
-		}
-		// Invitation certificates are self-signed and have no hostname. Trust only
-		// the matched leaf and let X.509 check its validity, usage and extensions.
-		roots := x509.NewCertPool()
-		roots.AddCert(leaf)
-		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{usage}})
-		return err
-	}
-}
-
 func (engine *syncEngine) invite(host string, port int) (*invitation, InvitationResult, error) {
 	return engine.makeInvitation(host, port, false)
 }
@@ -418,7 +400,7 @@ func (code connectionCode) postAdmission(path string, request joinRequest) (*htt
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 		// VerifyConnection authenticates the temporary server with the fingerprint in the code.
 		InsecureSkipVerify: true,
-		VerifyConnection: verifyInvitationPeer(x509.ExtKeyUsageServerAuth, func(leaf *x509.Certificate) bool {
+		VerifyConnection: verifyPinnedPeer(x509.ExtKeyUsageServerAuth, func(leaf *x509.Certificate) bool {
 			hash := sha256.Sum256(leaf.Raw)
 			return hex.EncodeToString(hash[:]) == code.Fingerprint
 		}),

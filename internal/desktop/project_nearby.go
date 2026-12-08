@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/lan"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 )
 
@@ -20,7 +21,15 @@ func (session *syncSession) writeNearbyTag(deviceID, nearbyID string) error {
 	return manifest.Write(filepath.Join(session.manifestDir, "device-nearby-"+deviceID+".json"), projectNearbyTag(session.projectID, nearbyID))
 }
 
-func (session *syncSession) identifyNearbyPeers(peers []Peer) {
+func (session *syncSession) identifyPeers(peers []Peer, local []lan.Address) {
+	connections := make(map[string]int)
+	for _, peer := range peers {
+		connections[peer.connectedIP]++
+	}
+	for i := range peers {
+		peer := &peers[i]
+		peer.DirectLAN = connections[peer.connectedIP] == 1 && lan.IsPeerIPv4(peer.connectedIP, local)
+	}
 	discovery := session.nearby
 	if discovery == nil || len(peers) == 0 {
 		return
@@ -43,10 +52,6 @@ func (session *syncSession) identifyNearbyPeers(peers []Peer) {
 	discovery.mu.Unlock()
 	if len(byTag) == 0 {
 		return
-	}
-	connections := make(map[string]int)
-	for _, peer := range peers {
-		connections[peer.connectedIP]++
 	}
 	for i := range peers {
 		peer := &peers[i]

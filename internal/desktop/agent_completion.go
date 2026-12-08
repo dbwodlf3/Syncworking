@@ -178,7 +178,7 @@ func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entr
 		if check.Answer != nil && now.Sub(check.Answer.AnsweredAt) < completionProbeInterval {
 			continue
 		}
-		work = append(work, incomingWork{id: id, model: true, run: func(ctx context.Context) error {
+		work = append(work, incomingWork{id: id, lane: modelLane, run: func(ctx context.Context) error {
 			return r.reviewCompletion(ctx, entry.ID, task, check)
 		}})
 	}
