@@ -21,14 +21,15 @@ type waitInput struct {
 }
 
 type workNotice struct {
-	Kind          string `json:"kind"`
-	ID            string `json:"id"`
-	TaskID        string `json:"task_id,omitempty"`
-	Status        string `json:"status,omitempty"`
-	Revision      uint64 `json:"revision,omitempty"`
-	ReplyRevision uint64 `json:"reply_revision,omitempty"`
-	Delivered     bool   `json:"delivered,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
+	Kind          string                  `json:"kind"`
+	ID            string                  `json:"id"`
+	TaskID        string                  `json:"task_id,omitempty"`
+	Status        string                  `json:"status,omitempty"`
+	Revision      uint64                  `json:"revision,omitempty"`
+	ReplyRevision uint64                  `json:"reply_revision,omitempty"`
+	Delivered     bool                    `json:"delivered,omitempty"`
+	AppStep       *handoff.AppStepSummary `json:"app_step,omitempty"`
+	Outcome       string                  `json:"outcome,omitempty"`
 }
 
 type inboxView struct {
@@ -45,7 +46,7 @@ func (c *connection) inbox(ctx context.Context) (inboxView, error) {
 	}
 	for _, j := range jobs.Handoffs {
 		if (j.LocalWorker && j.Service == "" && j.Status != "completed" && j.Status != "declined") || (j.LocalRequester && j.Revision > 0) {
-			view.Notices = append(view.Notices, workNotice{Kind: "handoff", ID: j.ID, Status: j.Status, Revision: j.Revision, ReplyRevision: j.ReplyRevision, Delivered: j.Delivery != nil})
+			view.Notices = append(view.Notices, workNotice{Kind: "handoff", ID: j.ID, Status: j.Status, Revision: j.Revision, ReplyRevision: j.ReplyRevision, Delivered: j.Delivery != nil, AppStep: j.AppStep})
 		}
 	}
 	for _, filter := range []agentapi.QuestionFilter{{Inbox: true}, {AskedHere: true}} {

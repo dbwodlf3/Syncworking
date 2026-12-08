@@ -71,7 +71,7 @@ func listenDirectInbox(discovery *nearbyDiscovery, address string) (*directInbox
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 			Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert,
-			VerifyConnection: verifyInvitationPeer(x509.ExtKeyUsageClientAuth, func(leaf *x509.Certificate) bool {
+			VerifyConnection: verifyPinnedPeer(x509.ExtKeyUsageClientAuth, func(leaf *x509.Certificate) bool {
 				_, ok := inbox.senderFor(leaf)
 				return ok
 			}),
@@ -278,7 +278,7 @@ func dialDirectInbox(endpoint, id string, cert tls.Certificate) (*tls.Conn, erro
 		MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 		Certificates:       []tls.Certificate{cert},
 		InsecureSkipVerify: true, // Pin the recipient's public key to its signed LAN announcement.
-		VerifyConnection: verifyInvitationPeer(x509.ExtKeyUsageServerAuth, func(leaf *x509.Certificate) bool {
+		VerifyConnection: verifyPinnedPeer(x509.ExtKeyUsageServerAuth, func(leaf *x509.Certificate) bool {
 			return id != "" && directPeerID(leaf) == id
 		}),
 	}

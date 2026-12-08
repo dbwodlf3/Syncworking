@@ -1,5 +1,5 @@
 import { locale, t } from './i18n.js';
-import { bindIconAction, el, row } from './ui.js';
+import { bindIconAction, button, el, row } from './ui.js';
 
 function peerName(peer) {
   return peer.displayName || peer.name || peer.id.slice(0, 7);
@@ -18,9 +18,22 @@ function peerRow(peer, action) {
   return item;
 }
 
-export function createProjectMembers(revokeAccess) {
+export function createProjectMembers({ revokeAccess, openDesktop }) {
   const settings = el('project-settings-dialog');
   let managedPeersKey = '';
+  let peersKey = '';
+
+  function memberRow(peer, projectID, desktopSupported) {
+    const item = peerRow(peer);
+    if (!projectID || !desktopSupported || !peer.directLan) return item;
+    const name = peerName(peer);
+    const open = button(t('openPeerDesktop'), () => openDesktop(projectID, peer.id, name));
+    open.classList.add('peer-desktop-action');
+    open.title = t('peerDesktopSetup');
+    open.setAttribute('aria-label', t('openNamedPeerDesktop', { name }));
+    item.firstElementChild.append(open);
+    return item;
+  }
 
   function renderSettings(state) {
     if (!settings.open || state?.Entry?.Role !== 'host') return;
@@ -48,12 +61,17 @@ export function createProjectMembers(revokeAccess) {
     }));
   }
 
-  function render(state) {
+  function render(state, desktopSupported) {
     const peers = state?.Sync.peers ?? [];
     el('project-settings-members').hidden = state?.Entry?.Role !== 'host';
     el('empty-members').hidden = peers.length > 0;
     el('empty-members').textContent = t(state?.Sync.running ? 'noMembers' : 'startToSeeMembers');
-    el('peers').replaceChildren(...peers.map((peer) => peerRow(peer)));
+    const projectID = state?.Entry?.ID;
+    const key = JSON.stringify([locale(), projectID, peers, desktopSupported]);
+    if (key !== peersKey) {
+      peersKey = key;
+      el('peers').replaceChildren(...peers.map((peer) => memberRow(peer, projectID, desktopSupported)));
+    }
     renderSettings(state);
   }
 

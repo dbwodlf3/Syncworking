@@ -11,7 +11,7 @@ import (
 
 // Prepare the immutable request envelope, or recover the original on retry.
 // The caller holds the writer lock until it has finished inspecting or saving it.
-func (s *Session) prepareRequest(id string, in Request, inputs, outputs []string) (storedRecord[Job], bool, error) {
+func (s *Session) prepareRequest(ctx context.Context, id string, in Request, inputs, outputs []string, connected map[string]bool) (storedRecord[Job], bool, error) {
 	record, found, err := readRecord[Job](s.Catalog, "request", id)
 	if err != nil {
 		return record, false, err
@@ -22,16 +22,22 @@ func (s *Session) prepareRequest(id string, in Request, inputs, outputs []string
 	}
 	if found {
 		job := record.Value
+		if isAppService(in.Service) && !s.validAppRequest(record) {
+			return record, false, conflict("invalid app session signature")
+		}
 		if record.Owner != owner || job.ID != id || (in.WorkerID != "" && job.WorkerID != in.WorkerID) || job.Agent != in.Agent || job.Title != in.Title ||
 			job.Service != in.Service || !slices.Equal(job.RequiredTags, in.RequiredTags) || !sameSize(job.ExpectedPNG, in.ExpectedPNG) ||
-			job.Requirements != in.Requirements || job.Instructions != in.Instructions || !slices.Equal(fileNames(job.Inputs), inputs) || !slices.Equal(job.OutputPaths, outputs) {
+			job.Requirements != in.Requirements || job.Instructions != in.Instructions || !slices.Equal(fileNames(job.Inputs), inputs) || (!isProgramService(in.Service) && !slices.Equal(job.OutputPaths, outputs)) {
 			return record, false, conflict("this private key already belongs to another request")
 		}
 		return record, true, nil
 	}
-	worker, err := s.selectWorker(in, owner)
+	worker, err := s.selectWorker(ctx, in, owner, connected)
 	if err != nil {
 		return record, false, err
+	}
+	if isProgramService(in.Service) {
+		outputs = worker.Value.Files.outputPaths(id)
 	}
 	record.Owner, record.Target = owner, worker.Owner
 	record.Value = Job{
@@ -40,16 +46,27 @@ func (s *Session) prepareRequest(id string, in Request, inputs, outputs []string
 		Agent: in.Agent, Device: s.deviceName(), Title: in.Title, Instructions: in.Instructions, Requirements: in.Requirements,
 		OutputPaths: outputs, CreatedAt: time.Now().UTC(),
 	}
+	if isAppService(in.Service) {
+		record.Value.App = &AppControl{PublicKey: appPublic(s.folderID, in.RequestKey), WorkerPublic: worker.Value.App.PublicKey}
+	}
 	return record, false, nil
 }
 
 func (s *Session) Request(ctx context.Context, in Request) (Job, error) {
 	var job Job
+	if !in.MinResources.Valid() {
+		return job, invalid("minimum idle CPU must be between 0 and 100 percent")
+	}
+	in.IfReady = in.IfReady || in.MinResources != nil
 	if !projects.ValidID(in.RequestKey) || (in.WorkerID != "" && !projects.ValidID(in.WorkerID)) || !projects.ValidLabel(in.Agent) || !projects.ValidLabel(in.Title) ||
 		!textWithin(in.Instructions, 4096) || !textWithin(in.Requirements, 1024) {
 		return job, invalid("provide a private request key, valid agent and title, instructions and requirements")
 	}
-	if !validJobShape(in.Service, in.ExpectedPNG, len(in.InputPaths), len(in.OutputPaths)) {
+	if isProgramService(in.Service) {
+		if in.ExpectedPNG != nil || len(in.InputPaths) > 16 || len(in.OutputPaths) != 0 {
+			return job, invalid("provide the advertised input files for this program; it assigns its own result paths")
+		}
+	} else if !validJobShape(in.Service, in.ExpectedPNG, len(in.InputPaths), len(in.OutputPaths)) {
 		return job, invalid("declare up to 16 files per list. Compute jobs require outputs; verify and review require only inputs. A PNG check needs one input and dimensions within 16 megapixels")
 	}
 	var err error
@@ -61,10 +78,16 @@ func (s *Session) Request(ctx context.Context, in Request) (Job, error) {
 		return job, err
 	}
 	id := manifest.ScopedID("handoff", s.folderID, in.RequestKey)
+	if isAppService(in.Service) {
+		id = s.appID(in.RequestKey)
+	}
 	// Snapshot large inputs outside the lock. Recheck the request and worker
 	// after hashing, including a concurrent retry with the same key.
+	// An unavailable sync engine excludes new ready-only work. It must not
+	// prevent recovering a request already committed under this private key.
+	connected, _ := s.readyPeers(in.IfReady)
 	s.mu.Lock()
-	record, found, err := s.prepareRequest(id, in, inputs, outputs)
+	record, found, err := s.prepareRequest(ctx, id, in, inputs, outputs, connected)
 	s.mu.Unlock()
 	if err != nil || found {
 		return record.Value, err
@@ -73,13 +96,22 @@ func (s *Session) Request(ctx context.Context, in Request) (Job, error) {
 	if err != nil {
 		return job, err
 	}
+	connected, _ = s.readyPeers(in.IfReady)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	record, found, err = s.prepareRequest(id, in, inputs, outputs)
+	record, found, err = s.prepareRequest(ctx, id, in, inputs, outputs, connected)
 	if err != nil || found {
 		return record.Value, err
 	}
 	record.Value.Inputs = files
+	if record.Value.App != nil {
+		if err := signAppRequest(&record, s.folderID, in.RequestKey); err != nil {
+			return job, err
+		}
+		if err := s.cacheStop(id, in.RequestKey); err != nil {
+			return job, err
+		}
+	}
 	return record.Value, saveRecord(s, "request", id, record)
 }
 

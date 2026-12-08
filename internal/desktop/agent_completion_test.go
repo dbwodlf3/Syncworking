@@ -49,7 +49,7 @@ func TestReviewRequiresIndexedFileVersion(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"local": indexedLocalFile{Name: f.Path, Type: "FILE_INFO_TYPE_FILE", Size: f.Bytes, BlocksHash: hash, Ignored: tc.ignored}})
 			}))
 			defer api.Close()
-			d.sessions = map[string]*App{entry.ID: {engine: &syncEngine{active: &syncSession{project: entry.Project, projectID: entry.Project.ID, url: api.URL}}}}
+			d.sessions = map[string]*App{entry.ID: {engine: &syncEngine{active: &syncSession{project: entry.Project, projectID: entry.Project.ID, url: api.URL, client: api.Client()}}}}
 			if got := d.indexedArtifact(entry, folder, f, true); got != tc.want {
 				t.Fatalf("index permitted review = %v, want %v", got, tc.want)
 			}
@@ -76,7 +76,7 @@ func newCompletionFixture(t *testing.T, note string) completionFixture {
 		_ = json.NewEncoder(w).Encode(map[string]any{"local": indexedLocalFile{Name: "guide.md", Type: "FILE_INFO_TYPE_FILE", Size: int64(len(data)), BlocksHash: hash}})
 	}))
 	t.Cleanup(api.Close)
-	d.sessions = map[string]*App{entry.ID: {engine: &syncEngine{active: &syncSession{project: entry.Project, projectID: entry.Project.ID, url: api.URL}}}}
+	d.sessions = map[string]*App{entry.ID: {engine: &syncEngine{active: &syncSession{project: entry.Project, projectID: entry.Project.ID, url: api.URL, client: api.Client()}}}}
 	route := "/api/v1/projects/" + entry.ID + "/tasks/" + strings.Repeat("b", 32)
 	var task AgentTask
 	taskRequest(t, d, "PUT", route, taskStart{Agent: "Editor / Claude", Title: "Publish the approved guide", Scope: "guide.md"}, 201, &task)
@@ -432,7 +432,7 @@ func verifyPeerCompletionCheck(t *testing.T, host, guest *Desktop, hostID, guest
 			t.Fatal(err)
 		}
 		for _, item := range work {
-			if strings.HasSuffix(item.id, "/completion/"+task.ID) && !item.model {
+			if strings.HasSuffix(item.id, "/completion/"+task.ID) && item.lane == checkLane {
 				if err = item.run(t.Context()); err != nil {
 					t.Fatal(err)
 				}

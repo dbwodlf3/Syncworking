@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
@@ -19,6 +20,7 @@ func workerStatus(status string) bool {
 func terminalReport(status string) bool { return status == "completed" || status == "declined" }
 
 var errInputsPending = conflict("inputs do not match yet; verify inputs and report an issue or wait for sync")
+var errPublishedResult = conflict("the published result no longer matches the program output")
 
 // prepareReport checks the intended worker and revision under the writer lock.
 func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
@@ -53,10 +55,10 @@ func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
 }
 
 func (s *Session) Report(ctx context.Context, in Progress) (Report, error) {
-	return s.report(ctx, in, nil)
+	return s.report(ctx, in, nil, nil)
 }
 
-func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence) (Report, error) {
+func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence, expected []File) (Report, error) {
 	var report Report
 	if !projects.ValidID(in.WorkerKey) || !textWithin(in.Note, 2048) || !workerStatus(in.Status) {
 		return report, invalid("provide your private worker key, a valid report status and a note (up to 2048 bytes)")
@@ -82,6 +84,12 @@ func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence) (
 			return report, conflict("the receiving service must record its input evidence")
 		}
 		outputs, err = s.snapshotFiles(ctx, d.Request.OutputPaths)
+		if ctx.Err() != nil {
+			return report, ctx.Err()
+		}
+		if expected != nil && (err != nil || !slices.Equal(outputs, expected)) {
+			return report, errPublishedResult
+		}
 		if err != nil {
 			return report, err
 		}

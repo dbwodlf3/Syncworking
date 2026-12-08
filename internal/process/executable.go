@@ -1,15 +1,22 @@
 package process
 
-import "path/filepath"
+import (
+	"os"
+	"path/filepath"
+)
 
-// Resolve a local executable before launch. Neither its selected name nor
-// its physical destination may be supplied by a synchronized folder.
-func LocalExecutable(name string, folders []string) (string, bool) {
+// LocalFile resolves a regular file whose selected and physical paths are
+// both outside all synchronized folders.
+func LocalFile(name string, folders []string) (string, bool) {
 	if !filepath.IsAbs(name) {
 		return "", false
 	}
 	resolved, err := filepath.EvalSymlinks(name)
 	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
 	for _, folder := range folders {

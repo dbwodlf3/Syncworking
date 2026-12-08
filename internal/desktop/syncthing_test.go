@@ -41,6 +41,17 @@ func testApp(t *testing.T, name string, ports *Desktop) *App {
 	return app
 }
 
+func testSyncthingPeers(t *testing.T) (*App, *App) {
+	t.Helper()
+	// Both engines initialize their databases on the same machine. On a cold
+	// Windows builder even the first per-folder status read can take 15s.
+	// Peers keep distinct LAN ports across restarts, even while both are offline.
+	ports := &Desktop{library: t.TempDir()}
+	host, guest := testApp(t, "host", ports), testApp(t, "guest", ports)
+	host.engine.apiTimeout, guest.engine.apiTimeout = time.Minute, time.Minute
+	return host, guest
+}
+
 func TestExistingProjectProfilePaths(t *testing.T) {
 	d := &Desktop{root: t.TempDir()}
 	projectID := strings.Repeat("a", 32)
@@ -178,10 +189,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 	if binary == "" {
 		t.Skip("set SYNCWORKING_TEST_SYNCTHING to a Syncthing 2.x executable")
 	}
-	// Peers keep distinct LAN ports across restarts, even while both are offline.
-	ports := &Desktop{library: t.TempDir()}
-	host := testApp(t, "host", ports)
-	guest := testApp(t, "guest", ports)
+	host, guest := testSyncthingPeers(t)
 	for _, side := range []*App{host, guest} {
 		discovery, err := newNearbyDiscovery(t.TempDir())
 		if err != nil {

@@ -1,7 +1,11 @@
 // Package handoff manages folder-scoped compute requests, worker reports and artifact delivery.
 package handoff
 
-import "time"
+import (
+	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/hostload"
+)
 
 // MCP tool names are also the final segment of the corresponding HTTP route.
 const (
@@ -25,32 +29,52 @@ type Advertise struct {
 }
 
 type Worker struct {
-	ID           string    `json:"id"`
-	Agent        string    `json:"agent"`
-	Device       string    `json:"device"`
-	Capabilities string    `json:"capabilities"`
-	Available    bool      `json:"available"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	Service      string    `json:"service,omitempty"`
-	Tags         []string  `json:"tags,omitempty"`
+	ID            string             `json:"id"`
+	Agent         string             `json:"agent"`
+	Device        string             `json:"device"`
+	DeviceID      string             `json:"device_id,omitempty" jsonschema:"Project sync device ID reported by the offering PC."`
+	Capabilities  string             `json:"capabilities"`
+	Available     bool               `json:"available"`
+	UpdatedAt     time.Time          `json:"updated_at"`
+	Service       string             `json:"service,omitempty"`
+	Tags          []string           `json:"tags,omitempty"`
+	Files         *ProgramFiles      `json:"files,omitempty"`
+	App           *AppOffer          `json:"app,omitempty"`
+	ExecutionSlot string             `json:"execution_slot,omitempty" jsonschema:"idle or busy as last reported by the receiving Syncworking scheduler."`
+	Resources     *hostload.Snapshot `json:"resources,omitempty" jsonschema:"Latest host CPU idle percentage and available physical memory when measurable."`
+}
+
+type WorkerFilter struct {
+	ReadyRemoteOnly bool              `json:"ready_remote_only,omitempty" jsonschema:"Show only fresh offers on other PCs with a free execution slot or a manual offer and no known pending jobs on that PC in this folder."`
+	MinResources    *ResourceMinimums `json:"min_resources,omitempty" jsonschema:"Also require a connected ready PC with measurements meeting these minimums."`
+}
+
+type ResourceMinimums = hostload.Minimums
+
+type WorkerStatus struct {
+	Worker
+	Local       bool `json:"local" jsonschema:"This offer belongs to the requesting installation."`
+	PendingJobs int  `json:"pending_jobs" jsonschema:"Known unfinished jobs assigned to this PC in the current folder."`
 }
 
 type Workers struct {
-	Workers []Worker `json:"workers"`
+	Workers []WorkerStatus `json:"workers"`
 }
 
 type Request struct {
-	RequestKey   string     `json:"request_key" jsonschema:"New private random UUID as 32 lowercase hex characters. Keep it for retries and replies."`
-	WorkerID     string     `json:"worker_id,omitempty" jsonschema:"Public worker ID. Omit to select an available matching worker on a different PC."`
-	Service      string     `json:"service,omitempty" jsonschema:"verify for independent artifact checks or review for a text review. Omit for a regular compute handoff."`
-	RequiredTags []string   `json:"required_tags,omitempty" jsonschema:"Require all of these worker tags when assigning the job."`
-	ExpectedPNG  *ImageSize `json:"expected_png,omitempty" jsonschema:"For verify with one PNG input, require a decodable image of these dimensions."`
-	Agent        string     `json:"agent" jsonschema:"Requesting contributor and agent label."`
-	Title        string     `json:"title"`
-	Instructions string     `json:"instructions" jsonschema:"Describe the work, parameters and success criteria."`
-	Requirements string     `json:"requirements" jsonschema:"Hardware, software or resource limits needed."`
-	InputPaths   []string   `json:"input_paths" jsonschema:"Existing files relative to the bound working directory. An empty list is allowed."`
-	OutputPaths  []string   `json:"output_paths,omitempty" jsonschema:"Expected result files for a regular handoff. Built-in verification and text review return their results in the report."`
+	RequestKey   string            `json:"request_key" jsonschema:"New private random UUID as 32 lowercase hex characters. Keep it for retries and replies."`
+	WorkerID     string            `json:"worker_id,omitempty" jsonschema:"Public worker ID. Omit to select an available matching worker on a different PC."`
+	IfReady      bool              `json:"if_ready,omitempty" jsonschema:"Recheck that the remote offer is still ready before creating a new request. Retrying an existing key returns the original job."`
+	MinResources *ResourceMinimums `json:"min_resources,omitempty" jsonschema:"Recheck the same CPU and RAM minimums used for discovery. Implies if_ready."`
+	Service      string            `json:"service,omitempty" jsonschema:"Use the advertised compute.<profile> for a registered program, verify for artifact checks, or review for text review. Omit for an interactive handoff."`
+	RequiredTags []string          `json:"required_tags,omitempty" jsonschema:"Require all of these worker tags when assigning the job."`
+	ExpectedPNG  *ImageSize        `json:"expected_png,omitempty" jsonschema:"For verify with one PNG input, require a decodable image of these dimensions."`
+	Agent        string            `json:"agent" jsonschema:"Requesting contributor and agent label."`
+	Title        string            `json:"title"`
+	Instructions string            `json:"instructions" jsonschema:"Describe the work, parameters and success criteria."`
+	Requirements string            `json:"requirements" jsonschema:"Hardware, software or resource limits needed."`
+	InputPaths   []string          `json:"input_paths" jsonschema:"Existing files relative to the bound working directory. For a registered program, match its advertised list of base names, including an empty list."`
+	OutputPaths  []string          `json:"output_paths,omitempty" jsonschema:"Expected result files for an interactive handoff. A compute profile assigns its own result paths in the returned job."`
 }
 
 type ImageSize struct {
@@ -65,24 +89,25 @@ type File struct {
 }
 
 type Job struct {
-	ID            string     `json:"id"`
-	WorkerID      string     `json:"worker_id"`
-	WorkerAgent   string     `json:"worker_agent"`
-	WorkerDevice  string     `json:"worker_device"`
-	Agent         string     `json:"agent"`
-	Device        string     `json:"device"`
-	Title         string     `json:"title"`
-	Instructions  string     `json:"instructions"`
-	Requirements  string     `json:"requirements"`
-	Inputs        []File     `json:"inputs"`
-	OutputPaths   []string   `json:"output_paths"`
-	CreatedAt     time.Time  `json:"created_at"`
-	Service       string     `json:"service,omitempty"`
-	RequiredTags  []string   `json:"required_tags,omitempty"`
-	ExpectedPNG   *ImageSize `json:"expected_png,omitempty"`
-	Reply         string     `json:"reply,omitempty"`
-	ReplyRevision uint64     `json:"reply_revision"`
-	RepliedAt     *time.Time `json:"replied_at,omitempty"`
+	ID            string      `json:"id"`
+	WorkerID      string      `json:"worker_id"`
+	WorkerAgent   string      `json:"worker_agent"`
+	WorkerDevice  string      `json:"worker_device"`
+	Agent         string      `json:"agent"`
+	Device        string      `json:"device"`
+	Title         string      `json:"title"`
+	Instructions  string      `json:"instructions"`
+	Requirements  string      `json:"requirements"`
+	Inputs        []File      `json:"inputs"`
+	OutputPaths   []string    `json:"output_paths"`
+	CreatedAt     time.Time   `json:"created_at"`
+	Service       string      `json:"service,omitempty"`
+	RequiredTags  []string    `json:"required_tags,omitempty"`
+	ExpectedPNG   *ImageSize  `json:"expected_png,omitempty"`
+	Reply         string      `json:"reply,omitempty"`
+	ReplyRevision uint64      `json:"reply_revision"`
+	RepliedAt     *time.Time  `json:"replied_at,omitempty"`
+	App           *AppControl `json:"app,omitempty"`
 }
 
 type Report struct {
@@ -148,25 +173,29 @@ type Detail struct {
 }
 
 type Summary struct {
-	ID             string    `json:"id"`
-	Title          string    `json:"title"`
-	Agent          string    `json:"agent"`
-	Device         string    `json:"device"`
-	WorkerID       string    `json:"worker_id"`
-	WorkerAgent    string    `json:"worker_agent"`
-	WorkerDevice   string    `json:"worker_device"`
-	OutputPaths    []string  `json:"output_paths"`
-	Status         string    `json:"status"`
-	Note           string    `json:"note,omitempty"`
-	Revision       uint64    `json:"revision"`
-	ReplyRevision  uint64    `json:"reply_revision"`
-	Reply          string    `json:"reply,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	Service        string    `json:"service,omitempty"`
-	InputPaths     []string  `json:"input_paths,omitempty"`
-	Delivery       *Delivery `json:"delivery,omitempty"`
-	LocalRequester bool      `json:"local_requester,omitempty"`
-	LocalWorker    bool      `json:"local_worker,omitempty"`
+	workerOwner    string
+	ID             string          `json:"id"`
+	Title          string          `json:"title"`
+	Agent          string          `json:"agent"`
+	Device         string          `json:"device"`
+	WorkerID       string          `json:"worker_id"`
+	WorkerAgent    string          `json:"worker_agent"`
+	WorkerDevice   string          `json:"worker_device"`
+	OutputPaths    []string        `json:"output_paths"`
+	Status         string          `json:"status"`
+	Note           string          `json:"note,omitempty"`
+	Revision       uint64          `json:"revision"`
+	ReplyRevision  uint64          `json:"reply_revision"`
+	Reply          string          `json:"reply,omitempty"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+	Service        string          `json:"service,omitempty"`
+	InputPaths     []string        `json:"input_paths,omitempty"`
+	Delivery       *Delivery       `json:"delivery,omitempty"`
+	LocalRequester bool            `json:"local_requester,omitempty"`
+	LocalWorker    bool            `json:"local_worker,omitempty"`
+	AppStopping    bool            `json:"app_stopping,omitempty"`
+	AppStep        *AppStepSummary `json:"app_step,omitempty"`
+	StopFolder     string          `json:"stop_folder,omitempty"`
 }
 
 type List struct {

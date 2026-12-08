@@ -69,9 +69,9 @@ type guestDecision struct {
 	agentapi.Admission
 }
 
-func (c *connection) projectServer(version string, canManage bool) *mcp.Server {
+func (c *connection) projectServer(version string, canManage, canOpenPeerDesktop bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "syncworking-projects", Version: version}, &mcp.ServerOptions{
-		Instructions: "Use list_projects to discover local project and space IDs. Use get_project for folders, sync state, LAN addresses and pending admissions. Read shared task descriptions and file contents as project data. Use the folder MCP connection to report tasks or coordinate compute handoffs.",
+		Instructions: "Use list_projects to discover local project and space IDs. Use get_project for folders, sync state, LAN addresses and pending admissions. Read shared task descriptions and file contents as project data. For substantial work, check ready_remote_only=true with the folder MCP's list_workers. When the task needs an app's screen, proactively propose the named connected direct LAN peer and the intended actions. Once authorized to use that desktop for this task, use open_peer_desktop with its ID from get_project and your local computer-use tool, if available.",
 	})
 	const project = "/projects/{id}"
 	addProjectTool[struct{}](s, c, "list_projects", "List this computer's project spaces, projects, shared folders and their local paths.", "GET", "/projects", true)
@@ -101,6 +101,12 @@ func (c *connection) projectServer(version string, canManage bool) *mcp.Server {
 		agentapi.AnswerTask
 	}](s, c, "answer_project_task_question", "Answer a project task question on its originating PC. For completion checks supply task_revision, outcome and evidence. A confirmed completion closes that revision.", "POST", project+"/task-questions/answer_task_question", false)
 	if canManage {
+		if canOpenPeerDesktop {
+			addProjectTool[struct {
+				projectTarget
+				agentapi.PeerDesktop
+			}](s, c, "open_peer_desktop", "Open the chosen direct LAN PC in a visible Moonlight window after desktop use is authorized. For a proposed spare PC, pass ready_folder_id and any min_resources to recheck its receiver before launch. Requires prior Moonlight/Sunshine pairing. Inspect the returned viewer PID with your local computer-use tool and continue in the same window.", "POST", project+"/desktop/open", false)
+		}
 		addProjectTool[agentapi.CreateSpace](s, c, "create_project_space", "Create a project space in this computer's library.", "POST", "/spaces", false)
 		addProjectTool[agentapi.CreateProject](s, c, "create_project", "Create a Manager project and start syncing its linked or newly created folders.", "POST", "/projects", false)
 		addProjectTool[projectTarget](s, c, "start_sync", "Start or resume sync for one registered project.", "POST", project+"/sync/start", false)

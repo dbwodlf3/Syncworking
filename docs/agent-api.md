@@ -35,6 +35,7 @@ HTTP paths in these tables are relative to `/api/v1`. Use the local ID returned 
 | `invite_device` | `POST /projects/{id}/invitations/direct` | On the running Manager, send the nearby PC’s discovery ID as `peer_id`. |
 | `respond_to_invitation` | `POST /invitations/respond` | On the recipient, send `invitation_id` and `decision` (`accept` or `decline`). After acceptance, look up the returned project `id` to get its two-digit `approval_code`. |
 | `decide_join_request` | `POST /projects/{id}/admission` | On the Manager, send the pending request’s Syncthing `device_id` and `decision` (`approve` or `decline`). For direct approval, also send the two-digit `approval_code` from the recipient. Approval grants that device editing access. |
+| `open_peer_desktop` | `POST /projects/{id}/desktop/open` | Available when `list_projects.can_open_peer_desktop` is true. Send the `device_id` of a peer with `directLan: true` in `get_project.sync.peers`. Returns the local Moonlight viewer name, process ID (`pid`) and `reused`. Check the viewer with the agent's screen tool for pairing errors or the live desktop. Further clicks, typing and screenshots use that same window. [Desktop sharing setup](agent-handoffs.md#work-in-another-pcs-desktop) |
 
 For example, call `create_project_space` with `{"name":"Studio"}`, then `create_project` with `{"name":"Scene","space_id":"<returned space id>","folder_names":["Assets","Notes"]}`. The result includes both absolute folder paths. To connect a second computer by code, create the invitation on the Manager, call `join_project` on the second computer, compare its `waiting_device_id` with the Manager’s `pending_request.device_id`, and approve that device. Keep invitation and approval codes between the intended participants. Project commands use the bundled Syncthing or the one on the desktop process’s `PATH`. [Invitation workflow](sharing.md)
 
@@ -61,6 +62,8 @@ Activity and file history accept `days` (7 by default, 30, or 0 for all time), `
 
 ## Folder-scoped MCP and HTTP
 
+For a stateful app on another PC, use the folder tools `open_app_session`, `run_app_script`, `get_app_session` and `stop_app_session`. Each also accepts POST at the folder's `/handoffs/<tool>` route with the same arguments. [App session protocol and examples](agent-handoffs.md#keep-an-app-session-open)
+
 Codex and Claude Code can use the installed executable's `mcp` subcommand. Each connection binds to one registered shared folder on the local machine. Starting in a subdirectory binds the same share. Syncworking checks the binding again on every tool call. Task listings in MCP include reports assigned to that folder. Earlier project-wide reports without a folder ID remain in the desktop project's list. [MCP setup](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer) · [Compute handoffs](agent-handoffs.md)
 
 For an HTTP integration with the same scope, resolve the working directory's symbolic links locally and call `GET /workspace?workspace=<URL-encoded-absolute-working-directory>`. Use the returned `project_id` and `folder_id` in `/projects/{id}/folders/{folder}` and supply the resolved `workspace` on **every** subsequent request. The MCP client does this automatically. Paths outside registered shares return 403. Overlapping registrations return 409.
@@ -75,6 +78,8 @@ For an HTTP integration with the same scope, resolve the working directory's sym
 | `POST /handoffs/{tool}` | Send the same JSON arguments as the named MCP tool. An empty argument object is `{}`. |
 
 The handoff endpoints are `advertise_worker`, `list_workers`, `request_handoff`, `list_handoffs`, `get_handoff`, `report_handoff` and `reply_handoff`. A public task, worker or request ID can be shared with teammates. Keep private editing keys on the originating device. [Handoff lifecycle, files and example](agent-handoffs.md)
+
+For proactive discovery, send `{"ready_remote_only":true}` to `list_workers`. Use `min_resources.cpu_idle_percent` or `min_resources.available_memory_mib` when the task has a known minimum. Each result includes its project device ID, the observed resource sample when available and the known pending job count for that PC in the folder. Pass `if_ready=true` and the same minimums when creating the handoff or app session. Keep the key on retries so a lost response can be recovered even after the worker becomes busy.
 
 ## Project-wide HTTP requests
 

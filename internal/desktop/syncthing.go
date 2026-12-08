@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/process"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -31,6 +32,7 @@ type syncEngine struct {
 	root              string
 	ignoreTemplate    string
 	guiPort, syncPort int
+	apiTimeout        time.Duration
 	active            *syncSession
 	deviceName        func() string
 	nearby            *nearbyDiscovery
@@ -38,6 +40,7 @@ type syncEngine struct {
 
 type syncSession struct {
 	key, projectID, url string
+	client              *http.Client
 	selectedBinary      string
 	project             projects.Project
 	role                string
@@ -53,6 +56,7 @@ type syncSession struct {
 	pausedStartup       bool
 	activitySeedRoots   map[string]string
 	activitySeedQueue   []activitySeedItem
+	handoffScans        handoffScans
 }
 
 func escapeXML(value string) string {
@@ -70,37 +74,24 @@ func (engine *syncEngine) prepareProfile(profile string) (string, error) {
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return "", err
 	}
-	keyPath := filepath.Join(profile, "control-key")
-	key, err := os.ReadFile(keyPath)
-	if os.IsNotExist(err) {
-		newKey := make([]byte, 32)
-		if _, err := rand.Read(newKey); err != nil {
-			return "", err
-		}
-		key = []byte(hex.EncodeToString(newKey))
-		err = os.WriteFile(keyPath, key, 0600)
-	}
+	key, err := agentapi.LoadOrCreateToken(profile, "control-key")
 	if err != nil {
 		return "", err
 	}
 	config := filepath.Join(profile, "config.xml")
 	if _, err := os.Stat(config); os.IsNotExist(err) {
-		contents := fmt.Sprintf(xmlConfig, engine.guiPort, escapeXML(string(key)), engine.syncPort)
-		pending := filepath.Join(profile, "config.pending")
-		if err := os.WriteFile(pending, []byte(contents), 0600); err != nil {
-			return "", err
-		}
-		if err := os.Rename(pending, config); err != nil {
+		contents := fmt.Sprintf(xmlConfig, engine.guiPort, escapeXML(key), engine.syncPort)
+		if err := atomicfile.Replace(config, profile, []byte(contents)); err != nil {
 			return "", err
 		}
 	} else if err != nil {
 		return "", err
 	}
-	return string(key), nil
+	return key, nil
 }
 
 const xmlConfig = `<configuration version="37">
-	<gui enabled="true" tls="false"><address>127.0.0.1:%d</address><apikey>%s</apikey></gui>
+	<gui enabled="true" tls="true"><address>127.0.0.1:%d</address><apikey>%s</apikey></gui>
 	<options>
 		<listenAddress>tcp://0.0.0.0:%d</listenAddress>
 		<globalAnnounceEnabled>false</globalAnnounceEnabled>
@@ -135,16 +126,11 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	var shares []string
+	shares := projects.SharedPaths(entries)
 	for _, f := range folders {
 		shares = append(shares, f.Path)
 	}
-	for _, entry := range entries {
-		for _, f := range entry.Project.Folders {
-			shares = append(shares, f.Path)
-		}
-	}
-	executable, ok := process.LocalExecutable(executable, shares)
+	executable, ok := process.LocalFile(executable, shares)
 	if !ok {
 		return SyncStatus{}, errors.New("공유 폴더 밖에 설치된 Syncthing 실행 파일을 선택하세요")
 	}
@@ -177,12 +163,12 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	address := fmt.Sprintf("127.0.0.1:%d", engine.guiPort)
+	controlURL := fmt.Sprintf("https://127.0.0.1:%d", engine.guiPort)
 	auditPath := filepath.Join(profile, activityAuditFile)
 	if err := prepareActivityAudit(auditPath); err != nil {
 		return SyncStatus{}, err
 	}
-	args := []string{"serve", "--home=" + profile, "--gui-address=" + address,
+	args := []string{"serve", "--home=" + profile, "--gui-address=" + controlURL,
 		"--no-browser", "--no-upgrade", "--no-restart", "--audit", "--auditfile=" + auditPath}
 	if paused {
 		args = append(args, "--paused")
@@ -205,12 +191,13 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 		selectedBinary:  binary,
 		activityStarted: started, pausedStartup: paused,
 		key: key, projectID: projectID, role: role, manifestDir: filepath.Join(profile, "manifest"),
-		url: "http://" + address, port: engine.syncPort, process: cmd.Process,
+		url: controlURL, client: syncthingClient(profile, engine.apiTimeout), port: engine.syncPort, process: cmd.Process,
 		done: make(chan struct{}), deviceName: engine.localDeviceName, nearby: engine.nearby,
 	}
 	engine.active = session
 	go func() {
 		session.exitError = cmd.Wait()
+		session.client.CloseIdleConnections()
 		_ = logFile.Close()
 		close(session.done)
 	}()

@@ -64,6 +64,9 @@ func (app *App) RevokeGuest(id string) (DesktopState, error) {
 		return DesktopState{}, err
 	}
 	app.invite.block(id)
+	if err := app.closeViewer(id); err != nil {
+		return DesktopState{}, err
+	}
 	return app.state()
 }
 

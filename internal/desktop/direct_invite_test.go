@@ -27,7 +27,7 @@ func TestDirectOfferFitsReleasedInboxDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := &syncEngine{active: &syncSession{url: api.URL, deviceID: deviceID, project: project, projectID: project.ID, port: 22001}}
+	engine := &syncEngine{active: &syncSession{url: api.URL, client: api.Client(), deviceID: deviceID, project: project, projectID: project.ID, port: 22001}}
 	issued := time.Now()
 	active, result, err := engine.makeInvitation("127.0.0.1", 0, true)
 	if err != nil {

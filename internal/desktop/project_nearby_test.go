@@ -36,7 +36,7 @@ func TestDirectInviteChecksCurrentProjectMembership(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	session := &syncSession{projectID: "first", deviceID: "host", manifestDir: t.TempDir(), url: api.URL, nearby: discovery}
+	session := &syncSession{projectID: "first", deviceID: "host", manifestDir: t.TempDir(), url: api.URL, client: api.Client(), nearby: discovery}
 	if err := session.writeNearbyTag(memberID, nearbyID); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestLegacyNearbyMembershipUsesOnlyAnUnambiguousLiveAddress(t *testing.T) {
 	peer := Peer{ID: deviceID, Address: "tcp://192.0.2.8:22001", connectedIP: address}
 	check := func(want string, peers ...Peer) {
 		t.Helper()
-		session.identifyNearbyPeers(peers)
+		session.identifyPeers(peers, nil)
 		if peers[0].NearbyID != want {
 			t.Fatalf("want nearby ID %q, got %q", want, peers[0].NearbyID)
 		}

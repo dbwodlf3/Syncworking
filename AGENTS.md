@@ -1,5 +1,9 @@
 # Working on Syncworking
 
+## Git in a synchronized working folder
+
+Syncworking shares saved edits and keeps `.git` local to each PC. A folder received through sync can be edited as it stands. When a task needs Git history, use this PC's checkout of the team repository or clone the agreed remote outside the shared folder. Check the branch and working tree before pulling into files that peers can also edit. [Git workflow](docs/git.md)
+
 ## Before every commit
 
 Review `git status --short`, `git diff --cached --name-status` and `git diff --cached` immediately before committing. Check every staged path and hunk against the requested Syncworking change, including new files and renames. Stage only the intended changes. Preserve other contributors' work if the index contains unrelated edits.

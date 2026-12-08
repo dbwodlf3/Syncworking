@@ -62,9 +62,9 @@ func (s Store) FolderOwnership(entries []Entry, entry Entry) error {
 	return nil
 }
 
-// A missing directory still belongs to its registered project. Resolve the
-// nearest existing ancestor so aliases also work for offline and planned paths.
-func physicalFolder(path string) (string, error) {
+// ResolveFolderPath resolves the nearest existing ancestor so directory aliases
+// also work for offline shares and planned folders that do not yet exist.
+func ResolveFolderPath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("공유 폴더에는 절대 경로가 필요합니다")
 	}
@@ -104,7 +104,7 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 		if f.Path == "" {
 			continue
 		}
-		path, err := physicalFolder(f.Path)
+		path, err := ResolveFolderPath(f.Path)
 		if err != nil {
 			return err
 		}
@@ -119,7 +119,7 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 		return nil
 	}
 	check := func(path string) error {
-		root, err := physicalFolder(path)
+		root, err := ResolveFolderPath(path)
 		if err != nil {
 			return err
 		}
@@ -155,4 +155,17 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 		}
 	}
 	return nil
+}
+
+// SharedPaths returns the local data folders from registered projects.
+func SharedPaths(entries []Entry) []string {
+	var paths []string
+	for _, entry := range entries {
+		for _, folder := range entry.Project.Folders {
+			if folder.Path != "" {
+				paths = append(paths, folder.Path)
+			}
+		}
+	}
+	return paths
 }

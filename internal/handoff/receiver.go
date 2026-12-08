@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dbwodlf3/Syncworking/internal/hostload"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 )
 
@@ -22,6 +23,9 @@ type LocalService struct {
 	Tags                     []string
 	Indexed                  func(File) bool
 	Review                   func(context.Context, ReviewPacket) (string, error)
+	Program                  *Program
+	Busy                     bool
+	Resources                *hostload.Snapshot
 }
 
 type ReviewPacket struct {
@@ -30,11 +34,26 @@ type ReviewPacket struct {
 }
 
 func (p LocalService) key(folderID, secret string) string {
+	if p.Program != nil {
+		return manifest.ScopedID("program-"+p.Program.identity, folderID, secret)
+	}
 	return manifest.ScopedID("local-service-"+p.Kind+"-"+p.Name, folderID, secret)
 }
 
 func (s *Session) OfferLocal(secret string, p LocalService) (Worker, error) {
-	return s.offer(Advertise{WorkerKey: p.key(s.folderID, secret), Agent: p.Name, Capabilities: p.Capabilities, Tags: p.Tags, Available: true}, p.Kind)
+	key := p.key(s.folderID, secret)
+	w := Worker{Agent: p.Name, Service: p.Kind, Capabilities: p.Capabilities, Tags: p.Tags, Available: true, ExecutionSlot: "idle", Resources: p.Resources}
+	if p.Busy {
+		w.ExecutionSlot = "busy"
+	}
+	if p.Program != nil {
+		if p.Program.Adapter != "" {
+			w.App = p.Program.appOffer(appPublic(s.folderID, key))
+		} else {
+			w.Files = &p.Program.ProgramFiles
+		}
+	}
+	return s.offer(key, w)
 }
 
 const reviewLimit = 64 << 10
@@ -43,18 +62,6 @@ const providerUnavailable = "The local review agent is unavailable. The receiver
 const waitingInputs = "Waiting for the exact input files to arrive on the receiving PC."
 
 var errDifferentInput = errors.New("the local input has changed or is still syncing")
-
-type limitedBuffer struct {
-	bytes.Buffer
-	limit int64
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if int64(b.Len()+len(p)) > b.limit {
-		return 0, errDifferentInput
-	}
-	return b.Buffer.Write(p)
-}
 
 // Hash and use the same bytes. A synced file can be replaced between acceptance
 // and review, including while the machine is offline.
@@ -72,16 +79,15 @@ func (s *Session) examine(ctx context.Context, job Job, p LocalService) (*Eviden
 	remaining := int64(reviewLimit)
 	scratch := make([]byte, 256<<10)
 	for _, expected := range job.Inputs {
-		var data limitedBuffer
+		var data bytes.Buffer
 		var observed File
 		if p.Kind == Review || job.ExpectedPNG != nil {
-			data.limit = expected.Bytes
-			if (p.Kind == Review && data.limit > remaining) || (job.ExpectedPNG != nil && data.limit > pngLimit) {
+			if (p.Kind == Review && expected.Bytes > remaining) || (job.ExpectedPNG != nil && expected.Bytes > pngLimit) {
 				return nil, "The inputs exceed the local service's size limit.", nil
 			}
-			observed, err = readFingerprint(ctx, root, expected.Path, scratch, &data)
+			observed, err = readFingerprint(ctx, root, expected.Path, scratch, &data, &expected)
 		} else {
-			observed, err = fingerprint(ctx, root, expected.Path, scratch)
+			observed, err = readFingerprint(ctx, root, expected.Path, scratch, nil, &expected)
 		}
 		if err != nil || observed != expected {
 			return nil, "", errDifferentInput
@@ -130,9 +136,15 @@ func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id
 	if err != nil || terminalReport(d.Report.Status) || d.Request.Service != p.Kind || d.Request.WorkerID != manifest.ScopedID("worker", s.folderID, key) {
 		return err
 	}
+	if p.Program != nil && p.Program.Adapter != "" {
+		return s.receiveApp(ctx, key, p, d)
+	}
 	if d.Report.Status == "issue" && d.Report.Note != waitingInputs && (d.Request.RepliedAt == nil || !d.Request.RepliedAt.After(d.Report.UpdatedAt)) &&
 		(d.Report.Note != providerUnavailable || time.Since(d.Report.UpdatedAt) < 5*time.Minute) {
 		return nil
+	}
+	if p.Program != nil {
+		return s.receiveProgram(ctx, key, p, d)
 	}
 	progress := Progress{ID: id, WorkerKey: key, Revision: d.Report.Revision, Status: "working", Note: "Received on the assigned PC. Checking the declared inputs."}
 	remaining := int64(reviewLimit)
@@ -176,7 +188,7 @@ func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id
 	if evidence == nil {
 		progress.Status = "issue"
 	}
-	_, err = s.report(ctx, progress, evidence)
+	_, err = s.report(ctx, progress, evidence, nil)
 	return err
 }
 
@@ -192,7 +204,7 @@ func (s *Session) ConfirmDelivery(ctx context.Context, id string) error {
 		return err
 	}
 	d, err := s.jobDetail(id, request)
-	if err != nil || d.Delivery != nil || d.Report.Status != "completed" || d.Request.Service != "" {
+	if err != nil || d.Delivery != nil || d.Report.Status != "completed" || len(d.Request.OutputPaths) == 0 {
 		return err
 	}
 	check, err := s.verifyFiles(ctx, d.Report.Outputs)

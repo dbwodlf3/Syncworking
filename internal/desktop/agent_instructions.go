@@ -21,9 +21,11 @@ const folderMCPMarker = "<!-- syncworking:folder-mcp -->"
 const taskLifecycleMarker = "<!-- syncworking:task-lifecycle -->"
 const receiverMarker = "<!-- syncworking:receiver -->"
 const completionCheckMarker = "<!-- syncworking:completion-check -->"
+const gitCheckoutMarker = "<!-- syncworking:git-checkout -->"
+const remoteCapacityMarker = "<!-- syncworking:remote-capacity -->"
 
 func appendAgentGuidance(root *os.Root, name string) (bool, error) {
-	for _, marker := range []string{taskReportingMarker, folderMCPMarker, taskLifecycleMarker, receiverMarker, completionCheckMarker} {
+	for _, marker := range []string{taskReportingMarker, folderMCPMarker, taskLifecycleMarker, receiverMarker, completionCheckMarker, gitCheckoutMarker, remoteCapacityMarker} {
 		_, section, _ := strings.Cut(agentInstructions, marker)
 		added, err := appendInstructions(root, name, marker+section, marker)
 		if added || err != nil {

@@ -116,6 +116,7 @@ async function loadProjects() {
   if (JSON.stringify(result) === JSON.stringify(projects)) return;
   projects = result;
   paintProjects();
+  members.render(state, projects.CanOpenPeerDesktop);
   if (projectSettings.open && state?.Entry?.ID === selected) {
     paintFolderManagement(state.Entry.Project.Folders || [], Boolean(state.Sync.running));
   }
@@ -189,7 +190,7 @@ function paint() {
   el('sync-toggle-label').textContent = t(running ? 'stopSync' : 'startSync');
 
   paintFolders(entry, running);
-  members.render(state);
+  members.render(state, projects?.CanOpenPeerDesktop);
   invitations.render(selected, state);
   nearby.paintDirectTargets();
   controls();
@@ -484,8 +485,13 @@ const workspace = createWorkspace({
   showError,
 });
 const gitFolders = createGitFolderDialog({ perform, notice, reloadProject: loadSelected, refreshControls: controls });
-const members = createProjectMembers((projectID, deviceID) =>
-  perform(async () => update(await call('RevokeGuest', projectID, deviceID))));
+const members = createProjectMembers({
+  revokeAccess: (projectID, deviceID) => perform(async () => update(await call('RevokeGuest', projectID, deviceID))),
+  openDesktop: (projectID, deviceID, name) => perform(async () => {
+    const viewer = await call('OpenPeerDesktop', projectID, deviceID);
+    notice(viewer.reused ? 'peerDesktopAlreadyOpen' : 'peerDesktopRequested', { values: { name } });
+  }),
+});
 const invitations = createInvitations({
   getProject: () => ({ id: selected, state }), perform, submitAction, notice, update,
   reloadProject: loadSelected, refreshControls: controls,

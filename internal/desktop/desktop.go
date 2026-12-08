@@ -25,6 +25,7 @@ type fileLauncher interface {
 
 type Desktop struct {
 	launcher                fileLauncher
+	peerViewer              viewerCommand
 	agentServer             *http.Server
 	stopReceiver            func()
 	agentSetupUnavailable   bool
@@ -51,6 +52,7 @@ type Desktop struct {
 }
 
 type ProjectList struct {
+	CanOpenPeerDesktop    bool                                      `json:",omitempty"`
 	AgentSetupUnavailable bool                                      `json:",omitempty"`
 	AgentConnections      map[string]map[string][]agentsetup.Status `json:",omitempty"`
 	LocalCleanup          bool
@@ -79,7 +81,7 @@ func (d *Desktop) Projects() (ProjectList, error) {
 	if err != nil {
 		return ProjectList{}, err
 	}
-	result := ProjectList{Spaces: spaces, Projects: entries, LocalCleanup: recycle.Supported, AgentSetupUnavailable: d.agentSetupUnavailable}
+	result := ProjectList{Spaces: spaces, Projects: entries, LocalCleanup: recycle.Supported, AgentSetupUnavailable: d.agentSetupUnavailable, CanOpenPeerDesktop: d.peerViewer != nil}
 	d.mu.Lock()
 	result.AgentConnections = d.agentConnections
 	for _, entry := range entries {

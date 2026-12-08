@@ -92,39 +92,71 @@ func (s *Session) artifactPaths(inputs, outputs []string) ([]string, []string, e
 // Hash only ordinary files in the opened share. The descriptor and path must
 // still identify the same version when the read finishes.
 func fingerprint(ctx context.Context, root *os.Root, name string, buffer []byte) (File, error) {
-	return readFingerprint(ctx, root, name, buffer, nil)
+	return readFingerprint(ctx, root, name, buffer, nil, nil)
 }
 
-func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []byte, copyTo io.Writer) (File, error) {
+// Pin each directory before descending. A sync rename must never redirect an
+// approved filename into a different directory between inspection and open.
+func openArtifact(root *os.Root, name string) (*os.File, os.FileInfo, error) {
 	if !artifactPath(name) {
-		return File{}, fs.ErrInvalid
+		return nil, nil, fs.ErrInvalid
 	}
-	local := filepath.FromSlash(name)
-	for part := local; part != "."; part = filepath.Dir(part) {
-		fi, err := root.Lstat(part)
+	parent := root
+	defer func() {
+		if parent != root {
+			parent.Close()
+		}
+	}()
+	for {
+		part, tail, nested := strings.Cut(name, "/")
+		entry, err := parent.Lstat(part)
 		if err != nil {
-			return File{}, err
+			return nil, nil, err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 || (part == local && !fi.Mode().IsRegular()) {
-			return File{}, fs.ErrInvalid
+		if !nested {
+			if !entry.Mode().IsRegular() {
+				return nil, nil, fs.ErrInvalid
+			}
+			file, err := parent.Open(part)
+			return file, entry, err
 		}
+		if !entry.IsDir() || entry.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, fs.ErrInvalid
+		}
+		child, err := parent.OpenRoot(part)
+		if err != nil {
+			return nil, nil, err
+		}
+		if parent != root {
+			parent.Close()
+		}
+		parent = child
+		opened, err := parent.Stat(".")
+		if err != nil || !os.SameFile(entry, opened) {
+			return nil, nil, fs.ErrInvalid
+		}
+		name = tail
 	}
-	f, err := root.Open(local)
+}
+
+func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []byte, copyTo io.Writer, expected *File) (File, error) {
+	f, entry, err := openArtifact(root, name)
 	if err != nil {
 		return File{}, err
 	}
 	defer f.Close()
 	before, err := f.Stat()
-	if err != nil || !before.Mode().IsRegular() {
+	if err != nil || !os.SameFile(entry, before) || (expected != nil && before.Size() != expected.Bytes) {
 		return File{}, fs.ErrInvalid
 	}
+	source := io.LimitReader(f, before.Size())
 	hash := sha256.New()
 	var size int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return File{}, err
 		}
-		n, err := f.Read(buffer)
+		n, err := source.Read(buffer)
 		hash.Write(buffer[:n])
 		if copyTo != nil && n != 0 {
 			if _, copyErr := copyTo.Write(buffer[:n]); copyErr != nil {
@@ -139,7 +171,7 @@ func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []b
 			return File{}, err
 		}
 	}
-	after, err := root.Lstat(local)
+	after, err := root.Lstat(filepath.FromSlash(name))
 	if err != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !after.ModTime().Equal(before.ModTime()) {
 		return File{}, fs.ErrInvalid
 	}
@@ -220,7 +252,7 @@ func (s *Session) Lookup(ctx context.Context, in Lookup) (Detail, error) {
 	case "inputs":
 		detail.Verification, err = s.verifyFiles(ctx, detail.Request.Inputs)
 	case "outputs":
-		if detail.Request.Service != "" {
+		if len(detail.Request.OutputPaths) == 0 {
 			return detail, invalid("this service publishes evidence in its report. Use verify=inputs to check the examined files locally")
 		}
 		if detail.Report.Status == "completed" {

@@ -134,7 +134,12 @@ func putFixture(t *testing.T, path, data string) {
 }
 func awaitPeer(t *testing.T, description string, ready func() bool) {
 	t.Helper()
-	end := time.Now().Add(40 * time.Second)
+	awaitPeerFor(t, 40*time.Second, description, ready)
+}
+
+func awaitPeerFor(t *testing.T, timeout time.Duration, description string, ready func() bool) {
+	t.Helper()
+	end := time.Now().Add(timeout)
 	for !ready() {
 		if time.Now().After(end) {
 			t.Fatal("timed out waiting for", description)
@@ -158,6 +163,12 @@ func TestMCPFolderScope(t *testing.T) {
 	}
 	a := mcpSession(t, d, dir)
 	b := mcpSession(t, d, sibling.Path, "-claude-project")
+	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, ".git") || !strings.Contains(instructions, "git pull --ff-only") {
+		t.Fatal("folder MCP session is missing the per-PC Git guidance")
+	}
+	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, "ready_remote_only=true") || !strings.Contains(instructions, "ask once in this chat") {
+		t.Fatal("folder MCP session is missing proactive resource discovery and user choice")
+	}
 	tools, err := a.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +178,7 @@ func TestMCPFolderScope(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,check_work_scope,complete_task,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,reply_handoff,report_handoff,request_handoff,start_task,update_task,wait_for_work" {
+	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,check_work_scope,complete_task,get_app_session,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,open_app_session,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
 		t.Fatal(names)
 	}
 	key := strings.Repeat("3", 32)

@@ -3,8 +3,9 @@ package desktop
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/gitrepo"
@@ -12,13 +13,14 @@ import (
 )
 
 func TestGitFolderTransfersUsingRemote(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
+	client, err := gitrepo.Find(nil)
+	if err != nil {
 		t.Skip("Git is not installed")
 	}
 	root := t.TempDir()
 	run := func(path string, args ...string) {
 		t.Helper()
-		if _, err := gitrepo.Output(context.Background(), path, args...); err != nil {
+		if _, err := client.Output(context.Background(), path, args...); err != nil {
 			t.Fatalf("git %v: %v", args, err)
 		}
 	}
@@ -82,5 +84,22 @@ func TestGitFolderTransfersUsingRemote(t *testing.T) {
 	}
 	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err == nil {
 		t.Fatal("pull succeeded after the folder was disconnected")
+	}
+}
+
+func TestGitCheckoutRejectsSharedExecutable(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Workspace")
+	folder := entry.Project.Folders[0].Path
+	binary := "git"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(folder, binary), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder)
+	if _, err := d.InspectGitCheckout(folder); err == nil || !strings.Contains(err.Error(), "공유 폴더 밖") {
+		t.Fatal("expected the shared Git path to be rejected before launch", err)
 	}
 }

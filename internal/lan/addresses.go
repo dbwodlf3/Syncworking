@@ -2,6 +2,7 @@ package lan
 
 import (
 	"net"
+	"net/netip"
 	"sort"
 )
 
@@ -11,6 +12,7 @@ type Address struct {
 	Kind        string `json:"kind"`
 	LinkLocal   bool   `json:"linkLocal"`
 	Recommended bool   `json:"recommended"`
+	subnet      *net.IPNet
 }
 
 type lanAdapter struct {
@@ -40,11 +42,30 @@ func Addresses() []Address {
 			addresses = append(addresses, Address{
 				IP: subnet.IP.String(), Adapter: iface.Name, Kind: adapter.kind, LinkLocal: local,
 				Recommended: !local && (adapter.kind == "wifi" || (adapter.kind == "ethernet" && adapter.gateway)),
+				subnet:      subnet,
 			})
 		}
 	}
 	sort.SliceStable(addresses, func(i, j int) bool { return priority(addresses[i]) < priority(addresses[j]) })
 	return addresses
+}
+
+// IsPeerIPv4 accepts a different machine on a local subnet or a routed private LAN.
+func IsPeerIPv4(address string, local []Address) bool {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is4() || (!ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast()) {
+		return false
+	}
+	near := ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	for _, iface := range local {
+		if iface.IP == address {
+			return false
+		}
+		if iface.subnet != nil && iface.subnet.Contains(ip.AsSlice()) {
+			near = true
+		}
+	}
+	return near
 }
 
 func priority(address Address) int {

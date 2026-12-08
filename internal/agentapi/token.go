@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 )
 
 const (
@@ -16,7 +18,7 @@ const (
 )
 
 func ReadToken(dir, filename string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, filename))
+	data, err := atomicfile.ReadRegular(filepath.Join(dir, filename), 256)
 	if err != nil {
 		return "", err
 	}

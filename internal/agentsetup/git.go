@@ -29,7 +29,7 @@ func checkPrivateSettings(ctx context.Context, dir string, shares, rules []strin
 		}
 	}
 	program, err := exec.LookPath("git")
-	program, ok := process.LocalExecutable(program, shares)
+	program, ok := process.LocalFile(program, shares)
 	if err != nil || !ok {
 		return ErrConflict
 	}

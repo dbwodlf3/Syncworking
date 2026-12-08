@@ -8,10 +8,14 @@ This folder is shared across computers. Check existing edits and coordinate with
 
 1. Use the `syncworking` MCP tools for this session's registered folder. Before editing, call `list_tasks` with `status=working`. Register your contributor/tool label, assignment and relative paths with `start_task`. Use the private key supplied by the task hook when available, or generate a private random UUID for the assignment. Retain the key privately on this computer.
 2. Use `update_task` with that key and the latest revision for meaningful progress or a blocker. Use `complete_task` to report the result, changed paths and any commit hash. Check peers' reports again when scope changes or after reconnecting. If reporting is unavailable, follow the project setup guide and retry.
-3. When local resources are insufficient, call `list_workers` and `request_handoff` with a target, requirements, instructions, synchronized input paths and expected output paths. Keep the request key private. Check `list_handoffs` or `get_handoff` for progress or issues. Use `reply_handoff` to clarify. After completion, call `get_handoff` with `verify=outputs` and use the result when `all_ready` is true.
+3. For substantial, parallel or hardware-specific work, check the ready remote workers in this folder as described below. Use `request_handoff` with a target, requirements, instructions, synchronized input paths and expected output paths. Keep the request key private. Check `list_handoffs` or `get_handoff` for progress or issues. Use `reply_handoff` to clarify. After completion, call `get_handoff` with `verify=outputs` and use the result when `all_ready` is true.
+   To use another PC's installed program without an interactive agent, choose an available `compute.<profile>` service. Match the input base names in its `files.inputs`, omit `output_paths` and read the assigned result paths from the returned job.
+   For iterative work choose an `app.<profile>` worker. Call `open_app_session` and keep its private key. Wait for the ready receipt from `get_app_session`. Submit one or more advertised commands with `run_app_script`, setting `after` to the last receipt's sequence. Inspect the log, error line and verified output paths before writing the next script. Earlier successful commands remain in effect after an app error. Call `stop_app_session` when finished.
 4. When offering resources, use `advertise_worker` and retain that worker's private key. Check `list_handoffs` with your public worker ID when available. Review the request against your permissions and resource budget. Use `report_handoff` to accept, report progress or an issue, decline, or complete after writing the declared files. Recheck the requester's reply on an open issue. Set availability to false when you stop taking work.
 
 Check only this registered folder. For an HTTP client, resolve the current working directory with `GET /workspace` and use the documented folder-scoped routes. Keep private keys and local API tokens out of reports, shared files and commits.
+
+When the user asks to work on a paired PC's visible desktop, use the project management MCP's `get_project` and `open_peer_desktop`. Select the requested connected device. With your local computer-use tool, inspect the Moonlight window for the returned process ID, then click or type inside it and inspect the result before continuing. Save requested outputs to the shared folder.
 
 [Project setup and Git](https://github.com/dbwodlf3/Syncworking/blob/main/INSTALL.README.md) · [Compute handoffs](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md) · [Agent API](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md)
 
@@ -39,3 +43,21 @@ Use `ask_task` with `kind="status"` for the originating PC's recorded status. A 
 ### Verify an open task on its originating PC
 
 Syncworking queues a completion check for quiet or stopped tasks. Use `ask_task` with `kind="completion"` to request an earlier check. When answering on the originating PC, verify the entire assignment against its results. Call `answer_task_question` with the question ID, its `task_revision`, an `outcome` of `completed`, `working` or `unknown`, and a brief result or reason in `answer`. A confirmed completion closes that revision and shares the result with the project.
+
+<!-- syncworking:git-checkout -->
+### Work with Git on this PC
+
+Syncworking's default `.stignore` keeps `.git` on each PC. Syncing its files independently could overwrite a checkout's staging index or deliver a branch reference before its commit object. A teammate's saved edits can reach this folder before they commit or push them.
+
+- For file edits, work directly in the shared folder. If you need Git history and the received folder has no checkout, use this PC's existing checkout of the team repository or clone the agreed remote into a new directory outside the share. Carry over only the edits for your task.
+- To receive pushed commits, confirm the checkout root and local branch with `git rev-parse --show-toplevel` and `git status --short --branch`. Run `git fetch <remote> <branch>` for the agreed target and compare `HEAD` with `FETCH_HEAD`. You can inspect the fetched history even while the folder has uncommitted edits.
+- If the checkout is clean and strictly behind, use `git pull --ff-only <remote> <branch>` when peers are clear of the affected files. A current or ahead branch already contains the fetched commits. If the branches have diverged or applying commits would disturb shared edits, integrate in a separate checkout. Pulling, switching branches or stashing in the shared folder can change files on other PCs.
+
+<!-- syncworking:remote-capacity -->
+### Find another PC for a task
+
+When another PC could help with a long render, a parallel check or a required application, proactively call `list_workers` with `ready_remote_only=true`. Match the advertised service and tags to the work. Use `min_resources` for known CPU or RAM requirements. The readings have a sample time. GPU tags indicate supported hardware, and a free Syncworking slot describes the receiver's work. The person using its desktop may still be active.
+
+If remote use for this task is already authorized, use the selected PC. Otherwise ask the user whether to run the named work on that PC, including which shared inputs it will read. Once authorized, pass the selected `worker_id`, `if_ready=true` and the same minimums to `request_handoff` or `open_app_session`. Keep the private key through retries, monitor the result and verify delivery. If the PC becomes busy, refresh the candidates and respect any limit on which PC may be used.
+
+When the work needs a GUI and a matching app service is absent, match a ready offer's `device_id` to a direct LAN peer in the project management MCP's `get_project`. Propose using that PC's visible desktop. Once authorized for that desktop, call `open_peer_desktop` with the confirmed device ID, this folder's `ready_folder_id` and the same resource minimums. Inspect the returned window with the local computer-use tool. Continue locally when there is no suitable peer and the task can run here.
