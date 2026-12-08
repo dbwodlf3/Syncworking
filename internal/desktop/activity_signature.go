@@ -19,6 +19,10 @@ import (
 
 type activityBatch struct {
 	ProjectContributor
+	deviceSignature
+}
+
+type deviceSignature struct {
 	Certificate []byte `json:",omitempty"`
 	Signature   []byte `json:",omitempty"`
 }
@@ -37,7 +41,7 @@ func (b *activityBatch) UnmarshalJSON(data []byte) error {
 	if token, err := reader.Token(); err != nil || token != json.Delim('[') {
 		return errors.New("invalid activity file list")
 	}
-	*b = activityBatch{ProjectContributor: ProjectContributor{DeviceID: wire.DeviceID, Name: wire.Name}, Certificate: wire.Certificate, Signature: wire.Signature}
+	*b = activityBatch{ProjectContributor: ProjectContributor{DeviceID: wire.DeviceID, Name: wire.Name}, deviceSignature: deviceSignature{wire.Certificate, wire.Signature}}
 	for reader.More() {
 		if len(b.Files) == activityBatchSize {
 			return errors.New("activity batch exceeds record limit")
@@ -92,28 +96,32 @@ func activitySigningAlgorithm(key any) (crypto.Hash, x509.SignatureAlgorithm) {
 }
 
 func (b *activityBatch) sign(profile, project, filename string) error {
+	data, err := b.signingBytes(project, filename)
+	if err != nil {
+		return err
+	}
+	return b.deviceSignature.sign(profile, b.DeviceID, data)
+}
+
+func (s *deviceSignature) sign(profile, deviceID string, data []byte) error {
 	identity, err := tls.LoadX509KeyPair(filepath.Join(profile, "cert.pem"), filepath.Join(profile, "key.pem"))
 	if err != nil {
 		return err
 	}
 	key, ok := identity.PrivateKey.(crypto.Signer)
-	if !ok || activityDeviceID(identity.Certificate[0]) != b.DeviceID {
-		return errors.New("activity signer does not match the Syncthing device")
-	}
-	data, err := b.signingBytes(project, filename)
-	if err != nil {
-		return err
+	if !ok || activityDeviceID(identity.Certificate[0]) != deviceID {
+		return errors.New("signer does not match the Syncthing device")
 	}
 	hash, algorithm := activitySigningAlgorithm(key.Public())
 	if algorithm == x509.UnknownSignatureAlgorithm {
-		return errors.New("unsupported activity signing key")
+		return errors.New("unsupported device signing key")
 	}
 	if hash != 0 {
 		sum := sha256.Sum256(data)
 		data = sum[:]
 	}
-	b.Certificate = identity.Certificate[0]
-	b.Signature, err = key.Sign(rand.Reader, data, hash)
+	s.Certificate = identity.Certificate[0]
+	s.Signature, err = key.Sign(rand.Reader, data, hash)
 	return err
 }
 
@@ -124,15 +132,19 @@ func (b *activityBatch) verify(project, filename string) (verified, acceptable b
 	if b.Signature == nil && b.Certificate == nil {
 		return false, true
 	}
-	if len(b.Certificate) > 16<<10 || len(b.Signature) > 1024 || activityDeviceID(b.Certificate) != b.DeviceID {
-		return false, false
+	data, err := b.signingBytes(project, filename)
+	valid := err == nil && b.deviceSignature.verify(b.DeviceID, data)
+	return valid, valid
+}
+
+func (s deviceSignature) verify(deviceID string, data []byte) bool {
+	if len(s.Certificate) == 0 || len(s.Certificate) > 16<<10 || len(s.Signature) == 0 || len(s.Signature) > 1024 || activityDeviceID(s.Certificate) != deviceID {
+		return false
 	}
-	cert, err := x509.ParseCertificate(b.Certificate)
+	cert, err := x509.ParseCertificate(s.Certificate)
 	if err != nil {
-		return false, false
+		return false
 	}
 	_, algorithm := activitySigningAlgorithm(cert.PublicKey)
-	data, err := b.signingBytes(project, filename)
-	valid := err == nil && algorithm != x509.UnknownSignatureAlgorithm && cert.CheckSignature(algorithm, data, b.Signature) == nil
-	return valid, valid
+	return algorithm != x509.UnknownSignatureAlgorithm && cert.CheckSignature(algorithm, data, s.Signature) == nil
 }

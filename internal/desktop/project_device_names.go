@@ -47,5 +47,7 @@ func (engine *syncEngine) publishDeviceMetadata() error {
 	if session.nearby != nil {
 		nearbyErr = session.writeNearbyTag(session.deviceID, session.nearby.self.ID)
 	}
+	// An optional shell hint can be retried at refresh without stopping file sync.
+	_ = session.publishSSHPort(engine.root)
 	return errors.Join(manifest.Write(nameFile, engine.localDeviceName()), nearbyErr, session.publishActivity())
 }

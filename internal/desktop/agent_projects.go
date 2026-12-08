@@ -36,7 +36,9 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	if d.supervisedGuest != nil {
 		return
 	}
+	mux.HandleFunc("POST /api/v1/projects/{id}/ssh/check", d.agentCheckPeerSSH)
 	if d.peerViewer != nil {
+		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/ssh/check_peer_ssh", d.agentCheckPeerSSH)
 		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/desktop/list_peer_desktops", d.agentFolderDesktopPeers)
 		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/desktop/open_peer_desktop", d.agentFolderDesktop)
 		mux.HandleFunc("POST /api/v1/projects/{id}/desktop/open", projectCommandContext(d, http.StatusOK, func(ctx context.Context, id string, in agentapi.PeerDesktop) (any, error) {
@@ -59,6 +61,28 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/join", projectCommand(d, http.StatusAccepted, d.agentJoin))
 	mux.HandleFunc("POST /api/v1/invitations/respond", projectCommand(d, http.StatusOK, d.agentRespondInvitation))
 	mux.HandleFunc("POST /api/v1/projects/{id}/admission", projectCommand(d, http.StatusOK, d.agentDecideAdmission))
+}
+
+func (d *Desktop) agentCheckPeerSSH(w http.ResponseWriter, r *http.Request) {
+	id, folder := r.PathValue("id"), r.PathValue("folder")
+	if folder != "" {
+		if _, ok := d.taskWorkspace(w, r); !ok {
+			return
+		}
+	} else if _, ok := d.agentProjectEntry(w, id); !ok {
+		return
+	}
+	var in agentapi.PeerSSH
+	if !decodeAgentBody(w, r, 4096, &in) || !deviceIDPattern.MatchString(in.DeviceID) {
+		writeAgentError(w, http.StatusBadRequest, "invalid_arguments")
+		return
+	}
+	result, err := d.checkPeerSSH(r.Context(), id, folder, in.DeviceID)
+	if err != nil {
+		writeAgentJSON(w, http.StatusConflict, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, result)
 }
 
 func (d *Desktop) agentFolderDesktopPeers(w http.ResponseWriter, r *http.Request) {

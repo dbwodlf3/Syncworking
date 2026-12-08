@@ -44,7 +44,7 @@ jobs:
         run: go test -count=1 -mod=readonly ./internal/handoff ./internal/hostload
 
       - name: Test SSH setup, paired desktop access and execution between peers
-        run: go test -count=1 -mod=readonly -run '^Test(PeerShellConnection|SSHHostSetupFirewall|ScreenToolSetup|MCPPeerDesktop|PeerDesktopMoonlightCommand|SyncthingControlAuthenticatesProfile|LegacySyncthingControl|RegisteredProgramsAcrossPeers|AppSessionsAcrossPeers|PortableWorkAcrossPeers)$' ./internal/desktop
+        run: go test -count=1 -mod=readonly -run '^Test(PeerShellConnection|SSHHostSetupFirewall|SSHSetupElevationBoundary|ConfiguredSSHPort|SSHIdentificationProbe|ProjectSSHProbeAccess|ScreenToolSetup|MCPPeerDesktop|PeerDesktopMoonlightCommand|SyncthingControlAuthenticatesProfile|LegacySyncthingControl|RegisteredProgramsAcrossPeers|AppSessionsAcrossPeers|PortableWorkAcrossPeers)$' ./internal/desktop
 
       - name: Test in-app update and project restart on Windows
         run: go test -count=1 -mod=readonly -v -run 'Test(WindowsReleaseSelection|UpdateDownloadBoundaries|PrepareVerifyAndDefer|DeferredUpdateCache|WindowsUpdateRestartsIntoVerifiedImage|UpdateRestoresOnlyOpenProjects)$' ./internal/update ./internal/desktop

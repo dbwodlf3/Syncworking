@@ -101,6 +101,10 @@ func (c *connection) projectServer(version string, canManage, canOpenPeerDesktop
 		agentapi.AnswerTask
 	}](s, c, "answer_project_task_question", "Answer a project task question on its originating PC. For completion checks supply task_revision, outcome and evidence. A confirmed completion closes that revision.", "POST", project+"/task-questions/answer_task_question", false)
 	if canManage {
+		addProjectTool[struct {
+			projectTarget
+			agentapi.PeerSSH
+		}](s, c, "check_peer_ssh", "Check the selected direct LAN device's SSH identification before connecting with the native SSH client. Returns its live address, port, port_source (host_setup or default) and status (ready, refused, timeout, unreachable or no_ssh_banner). Authentication takes place in SSH.", "POST", project+"/ssh/check", true)
 		if canOpenPeerDesktop {
 			addProjectTool[struct {
 				projectTarget

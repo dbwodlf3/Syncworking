@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -18,56 +19,71 @@ type sunshineBrowser struct {
 }
 
 func TestSSHHostSetupFirewall(t *testing.T) {
-	// Exercise the setup block with in-process replacements for Windows service,
-	// firewall and capability commands. No administrator prompt or system changes.
-	const fixture = `
-$ErrorActionPreference = 'Stop'
-$tokens = $null
-$parseErrors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'openssh_setup.ps1').Path, [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors.Count) { throw 'Invalid PowerShell setup script' }
-$assignment = $ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$configure' }, $true)
-$setup = $assignment.Right.Expression.ScriptBlock.GetScriptBlock()
-function Get-WindowsCapability { [pscustomobject]@{State=$state} }
-function Add-WindowsCapability { $script:added=$true; [pscustomobject]@{RestartNeeded=$false} }
-function Get-NetFirewallRule {
-    if ($existing -or $added) { [pscustomobject]@{Name='OpenSSH-Server-In-TCP'} }
-    [pscustomobject]@{Name='AnotherRule'}
-}
-function Set-NetFirewallRule {
-    param([Parameter(ValueFromPipeline)]$rule, $RemoteAddress)
-    process {
-        if ($rule.Name -ne 'OpenSSH-Server-In-TCP' -or $RemoteAddress -ne 'LocalSubnet') { throw 'Unexpected rule' }
-        $script:scoped=$true
-    }
-}
-function Set-Service { param($Name, $StartupType); if ($Name -ne 'sshd' -or $StartupType -ne 'Automatic') { throw 'Unexpected service' } }
-function Start-Service { param($Name); if ($Name -ne 'sshd') { throw 'Unexpected service' }; $script:started=$true }
-foreach ($state in 'NotPresent', 'Installed') {
-    foreach ($existing in $true, $false) {
-        $script:scoped=$false
-        $script:added=$false
-        $script:started=$false
-        & $setup
-        if (!$started -or $added -ne ($state -eq 'NotPresent') -or $scoped -ne ($added -and !$existing)) {
-            throw "Unexpected setup outcome for state=$state existing=$existing"
-        }
-    }
-}`
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		t.Fatal(err)
 	}
 	shell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := exec.CommandContext(t.Context(), shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", fixture)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("SSH setup policy: %v\n%s", err, out)
+	for _, tc := range []struct {
+		scenario string
+		exitCode int
+	}{
+		{"installed-missing", 0}, {"fresh", 0}, {"fresh-existing", 0}, {"fresh-custom", 0}, {"custom-port", 0},
+		{"custom-scope", 0}, {"changed-port", 0}, {"loopback", 1001}, {"wrong-service", 1001},
+		{"disabled", 1002}, {"blocked", 1002}, {"group-policy", 1002}, {"restart", 3010},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+				"& ([scriptblock]::Create((Get-Content -Raw testdata/ssh_setup_test.ps1)))")
+			cmd.Env = append(os.Environ(), "SYNCWORKING_SSH_TEST="+tc.scenario)
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exitCode {
+				t.Fatalf("setup exit: %v\\n%s", err, out)
+			}
+		})
 	}
 }
 
 func (browser *sunshineBrowser) OpenURL(url string) error {
 	browser.url = url
 	return nil
+}
+
+func TestSSHSetupElevationBoundary(t *testing.T) {
+	// Use the same command line as the desktop. The stand-in examines the
+	// encoded script that RunAs would receive and returns a synthetic exit code.
+	const standIn = `
+function Start-Process {
+    param($FilePath, $WorkingDirectory, $Verb, $WindowStyle, $ArgumentList, [switch]$PassThru, [switch]$Wait)
+    if ($FilePath -ne (Join-Path $PSHOME 'powershell.exe') -or $WorkingDirectory -ne $PSHOME -or $Verb -ne 'RunAs' -or $WindowStyle -ne 'Hidden' -or !$Wait -or !$PassThru) { throw 'Unexpected elevation target' }
+    if ($ArgumentList -notmatch '^-NoLogo -NoProfile -NonInteractive -EncodedCommand ([A-Za-z0-9+/=]+)$') { throw 'Unexpected arguments' }
+    $childCode = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput($childCode, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw 'Damaged child script' }
+    if ($clientOnly) {
+        $names = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ }
+        if ($names -notcontains 'Add-WindowsCapability' -or ($names | Where-Object { $_ -notin 'Add-WindowsCapability','Get-WindowsCapability' }) -or !$childCode.Contains('OpenSSH.Client~~~~0.0.1.0')) { throw 'Unexpected client privilege' }
+        return [pscustomobject]@{ExitCode=65536}
+    }
+    if (!$childCode.Contains('OpenSSH.Server~~~~0.0.1.0') -or !$childCode.Contains('Get-NetTCPConnection') -or $childCode.Contains('OpenSSH.Client~~~~0.0.1.0')) { throw 'Unexpected host script' }
+    [pscustomobject]@{ExitCode=67758}
+}
+`
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+	for mode, want := range map[string]string{"$true": "0", "$false": "2222"} {
+		cmd := exec.CommandContext(t.Context(), shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+			standIn+"$clientOnly = "+mode+"\n"+sshSetupScript)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("elevation result for %s: %q, %v", mode, out, err)
+		}
+	}
 }
 
 func TestScreenToolSetup(t *testing.T) {

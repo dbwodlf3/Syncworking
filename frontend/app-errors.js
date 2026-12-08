@@ -3,8 +3,11 @@
 export const appErrors = {
   'SSH 계정 이름과 포트(1–65535)를 확인하세요': ['Check the SSH username and port (1–65535).', 'SSH のユーザー名とポート（1–65535）を確認してください。', '请检查 SSH 用户名和端口（1–65535）。'],
   'Windows 선택적 기능에서 이 PC에 OpenSSH 클라이언트를 설치하세요': ['Install the OpenSSH Client in Windows Optional Features on this PC.', 'この PC の Windows オプション機能から OpenSSH クライアントをインストールしてください。', '请在本机的 Windows 可选功能中安装 OpenSSH 客户端。'],
-  'SSH 서버 설정의 관리자 승인이 취소됐습니다': ['Administrator approval for SSH server setup was cancelled.', 'SSH サーバー設定の管理者承認がキャンセルされました。', '已取消 SSH 服务设置的管理员授权。'],
+  'OpenSSH 설정의 관리자 승인이 취소됐습니다': ['Administrator approval for OpenSSH setup was cancelled.', 'OpenSSH 設定の管理者承認がキャンセルされました。', '已取消 OpenSSH 设置的管理员授权。'],
+  'Windows를 다시 시작한 뒤 원격 셸을 다시 여세요': ['Restart Windows and open the remote shell again.', 'Windows を再起動してリモートシェルをもう一度開いてください。', '请重启 Windows 后重新打开远程终端。'],
   'Windows를 다시 시작한 뒤 SSH 서버 설정을 다시 실행하세요': ['Restart Windows and run SSH server setup again.', 'Windows を再起動して SSH サーバーを再設定してください。', '请重启 Windows 后再次设置 SSH 服务。'],
+  'Windows OpenSSH 서비스의 LAN 수신 포트를 확인할 수 없습니다': ['Could not verify a LAN listening port for Windows OpenSSH.', 'Windows OpenSSH の LAN 待受ポートを確認できませんでした。', '无法验证 Windows OpenSSH 的局域网监听端口。'],
+  '기존 방화벽 정책을 확인한 뒤 SSH 서버 설정을 다시 실행하세요': ['Review the existing firewall policy and run SSH server setup again.', '既存のファイアウォールポリシーを確認して SSH サーバー設定を再実行してください。', '请检查现有防火墙策略后重新运行 SSH 服务设置。'],
   'OpenSSH 서버를 시작하지 못했습니다. Windows 선택적 기능과 sshd 서비스를 확인하세요': ['Could not start OpenSSH Server. Check Windows Optional Features and the sshd service.', 'OpenSSH サーバーを起動できませんでした。Windows のオプション機能と sshd サービスを確認してください。', '无法启动 OpenSSH 服务。请检查 Windows 可选功能和 sshd 服务。'],
   '선택한 기기의 직접 LAN 연결을 확인하세요': ['Check that the selected device has a direct LAN connection.', '選択した機器が LAN で直接接続されていることを確認してください。', '请确认所选设备已通过局域网直接连接。'],
   '원격 화면은 Windows 데스크톱에서 열 수 있습니다': ['Open the remote screen from the Windows desktop app.', 'Windows デスクトップアプリからリモート画面を開いてください。', '请从 Windows 桌面应用打开远程屏幕。'],

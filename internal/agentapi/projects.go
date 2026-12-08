@@ -27,6 +27,17 @@ type InviteDevice struct {
 	PeerID string `json:"peer_id" jsonschema:"Nearby discovery ID of the target PC from list_nearby_devices."`
 }
 
+type PeerSSH struct {
+	DeviceID string `json:"device_id" jsonschema:"ID of the intended direct LAN device from get_project or list_peer_desktops."`
+}
+
+type PeerSSHStatus struct {
+	Address    string `json:"address"`
+	Port       uint16 `json:"port"`
+	PortSource string `json:"port_source"`
+	Status     string `json:"status"`
+}
+
 type PeerDesktop struct {
 	DeviceID      string             `json:"device_id" jsonschema:"Exact sync.peers[].id of the intended device with directLan=true in get_project."`
 	ReadyFolderID string             `json:"ready_folder_id,omitempty" jsonschema:"For a proposed spare PC, recheck its current offer in this project folder before opening a new viewer."`

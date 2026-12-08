@@ -24,7 +24,7 @@ For a source build on macOS or Linux, install the Go and Wails dependencies and 
 
 ## Connect over SSH
 
-For an interactive Windows terminal, select **Allow SSH sign-in to this PC** when installing on the receiving PC and approve Windows setup. On the other PC, use **Open remote shell** beside the connected device and sign in with the receiving PC's account or an authorized SSH key. **Copy SSH command** provides the same connection for your own terminal. [SSH setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/installation.md#connect-to-a-peer-over-ssh)
+For an interactive Windows terminal, select **Allow SSH sign-in to this PC** when installing on the receiving PC and approve Windows setup. On the other PC, use **Open remote shell** beside the connected device and sign in with the receiving PC's account or an authorized SSH key. The agent can use `check_peer_ssh` to check the host's port and SSH response before connecting. **Copy SSH command** provides the same connection for your own terminal. [SSH setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/installation.md#connect-to-a-peer-over-ssh)
 
 ## Connect Codex or Claude Code on each computer
 

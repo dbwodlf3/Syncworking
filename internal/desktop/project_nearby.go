@@ -29,6 +29,9 @@ func (session *syncSession) identifyPeers(peers []Peer, local []lan.Address) {
 	for i := range peers {
 		peer := &peers[i]
 		peer.DirectLAN = connections[peer.connectedIP] == 1 && lan.IsPeerIPv4(peer.connectedIP, local)
+		if peer.DirectLAN {
+			peer.SSHPort = session.configuredSSHPort(peer.ID)
+		}
 	}
 	discovery := session.nearby
 	if discovery == nil || len(peers) == 0 {
