@@ -82,6 +82,11 @@ func (s *Session) receiveProgram(ctx context.Context, key string, service LocalS
 		return err
 	}
 	for _, f := range job.Inputs {
+		if p.portable && !validPortableInputSize(path.Base(f.Path), f.Bytes) {
+			return report("declined", errPortableInputs.Error())
+		}
+	}
+	for _, f := range job.Inputs {
 		if service.Indexed == nil || !service.Indexed(f) {
 			return report("issue", waitingInputs)
 		}
@@ -125,20 +130,14 @@ func (s *Session) receiveProgram(ctx context.Context, key string, service LocalS
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(p.TimeoutSeconds)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, p.Executable, p.Args...)
-	cmd.Dir = workDir
-	process.HideWindow(cmd)
-	if err := cmd.Run(); err != nil {
+	if err := p.run(runCtx, work); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if runCtx.Err() != nil {
 			return report("declined", "The program exceeded its configured time limit.")
 		}
-		if cmd.ProcessState != nil {
-			return report("declined", fmt.Sprintf("The program exited with code %d.", cmd.ProcessState.ExitCode()))
-		}
-		return report("declined", "The receiving PC could not start its configured executable.")
+		return report("declined", err.Error())
 	}
 	current, err := s.detail(job.ID)
 	if err != nil {
@@ -169,6 +168,22 @@ func (s *Session) receiveProgram(ctx context.Context, key string, service LocalS
 		return err
 	}
 	return complete(receipt)
+}
+
+func (p *Program) run(ctx context.Context, work *os.Root) error {
+	if p.portable {
+		return runPortable(ctx, work)
+	}
+	cmd := exec.CommandContext(ctx, p.Executable, p.Args...)
+	cmd.Dir = work.Name()
+	process.HideWindow(cmd)
+	if err := cmd.Run(); err != nil {
+		if cmd.ProcessState != nil {
+			return fmt.Errorf("The program exited with code %d.", cmd.ProcessState.ExitCode())
+		}
+		return errors.New("The receiving PC could not start its configured executable.")
+	}
+	return nil
 }
 
 // A nil lock means a different receiver already owns this execution lane.

@@ -10,6 +10,8 @@ Connect both computers to the same IPv4 LAN and open Syncworking on each. On the
 
 A code accepts a request from one device and expires after 10 minutes. The code verifies the temporary HTTPS server's certificate. The joining device receives the folder list and starts syncing files only after approval. Syncthing authenticates sync connections using the approved device certificate. Joining requires no separate user account or password.
 
+Approved PCs trust each other for shared project work. A chat on either PC can use the other's available background services. Working in a peer's visible desktop also uses that desktop's Moonlight/Sunshine pairing. [Work from one chat](agent-handoffs.md)
+
 ## Invite a nearby device directly
 
 The two computers can run different Syncworking releases. Direct invitations work when both running apps advertise the invitation protocol with two-digit approval codes. This also applies to projects created with **Link existing folder**. If a PC shows **Running an older invitation protocol** after an update on Windows, exit each Syncworking instance from that PC's system tray. Open `%LOCALAPPDATA%\Programs\Syncworking\Syncworking.exe` once. The send icon appears when the running app advertises the compatible protocol.

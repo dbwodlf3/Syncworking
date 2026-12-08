@@ -37,6 +37,8 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 		return
 	}
 	if d.peerViewer != nil {
+		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/desktop/list_peer_desktops", d.agentFolderDesktopPeers)
+		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/desktop/open_peer_desktop", d.agentFolderDesktop)
 		mux.HandleFunc("POST /api/v1/projects/{id}/desktop/open", projectCommandContext(d, http.StatusOK, func(ctx context.Context, id string, in agentapi.PeerDesktop) (any, error) {
 			if !deviceIDPattern.MatchString(in.DeviceID) {
 				return nil, fmt.Errorf("%w: use a device ID from get_project", errProjectArgument)
@@ -44,7 +46,7 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 			if (in.MinResources != nil && in.ReadyFolderID == "") || !in.MinResources.Valid() {
 				return nil, fmt.Errorf("%w: provide ready_folder_id and valid resource minimums", errProjectArgument)
 			}
-			return d.openPeerDesktop(ctx, id, in)
+			return d.launchPeerDesktop(ctx, id, in.ReadyFolderID, in, "stream")
 		}))
 	}
 	mux.HandleFunc("GET /api/v1/nearby", d.agentNearby)
@@ -57,6 +59,52 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/join", projectCommand(d, http.StatusAccepted, d.agentJoin))
 	mux.HandleFunc("POST /api/v1/invitations/respond", projectCommand(d, http.StatusOK, d.agentRespondInvitation))
 	mux.HandleFunc("POST /api/v1/projects/{id}/admission", projectCommand(d, http.StatusOK, d.agentDecideAdmission))
+}
+
+func (d *Desktop) agentFolderDesktopPeers(w http.ResponseWriter, r *http.Request) {
+	ws, ok := d.taskWorkspace(w, r)
+	if !ok {
+		return
+	}
+	app, peers, err := d.lockDesktopProject(ws.entry.ID, ws.folder.ID)
+	if err != nil {
+		writeAgentJSON(w, http.StatusConflict, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+		return
+	}
+	app.mu.Unlock()
+	list := agentapi.DesktopPeers{Peers: []agentapi.DesktopPeer{}}
+	for _, peer := range peers {
+		if peer.DirectLAN {
+			name := peer.DisplayName
+			if name == "" {
+				name = peer.Name
+			}
+			list.Peers = append(list.Peers, agentapi.DesktopPeer{DeviceID: peer.ID, Name: name})
+		}
+	}
+	writeAgentJSON(w, http.StatusOK, list)
+}
+
+func (d *Desktop) agentFolderDesktop(w http.ResponseWriter, r *http.Request) {
+	ws, ok := d.taskWorkspace(w, r)
+	if !ok {
+		return
+	}
+	var in agentapi.FolderPeerDesktop
+	if !decodeAgentBody(w, r, 4096, &in) || !deviceIDPattern.MatchString(in.DeviceID) || !in.MinResources.Valid() {
+		writeAgentError(w, http.StatusBadRequest, "invalid_arguments")
+		return
+	}
+	target := agentapi.PeerDesktop{DeviceID: in.DeviceID, MinResources: in.MinResources}
+	if in.IfReady || in.MinResources != nil {
+		target.ReadyFolderID = ws.folder.ID
+	}
+	window, err := d.launchPeerDesktop(r.Context(), ws.entry.ID, ws.folder.ID, target, "paired-stream")
+	if err != nil {
+		writeAgentJSON(w, http.StatusConflict, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, window)
 }
 
 // Desktop operations accept the same inputs and take the same session locks as the UI.

@@ -22,7 +22,13 @@ For a source build on macOS or Linux, install the Go and Wails dependencies and 
 2. On the Manager, open **Project settings → Project devices → Invite PC**, expand **Invite with a connection code** and select **Create connection code**. On the joining computer, select **Join with a code**, enter the code, and choose **Request to join**. The Manager checks the joining device ID and selects **Approve editing access**. [Invitation guide](https://github.com/dbwodlf3/Syncworking/blob/main/docs/sharing.md)
 3. With sync running, check that the devices are connected and the expected files have arrived. Point each agent at that computer's local project folder. Later saves and deletions propagate to peers. If two devices edit the same file offline, open the project's conflict count and select **Compare** to review both versions. Agents can also inspect conflict copies and read the project's shared task list. [Local agent API](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md)
 
+## Connect over SSH
+
+For an interactive Windows terminal, select **Allow SSH sign-in to this PC** when installing on the receiving PC and approve Windows setup. On the other PC, use **Open remote shell** beside the connected device and sign in with the receiving PC's account or an authorized SSH key. **Copy SSH command** provides the same connection for your own terminal. [SSH setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/installation.md#connect-to-a-peer-over-ssh)
+
 ## Connect Codex or Claude Code on each computer
+
+For work directed by one chat, open your AI client on the requesting PC. Leave Syncworking running on the approved project peer. The current chat can run portable builds, tests and file conversions there, or operate a detected Blender installation. After Moonlight and Sunshine are paired once, a chat with local computer-use access can also open the remote desktop itself. [Working from one chat](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md)
 
 Run this version of Syncworking on each participating PC under the OS account that uses the AI client. Once the invitation is approved and the local project folder is registered, Syncworking checks for signed-in Codex and Claude Code CLIs. It configures each available client and checks again after a later installation or login. No provider credentials are copied between PCs.
 

@@ -46,6 +46,7 @@ type Worker struct {
 
 type WorkerFilter struct {
 	ReadyRemoteOnly bool              `json:"ready_remote_only,omitempty" jsonschema:"Show only fresh offers on other PCs with a free execution slot or a manual offer and no known pending jobs on that PC in this folder."`
+	NoRemoteAI      bool              `json:"no_remote_ai,omitempty" jsonschema:"Only show services executed by Syncworking itself or an installed program, without another AI session or model call."`
 	MinResources    *ResourceMinimums `json:"min_resources,omitempty" jsonschema:"Also require a connected ready PC with measurements meeting these minimums."`
 }
 

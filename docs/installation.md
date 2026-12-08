@@ -5,10 +5,18 @@ When an AI agent is helping your team adopt Syncworking, give it the instruction
 ## Windows x64
 
 1. Download the `.msi` installer for the release you want. [GitHub Releases](https://github.com/dbwodlf3/Syncworking/releases)
-2. Run the installer. It installs Syncworking and Syncthing 2.x for your Windows account using standard user permissions.
-3. Select **Launch Syncworking** when setup finishes, or open **Syncworking** from the Start menu.
+2. Run the installer. It installs Syncworking and Syncthing 2.x for your Windows account using standard user permissions. Under **Optional remote access tools**, select **Moonlight** to view another PC, **Sunshine** to share this PC’s screen, or **Allow SSH sign-in to this PC** to host a remote shell.
+3. Click **Finish**. Syncworking opens to set up the selected features. Screen tools use WinGet and SSH hosting uses Windows Optional Features. Windows may request internet access and administrator approval. If you skipped optional setup, you can launch Syncworking from the Start menu.
+
+You can also set up the screen tools later under **Settings → Device**. On the PC sharing its screen, **Set up Sunshine** opens the local PIN page. Create a Sunshine account there on first use. On the viewing PC, choose **Open remote screen** beside the connected project device to start pairing. [Pair the PCs](agent-handoffs.md#work-in-another-pcs-desktop)
 
 If you have a portable ZIP, extract the entire archive and run `Syncworking.exe` from the extracted folder. To uninstall the MSI version, open **Settings → Apps → Installed apps** in Windows and select Syncworking.
+
+### Connect to a peer over SSH
+
+1. On the receiving PC, select **Allow SSH sign-in to this PC** in the installer or **Settings → Device → Set up SSH server**. Approve the Windows administrator prompt. Setup installs Windows OpenSSH Server and configures `sshd` to start at boot. When the installation creates a firewall rule, Syncworking limits it to the local subnet. Existing firewall rules keep their configured scope. Any SSH client within the allowed network range can attempt to sign in. Windows manages the accounts and authorized keys. [Microsoft OpenSSH setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
+2. On the connecting Windows PC, select **Open remote shell** beside a directly connected project device. Enter the receiving PC's account and SSH port (default 22). Choose **Windows PowerShell** for a Windows host or **Server default shell** to use its configured shell. If Windows reports a missing client, install **OpenSSH Client** in Windows Optional Features.
+3. Select **Open terminal**, or **Copy SSH command** to connect in your own PowerShell. On the first connection compare the host key fingerprint with the one shown by `ssh-keygen -lf` on the corresponding public host key on the receiving PC. Sign in to SSH in the terminal. Run `git status --short --branch` from the receiving PC's checkout. The SSH session and permission to log in are managed by the host OS.
 
 ### Check for updates
 

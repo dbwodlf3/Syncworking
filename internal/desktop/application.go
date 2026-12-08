@@ -19,6 +19,8 @@ type WindowService struct {
 	native             *application.App
 	updates            *update.Manager
 	updateMu           sync.Mutex
+	remoteSetupMu      sync.Mutex
+	remoteSetupOnce    sync.Once
 	startup            chan startupProjectsResult
 	updateTrayLanguage func(nativeLabels)
 }

@@ -18,20 +18,29 @@ function peerRow(peer, action) {
   return item;
 }
 
-export function createProjectMembers({ revokeAccess, openDesktop }) {
+export function createProjectMembers({ revokeAccess, openDesktop, openShell }) {
   const settings = el('project-settings-dialog');
   let managedPeersKey = '';
   let peersKey = '';
 
-  function memberRow(peer, projectID, desktopSupported) {
+  function memberRow(peer, projectID, desktopSupported, shellSupported) {
     const item = peerRow(peer);
-    if (!projectID || !desktopSupported || !peer.directLan) return item;
+    if (!projectID || !peer.connected || !peer.directLan) return item;
     const name = peerName(peer);
-    const open = button(t('openPeerDesktop'), () => openDesktop(projectID, peer.id, name));
-    open.classList.add('peer-desktop-action');
-    open.title = t('peerDesktopSetup');
-    open.setAttribute('aria-label', t('openNamedPeerDesktop', { name }));
-    item.firstElementChild.append(open);
+    if (desktopSupported) {
+      const open = button(t('openPeerDesktop'), () => openDesktop(projectID, peer.id, name));
+      open.classList.add('peer-desktop-action');
+      open.title = t('peerDesktopSetup');
+      open.setAttribute('aria-label', t('openNamedPeerDesktop', { name }));
+      item.firstElementChild.append(open);
+    }
+    if (shellSupported) {
+      const shell = button(t('openPeerShell'), () => openShell(projectID, peer.id, name));
+      shell.classList.add('peer-desktop-action');
+      shell.setAttribute('aria-label', t('namedPeerShell', { name }));
+      shell.setAttribute('aria-haspopup', 'dialog');
+      item.firstElementChild.append(shell);
+    }
     return item;
   }
 
@@ -61,16 +70,16 @@ export function createProjectMembers({ revokeAccess, openDesktop }) {
     }));
   }
 
-  function render(state, desktopSupported) {
+  function render(state, desktopSupported, shellSupported) {
     const peers = state?.Sync.peers ?? [];
     el('project-settings-members').hidden = state?.Entry?.Role !== 'host';
     el('empty-members').hidden = peers.length > 0;
     el('empty-members').textContent = t(state?.Sync.running ? 'noMembers' : 'startToSeeMembers');
     const projectID = state?.Entry?.ID;
-    const key = JSON.stringify([locale(), projectID, peers, desktopSupported]);
+    const key = JSON.stringify([locale(), projectID, peers, desktopSupported, shellSupported]);
     if (key !== peersKey) {
       peersKey = key;
-      el('peers').replaceChildren(...peers.map((peer) => memberRow(peer, projectID, desktopSupported)));
+      el('peers').replaceChildren(...peers.map((peer) => memberRow(peer, projectID, desktopSupported, shellSupported)));
     }
     renderSettings(state);
   }

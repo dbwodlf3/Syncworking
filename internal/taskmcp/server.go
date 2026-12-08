@@ -104,5 +104,18 @@ func Run(ctx context.Context, args []string, version string) error {
 	if err := c.bind(ctx); err != nil {
 		return err
 	}
-	return c.server(version).Run(ctx, &mcp.StdioTransport{})
+	server := c.server(version)
+	if c.expectedFolder != "" && c.folderPeerDesktop {
+		// The installed folder connector may launch the local paired viewer.
+		// Its reporting tools continue to use the task credential.
+		if token, err := agentapi.ReadToken(*state, agentapi.ManagementTokenFile); err == nil {
+			viewer := *c
+			viewer.token = token
+			addFolderTool[struct{}, agentapi.DesktopPeers](server, &viewer, "desktop", "list_peer_desktops",
+				"Find the named PC for desktop work. Lists approved devices on a live direct LAN connection in this project, including PCs with no worker offer or AI session.", true)
+			addFolderTool[agentapi.FolderPeerDesktop, agentapi.PeerDesktopWindow](server, &viewer, "desktop", "open_peer_desktop",
+				"Open or reuse the paired Moonlight desktop for the PC selected in list_peer_desktops. Omit if_ready for a specifically requested PC. Use if_ready=true for a spare PC chosen from list_workers. Operate its apps with your local computer-use tool using the returned pid.", false)
+		}
+	}
+	return server.Run(ctx, &mcp.StdioTransport{})
 }

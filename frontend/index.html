@@ -547,6 +547,7 @@
                 <div class="invite-caption" data-i18n="requestToJoin">참여 요청</div>
                 <div class="invite-person"><strong id="request-name"></strong><span id="request-address"></span></div>
                 <p class="invite-device-id" id="request-id"></p>
+                <p class="project-settings-meta" data-i18n="trustedProjectAccess">연결하면 두 PC에서 공유 파일을 편집하고 서로의 PC에서 프로젝트 작업을 실행할 수 있습니다.</p>
                 <div id="host-approval" hidden>
                   <label for="host-approval-code" data-i18n="requesterCode">상대 PC 화면의 두 자리 승인 코드</label>
                   <input id="host-approval-code" type="text" inputmode="numeric" pattern="[0-9]{2}" maxlength="2" autocomplete="off" placeholder="00">
@@ -699,6 +700,29 @@
                 </form>
               </details>
             </div>
+            <div class="settings-row" data-screen-tool="Moonlight" hidden>
+              <div class="settings-copy">
+                <h3 data-i18n="screenViewerTitle">다른 PC 화면 보기</h3>
+                <p data-i18n="screenViewerHelp">이 PC에 Moonlight를 설치해 프로젝트 기기의 화면을 엽니다.</p>
+                <small id="moonlight-status" role="status" hidden></small>
+              </div>
+              <button id="install-moonlight" class="secondary" type="button" data-i18n="installMoonlight">Moonlight 설치</button>
+            </div>
+            <div class="settings-row" data-screen-tool="Sunshine" hidden>
+              <div class="settings-copy">
+                <h3 data-i18n="screenHostTitle">이 PC 화면 공유</h3>
+                <p data-i18n="screenHostHelp">Sunshine을 설치하고 이 PC에서 연결 PIN을 승인할 설정 화면을 엽니다.</p>
+                <small id="sunshine-status" role="status" hidden></small>
+              </div>
+              <button id="setup-sunshine" class="secondary" type="button" data-i18n="setupSunshine">Sunshine 설정</button>
+            </div>
+            <div class="settings-row" data-ssh-server hidden>
+              <div class="settings-copy">
+                <h3 data-i18n="sshHostTitle">이 PC의 SSH 서버</h3>
+                <p data-i18n="sshHostHelp">관리자 승인 후 Windows OpenSSH 서버를 설치하고 자동 시작합니다. 접속할 때 이 PC의 계정이나 SSH 키를 사용합니다.</p>
+              </div>
+              <button id="setup-ssh-server" class="secondary" type="button" data-i18n="setupSSH">SSH 서버 설정</button>
+            </div>
             <div class="settings-row settings-row-list">
               <div class="settings-copy">
                 <h3 data-i18n="nearbyDevices">주변 기기</h3>
@@ -733,6 +757,34 @@
       <button id="restart-update" type="button" data-i18n="restartUpdate">재시작해서 적용</button>
     </div>
   </aside>
+  <dialog id="peer-shell-dialog" aria-labelledby="peer-shell-title" aria-describedby="peer-shell-help">
+    <h2 id="peer-shell-title"></h2>
+    <p id="peer-shell-help" data-i18n="sshHelp">상대 PC에서 SSH 서버를 켜세요. 처음 접속할 때 터미널에서 호스트 키 지문을 확인하고 로그인합니다.</p>
+    <form id="peer-shell-form">
+      <label for="ssh-user" data-i18n="sshUser">상대 PC 계정 (비워 두면 현재 계정명)</label>
+      <input id="ssh-user" maxlength="256" autocomplete="off" spellcheck="false">
+      <label for="ssh-port" data-i18n="sshPort">SSH 포트</label>
+      <input id="ssh-port" type="number" min="1" max="65535" value="22" required>
+      <label for="ssh-shell" data-i18n="sshShell">셸</label>
+      <select id="ssh-shell"><option value="powershell">Windows PowerShell</option><option value="default" data-i18n="sshDefaultShell">서버 기본 셸</option></select>
+      <p id="peer-shell-notice" class="notice" aria-live="polite" hidden></p>
+      <div class="actions">
+        <button id="cancel-peer-shell" class="secondary" type="button" data-i18n="close">닫기</button>
+        <button id="copy-ssh-command" class="secondary" type="button" data-i18n="copySSH">SSH 명령 복사</button>
+        <button type="submit" data-i18n="openTerminal">터미널 열기</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="screen-setup-dialog" aria-labelledby="screen-setup-title" aria-describedby="screen-setup-help">
+    <h2 id="screen-setup-title"></h2>
+    <p id="screen-setup-help"></p>
+    <p id="screen-setup-notice" class="notice" aria-live="polite" hidden></p>
+    <div class="actions">
+      <button id="close-screen-setup" class="secondary" type="button" data-i18n="close">닫기</button>
+      <button id="screen-stream" class="secondary" type="button" data-i18n="screenTryStream">바로 열기</button>
+      <button id="screen-pair" type="button"></button>
+    </div>
+  </dialog>
   <dialog id="help-dialog" aria-labelledby="help-title">
     <h2 id="help-title" data-i18n="help">도움말</h2>
     <p data-i18n="sidebarShortcutHelp">Ctrl+B로 프로젝트 사이드바를 접거나 펼칠 수 있습니다.</p>

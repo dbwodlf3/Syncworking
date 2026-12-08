@@ -257,6 +257,13 @@ func TestAddAgentInstructions(t *testing.T) {
 		t.Fatal("existing team instructions did not receive the remote capacity guidance")
 	}
 	install(false)
+	old, _, _ = strings.Cut(read(agents), trustedPeersMarker)
+	write(agents, old)
+	install(true)
+	if got := read(agents); !strings.HasPrefix(got, old) || strings.Count(got, trustedPeersMarker) != 1 || !strings.Contains(got, "no_remote_ai=true") {
+		t.Fatal("existing team instructions did not receive the trusted peer guidance")
+	}
+	install(false)
 }
 
 func TestAgentInstructionsRespectLinkedFiles(t *testing.T) {

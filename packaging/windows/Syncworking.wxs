@@ -53,7 +53,8 @@
 
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Syncworking" />
-    <CustomAction Id="LaunchSyncworking" FileKey="SyncworkingExe" ExeCommand=""
+    <CustomAction Id="LaunchSyncworking" FileKey="SyncworkingExe"
+                  ExeCommand="--install-Moonlight=[SetupMoonlight] --install-Sunshine=[SetupSunshine] --setup-ssh-server=[SetupSSHServer]"
                   Execute="immediate" Return="asyncNoWait" />
     <UIRef Id="WixUI_Common" />
     <UI>
@@ -70,14 +71,39 @@
       <DialogRef Id="ProgressDlg" />
       <DialogRef Id="ResumeDlg" />
       <DialogRef Id="UserExit" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">NOT Installed OR PATCH</Publish>
+      <Dialog Id="RemoteAccessDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Title" Type="Text" X="15" Y="15" Width="340" Height="20" Text="{\WixUI_Font_Title}Optional remote access tools" />
+        <Control Id="Description" Type="Text" X="15" Y="47" Width="340" Height="32"
+                 Text="Choose which remote access features to set up on this PC." />
+        <Control Id="Viewer" Type="CheckBox" X="20" Y="90" Width="330" Height="18" Property="SetupMoonlight" CheckBoxValue="1"
+                 Text="View other PCs' screens (install Moonlight)" />
+        <Control Id="Host" Type="CheckBox" X="20" Y="116" Width="330" Height="18" Property="SetupSunshine" CheckBoxValue="1"
+                 Text="Share this PC's screen (set up Sunshine)" />
+        <Control Id="ShellHost" Type="CheckBox" X="20" Y="142" Width="330" Height="18" Property="SetupSSHServer" CheckBoxValue="1"
+                 Text="Allow SSH sign-in to this PC (set up Windows OpenSSH Server)" />
+        <Control Id="Hint" Type="Text" X="15" Y="177" Width="337" Height="44"
+                 Text="After you click Finish, Syncworking sets up your selections. SSH server setup requires administrator approval and starts the service automatically. SSH uses the accounts and keys authorized on this PC." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="1" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg">1</Publish>
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="RemoteAccessDlg">NOT Installed AND NOT PATCH</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">Installed OR PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="RemoteAccessDlg">NOT Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">PATCH</Publish>
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg">Installed AND NOT PATCH</Publish>
       <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
       <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
       <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
       <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
-      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchSyncworking">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchSyncworking">NOT Installed AND (WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 OR SetupMoonlight = 1 OR SetupSunshine = 1 OR SetupSSHServer = 1)</Publish>
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
     </UI>
   </Product>

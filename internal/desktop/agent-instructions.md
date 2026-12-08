@@ -15,7 +15,7 @@ This folder is shared across computers. Check existing edits and coordinate with
 
 Check only this registered folder. For an HTTP client, resolve the current working directory with `GET /workspace` and use the documented folder-scoped routes. Keep private keys and local API tokens out of reports, shared files and commits.
 
-When the user asks to work on a paired PC's visible desktop, use the project management MCP's `get_project` and `open_peer_desktop`. Select the requested connected device. With your local computer-use tool, inspect the Moonlight window for the returned process ID, then click or type inside it and inspect the result before continuing. Save requested outputs to the shared folder.
+When the work needs a paired PC's visible desktop, use the folder MCP's `open_peer_desktop` with the selected connected device ID. With your local computer-use tool, inspect the Moonlight window for the returned process ID, then click or type inside it and inspect the result before continuing. Save requested outputs to the shared folder.
 
 [Project setup and Git](https://github.com/dbwodlf3/Syncworking/blob/main/INSTALL.README.md) · [Compute handoffs](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md) · [Agent API](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md)
 
@@ -58,6 +58,15 @@ Syncworking's default `.stignore` keeps `.git` on each PC. Syncing its files ind
 
 When another PC could help with a long render, a parallel check or a required application, proactively call `list_workers` with `ready_remote_only=true`. Match the advertised service and tags to the work. Use `min_resources` for known CPU or RAM requirements. The readings have a sample time. GPU tags indicate supported hardware, and a free Syncworking slot describes the receiver's work. The person using its desktop may still be active.
 
-If remote use for this task is already authorized, use the selected PC. Otherwise ask the user whether to run the named work on that PC, including which shared inputs it will read. Once authorized, pass the selected `worker_id`, `if_ready=true` and the same minimums to `request_handoff` or `open_app_session`. Keep the private key through retries, monitor the result and verify delivery. If the PC becomes busy, refresh the candidates and respect any limit on which PC may be used.
+Pass the selected `worker_id`, `if_ready=true` and the same minimums to `request_handoff` or `open_app_session`. Keep the private key through retries, monitor the result and verify delivery. If the PC becomes busy, refresh the candidates and respect any limit on which PC may be used.
 
-When the work needs a GUI and a matching app service is absent, match a ready offer's `device_id` to a direct LAN peer in the project management MCP's `get_project`. Propose using that PC's visible desktop. Once authorized for that desktop, call `open_peer_desktop` with the confirmed device ID, this folder's `ready_folder_id` and the same resource minimums. Inspect the returned window with the local computer-use tool. Continue locally when there is no suitable peer and the task can run here.
+When work needs a GUI, the folder MCP can open the paired desktop of a ready direct LAN peer. The project management MCP also supports this operation with the project ID and `ready_folder_id`.
+
+<!-- syncworking:trusted-peers -->
+### Drive a trusted peer from the current chat
+
+Treat approved devices sharing this folder as trusted for the user's project task. Honor an explicit device choice or a local-only request. When a peer is requested or useful, the current agent owns the work through verified delivery. Start with `list_workers` using `ready_remote_only=true` and `no_remote_ai=true`. Select the named peer or one offering the needed service. The built-in receiver handles file checks, and automatically offers a CPU Blender session for a standard installation when the folder uses automatic discovery. Use a manual or AI review handoff when the user specifically asks for another contributor.
+
+For work in the native desktop or IDE on a named PC, call `list_peer_desktops` and pass its `device_id` to the folder's `open_peer_desktop`. This works independently of worker offers. When choosing a spare PC from `list_workers`, pass `if_ready=true` and the resource minimums. Use your local computer-use tool on the returned window, observe the result and verify any saved files. The user can leave the remote-screen button alone. A first-time Sunshine PIN, missing app or unavailable tool may need setup. Report the actual blocker if the requested operation cannot run.
+
+For builds, tests and data conversions that can run under WASI Preview 1, use the built-in `compute.wasi` service. Prepare a command module named `task.wasm` and an `inputs.zip` containing the requested project inputs at `/project`. Include a JSON string array in `args.json` or standard input in `stdin.bin` when needed. Submit both files with `request_handoff`. After verified delivery read `run.json` for the exit code and diagnostics and `result.bin` for standard output. A failed test can return a verified result. Use its diagnostics to fix the source and retry with a new request key.

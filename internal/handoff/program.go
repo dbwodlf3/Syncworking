@@ -41,6 +41,7 @@ type Program struct {
 	identity       string
 	state          string
 	shares         []string
+	portable       bool
 }
 
 var errProgramWithdrawn = errors.New("The receiving PC removed or changed the registered program or its private location.")
@@ -88,7 +89,7 @@ func (files ProgramFiles) outputPaths(id string) []string {
 	return result
 }
 
-// LoadPrograms reads the operator's private, folder-specific settings. A new
+// A folder's private configuration replaces automatic app discovery. A new
 // command or file contract receives a new worker ID, including after restart.
 func LoadPrograms(state, folderID string, shares []string) ([]LocalService, error) {
 	projectID, _, ok := strings.Cut(folderID, "-")
@@ -98,21 +99,21 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 	dir := filepath.Join(state, "compute")
 	config := filepath.Join(dir, folderID+".local.json")
 	info, err := os.Lstat(config)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	automatic := errors.Is(err, fs.ErrNotExist)
+	var programs []Program
+	if automatic {
+		programs = []Program{portableProgram()}
+		if exe := installedBlender(shares); exe != "" {
+			programs = append(programs, Program{Name: "blender-session", Adapter: "blender", Device: "CPU", Executable: exe,
+				Description: "Inspect, edit and render a packed Blender scene with Cycles", Tags: []string{"blender", "cpu"}, TimeoutSeconds: 1800})
+		}
+	} else if err != nil {
+		return nil, err
 	}
+	privateDir, err := projects.ResolveFolderPath(dir)
 	if err != nil {
 		return nil, err
 	}
-	const maxConfigBytes = 64 << 10
-	if !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
-		return nil, errors.New("compute profile must be a local JSON file up to 64 KiB")
-	}
-	physical, ok := process.LocalFile(config, shares)
-	if !ok {
-		return nil, errors.New("compute profiles must be outside synchronized folders")
-	}
-	privateDir := filepath.Dir(physical)
 	for _, share := range shares {
 		if share == "" {
 			continue
@@ -125,21 +126,13 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 			return nil, errors.New("compute staging must be outside synchronized folders")
 		}
 	}
-	file, err := os.OpenInRoot(privateDir, filepath.Base(physical))
+	if automatic {
+		err = os.MkdirAll(privateDir, 0700)
+	} else {
+		programs, err = readProgramConfig(privateDir, filepath.Base(config), info)
+	}
 	if err != nil {
 		return nil, err
-	}
-	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
-		return nil, errors.New("compute profile changed while opening it")
-	}
-	var programs []Program
-	source := &io.LimitedReader{R: file, N: maxConfigBytes + 1}
-	decoder := json.NewDecoder(source)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&programs); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || source.N == 0 {
-		return nil, errors.New("invalid compute profile JSON")
 	}
 	seen := map[string]bool{}
 	var services []LocalService
@@ -155,11 +148,14 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 		if p.TimeoutSeconds < 1 || int64(p.TimeoutSeconds) > (1<<63-1)/int64(time.Second) {
 			return nil, fmt.Errorf("invalid timeout in compute profile %q", p.Name)
 		}
-		exe, ok := process.LocalFile(p.Executable, shares)
-		if !ok {
-			return nil, fmt.Errorf("compute profile %q requires an installed executable outside synchronized folders", p.Name)
+		if !p.portable {
+			exe, ok := process.LocalFile(p.Executable, shares)
+			if !ok {
+				return nil, fmt.Errorf("compute profile %q requires an installed executable outside synchronized folders", p.Name)
+			}
+			p.Executable = exe
 		}
-		p.Executable, p.directory = exe, privateDir
+		p.directory = privateDir
 		p.state, p.shares = state, shares
 		if p.Tags, err = sortedTags(p.Tags); err != nil {
 			return nil, err
@@ -170,6 +166,9 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 		if err != nil {
 			return nil, err
 		}
+		if automatic {
+			spec = append([]byte("installed app\x00"), spec...)
+		}
 		digest := sha256.Sum256(spec)
 		p.identity = hex.EncodeToString(digest[:])
 		prefix := "compute."
@@ -179,6 +178,30 @@ func LoadPrograms(state, folderID string, shares []string) ([]LocalService, erro
 		services = append(services, LocalService{Name: p.Name, Kind: prefix + p.Name, Capabilities: p.Description, Tags: p.Tags, Program: p})
 	}
 	return services, nil
+}
+
+func readProgramConfig(dir, name string, info fs.FileInfo) ([]Program, error) {
+	const maxConfigBytes = 64 << 10
+	if !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
+		return nil, errors.New("compute profile must be a local JSON file up to 64 KiB")
+	}
+	file, err := os.OpenInRoot(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
+		return nil, errors.New("compute profile changed while opening it")
+	}
+	var programs []Program
+	source := &io.LimitedReader{R: file, N: maxConfigBytes + 1}
+	decoder := json.NewDecoder(source)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&programs); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || source.N == 0 {
+		return nil, errors.New("invalid compute profile JSON")
+	}
+	return programs, nil
 }
 
 // Recheck the receiver's settings and shared paths at the point of use. Work

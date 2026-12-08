@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +53,7 @@ type Desktop struct {
 }
 
 type ProjectList struct {
+	CanOpenPeerShell      bool                                      `json:",omitempty"`
 	CanOpenPeerDesktop    bool                                      `json:",omitempty"`
 	AgentSetupUnavailable bool                                      `json:",omitempty"`
 	AgentConnections      map[string]map[string][]agentsetup.Status `json:",omitempty"`
@@ -81,7 +83,7 @@ func (d *Desktop) Projects() (ProjectList, error) {
 	if err != nil {
 		return ProjectList{}, err
 	}
-	result := ProjectList{Spaces: spaces, Projects: entries, LocalCleanup: recycle.Supported, AgentSetupUnavailable: d.agentSetupUnavailable, CanOpenPeerDesktop: d.peerViewer != nil}
+	result := ProjectList{Spaces: spaces, Projects: entries, LocalCleanup: recycle.Supported, AgentSetupUnavailable: d.agentSetupUnavailable, CanOpenPeerDesktop: d.peerViewer != nil, CanOpenPeerShell: runtime.GOOS == "windows"}
 	d.mu.Lock()
 	result.AgentConnections = d.agentConnections
 	for _, entry := range entries {

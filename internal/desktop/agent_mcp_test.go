@@ -34,6 +34,9 @@ func TestMCPStdioChild(t *testing.T) {
 	if os.Getenv("SYNCWORKING_MCP_TEST_MANAGE") == "1" {
 		args = append(args, "-manage")
 	}
+	if id := os.Getenv("SYNCWORKING_MCP_TEST_FOLDER"); id != "" {
+		args = append(args, "-folder-id", id)
+	}
 	if client := os.Getenv("SYNCWORKING_MCP_TEST_HOOK"); client != "" {
 		args = append(args, "-task-hook", client)
 	}
@@ -89,6 +92,9 @@ func mcpTestCommand(t *testing.T, state, port, dir string, options ...string) *e
 	cmd.Env = append(os.Environ(), "SYNCWORKING_MCP_TEST_STATE="+state, "SYNCWORKING_MCP_TEST_PORT="+port)
 	if slices.Contains(options, "-manage") {
 		cmd.Env = append(cmd.Env, "SYNCWORKING_MCP_TEST_MANAGE=1")
+	}
+	if i := slices.Index(options, "-folder-id"); i >= 0 {
+		cmd.Env = append(cmd.Env, "SYNCWORKING_MCP_TEST_FOLDER="+options[i+1])
 	}
 	if slices.Contains(options, "-claude-project") {
 		cmd.Dir = t.TempDir()
@@ -166,8 +172,8 @@ func TestMCPFolderScope(t *testing.T) {
 	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, ".git") || !strings.Contains(instructions, "git pull --ff-only") {
 		t.Fatal("folder MCP session is missing the per-PC Git guidance")
 	}
-	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, "ready_remote_only=true") || !strings.Contains(instructions, "ask once in this chat") {
-		t.Fatal("folder MCP session is missing proactive resource discovery and user choice")
+	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, "ready_remote_only=true") || !strings.Contains(instructions, "no_remote_ai=true") {
+		t.Fatal("folder MCP session is missing discovery for work driven by this agent")
 	}
 	tools, err := a.ListTools(t.Context(), nil)
 	if err != nil {

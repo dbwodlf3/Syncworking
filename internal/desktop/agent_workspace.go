@@ -121,7 +121,8 @@ func (d *Desktop) agentResolveWorkspace(w http.ResponseWriter, r *http.Request) 
 		if id := r.Header.Get("X-Syncworking-Folder"); id == "" || id == workspace.folder.ID {
 			d.recordAgentContact(workspace, r.Header.Get("X-Syncworking-Client"), r.Header.Get("X-Syncworking-Contact"))
 		}
-		writeAgentJSON(w, http.StatusOK, map[string]string{"project_id": workspace.entry.ID, "folder_id": workspace.folder.ID})
+		writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": workspace.entry.ID, "folder_id": workspace.folder.ID,
+			"folder_peer_desktop": d.peerViewer != nil && d.supervisedGuest == nil})
 	}
 }
 
