@@ -37,7 +37,8 @@ func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
 	}
 	checkRejected := func() {
 		t.Helper()
-		if err := s.api(http.MethodGet, "system/ping", nil, nil); err == nil || requests.Load() != 0 {
+		before := requests.Load()
+		if err := s.api(http.MethodGet, "system/ping", nil, nil); err == nil || requests.Load() != before {
 			t.Fatal("sent an API request without authenticating the profile", err)
 		}
 	}
@@ -57,6 +58,13 @@ func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
 	}
 	if err := s.api(http.MethodGet, "redirect", nil, nil); err == nil || requests.Load() != 2 {
 		t.Fatal("followed a redirect", err)
+	}
+	client.CloseIdleConnections()
+	pin(other.Certificate[0])
+	checkRejected()
+	pin(server.Certificate().Raw)
+	if err := s.api(http.MethodGet, "system/ping", nil, nil); err != nil || requests.Load() != 3 {
+		t.Fatal("could not reconnect with the current profile certificate", err)
 	}
 }
 

@@ -1,13 +1,16 @@
 package desktop
 
 import (
-	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -32,24 +35,61 @@ func syncthingClient(profile string, timeout time.Duration) *http.Client {
 	if timeout == 0 {
 		timeout = 1500 * time.Millisecond
 	}
-	// Syncthing creates or renews this certificate in its private profile
-	// during startup. Authenticate each new connection before sending a key.
-	matchesProfile := func(leaf *x509.Certificate) bool {
-		data, err := atomicfile.ReadRegular(filepath.Join(profile, "https-cert.pem"), 64<<10)
-		if err != nil {
-			return false
+	// Load the private profile's current trust anchor on each new connection.
+	// Syncthing can generate or renew it after the client is constructed.
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		ip, parseErr := netip.ParseAddr(host)
+		if err != nil || parseErr != nil || !ip.IsLoopback() {
+			return nil, errors.New("the Syncthing control address must be loopback")
 		}
-		cert, _ := pem.Decode(data)
-		return cert != nil && cert.Type == "CERTIFICATE" && bytes.Equal(cert.Bytes, leaf.Raw)
+		config, err := syncthingTLSConfig(profile, host)
+		if err != nil {
+			return nil, err
+		}
+		dialer := tls.Dialer{Config: config}
+		return dialer.DialContext(ctx, network, address)
 	}
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS13,
-			// The private profile supplies the trust anchor for the loopback endpoint.
-			InsecureSkipVerify: true,
-			VerifyConnection:   verifyPinnedPeer(x509.ExtKeyUsageServerAuth, matchesProfile),
-		}},
+		Timeout:       timeout,
+		Transport:     &http.Transport{DialTLSContext: dial},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+func syncthingTLSConfig(profile, host string) (*tls.Config, error) {
+	data, err := atomicfile.ReadRegular(filepath.Join(profile, "https-cert.pem"), 64<<10)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, errors.New("invalid Syncthing control certificate")
+	}
+	pin, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	// The generated GUI certificate names the machine. Use the name from
+	// the trusted profile for TLS and dial only the original loopback IP.
+	serverName := host
+	if pin.VerifyHostname(host) != nil {
+		switch {
+		case len(pin.DNSNames) > 0:
+			serverName = strings.Replace(pin.DNSNames[0], "*.", "syncworking.", 1)
+		case len(pin.IPAddresses) > 0:
+			serverName = pin.IPAddresses[0].String()
+		}
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(pin)
+	return &tls.Config{
+		RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS13,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 || !pin.Equal(state.PeerCertificates[0]) {
+				return errors.New("the Syncthing control certificate changed")
+			}
+			return nil
+		},
+	}, nil
 }
