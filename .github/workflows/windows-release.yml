@@ -71,11 +71,12 @@ jobs:
         run: ./packaging/windows/embed-engine.ps1 "$env:RUNNER_TEMP/$env:PACKAGE_NAME/syncthing"
 
       - name: Test Windows build
-        # Cleanup tests need a direct project path. Windows TEMP can use an 8.3 alias.
-        env:
-          TMP: ${{ runner.temp }}
-          TEMP: ${{ runner.temp }}
-        run: go test -mod=readonly -tags bundledengine ./...
+        shell: pwsh
+        run: |
+          # Use the long path to the private user temp directory for OpenSSH and cleanup tests.
+          $env:TEMP = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+          $env:TMP = $env:TEMP
+          go test -mod=readonly -tags bundledengine ./...
 
       - name: Build and package Windows x64
         shell: pwsh
