@@ -34,7 +34,7 @@ With the same environment, run `go test -v -run '^TestAppSessionsAcrossPeers$' .
 
 Build the server executable with `CGO_ENABLED=0 go build -mod=readonly -tags headless -o bin/syncworking-agent .` on Linux. It uses Go and Syncthing 2.x and builds without desktop libraries. Run `CGO_ENABLED=0 go test -tags headless ./...` for the headless build. Set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Linux Syncthing 2.x binary to exercise enrollment, two-worker sync and restart.
 
-To build a portable release archive, run `bash packaging/linux/build-agent.sh v1.0.0 amd64 dist` or replace `amd64` with `arm64`. The script verifies the pinned upstream source, applies the dependency patch, and scans the target Syncthing binary before packaging. For an offline build with dependencies and the scanner cached, set `SYNCTHING_SOURCE_ARCHIVE` to the official source archive and `GOVULNDB` to the file URL of a local Go vulnerability database mirror. [Linux deployment guide](linux-agents.md)
+To build a portable release archive, run `bash packaging/linux/build-agent.sh v1.0.0 amd64 dist` or replace `amd64` with `arm64`. The script verifies the pinned upstream source, applies the dependency and file watcher patches, and scans the target Syncthing binary before packaging. For an offline build with dependencies and the scanner cached, set `SYNCTHING_SOURCE_ARCHIVE` to the official source archive and `GOVULNDB` to the file URL of a local Go vulnerability database mirror. [Linux deployment guide](linux-agents.md)
 
 ## Go package layout
 
@@ -55,7 +55,7 @@ To build a portable release archive, run `bash packaging/linux/build-agent.sh v1
 
 ## Build a Windows installer
 
-Prepare the engine first. Run `packaging/build-syncthing.sh` and `packaging/windows/embed-engine.ps1` as described under [Build from source](#build-from-source). The build script verifies the upstream archive, applies the repository’s patch, scans the resulting binary and records the source URL, toolchain version and patch in `SOURCE.txt`.
+Prepare the engine first. Run `packaging/build-syncthing.sh` and `packaging/windows/embed-engine.ps1` as described under [Build from source](#build-from-source). The build script verifies the upstream archive, applies the repository’s patches, scans the resulting binary and records the source URL, toolchain version and patches in `SOURCE.txt`.
 
 Build the Windows x64 executable with the release tag in `main.releaseVersion`. For example, this PowerShell command embeds the prepared engine and marks the executable as version `v1.0.0`.
 

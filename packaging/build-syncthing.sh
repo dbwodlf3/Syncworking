@@ -22,6 +22,7 @@ printf '%s  %s\n' 5b84abd0e8b187f618fb2c38c37fa37ce0b377a275d3e0b981bad94176a24a
 tar -xzf "$archive" -C "$stage"
 cd "$stage/syncthing"
 patch --batch --forward -p1 < "$patch_dir/syncthing-dependencies.patch"
+patch --batch --forward -p1 < "$patch_dir/syncthing-watch.patch"
 binary=syncthing
 if [[ $os == windows ]]; then binary=syncthing.exe; fi
 mkdir "$stage/bin"
@@ -39,6 +40,7 @@ cp AUTHORS "$out/AUTHORS.txt"
 cp README.md "$out/README.txt"
 {
     printf 'Syncthing %s, Syncworking build 2\nUpstream source: %s\n' "$version" "$source_url"
-    printf 'Toolchain: %s. CGO_ENABLED=0, tag noupgrade. Dependency patch:\n\n' "$(go env GOVERSION)"
+    printf 'Toolchain: %s. CGO_ENABLED=0, tag noupgrade. Build patches:\n\n' "$(go env GOVERSION)"
     cat "$patch_dir/syncthing-dependencies.patch"
+    cat "$patch_dir/syncthing-watch.patch"
 } > "$out/SOURCE.txt"

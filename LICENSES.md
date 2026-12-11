@@ -5,7 +5,7 @@
 | **Syncworking's own code and documentation** | [MIT](LICENSE) | You may modify the code, keep your changes private, and sell products that use it. Include the original copyright notice and MIT license text in any copy containing all or a substantial portion of the software. |
 | **Syncthing** (the separate executable Syncworking uses to sync files) | [Mozilla Public License 2.0 (MPL-2.0)](https://github.com/syncthing/syncthing/blob/main/LICENSE) | You may bundle the official executable with a commercial product. Keep the original notices and tell recipients where to get the MPL-covered source code for the version you distribute. If you distribute a modified version outside your organization, that source must include your changes. |
 
-In the Windows installation folder and Linux agent archives, `syncthing/LICENSE.txt` contains Syncthing's license and the SQLite driver's dependency notices. `syncthing/AUTHORS.txt` lists the Syncthing authors. `syncthing/SOURCE.txt` includes the upstream source URL, toolchain version and the dependency patch used by Syncworking.
+In the Windows installation folder and Linux agent archives, `syncthing/LICENSE.txt` contains Syncthing's license and the SQLite driver's dependency notices. `syncthing/AUTHORS.txt` lists the Syncthing authors. `syncthing/SOURCE.txt` includes the upstream source URL, toolchain version and the dependency and file watcher patches used by Syncworking.
 
 ## Other components
 

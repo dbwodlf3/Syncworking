@@ -12,7 +12,7 @@ Syncthing
 The Windows and Linux packages include a Syncthing security rebuild. Its
 Mozilla Public License 2.0 and author notices are in syncthing/LICENSE.txt
 and syncthing/AUTHORS.txt. syncthing/SOURCE.txt contains the upstream source
-URL, the Go toolchain version and the complete dependency patch.
+URL, the Go toolchain version and the complete dependency and file watcher patches.
 
 The local activity index uses modernc.org/sqlite v1.60.1 (BSD-3-Clause).
 The driver license and consolidated dependency notices are included in

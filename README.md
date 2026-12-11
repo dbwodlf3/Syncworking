@@ -32,4 +32,4 @@ The Windows MSI installs the setup guide at `%LOCALAPPDATA%\Programs\Syncworking
 
 Syncworking's own code and documentation are available under the [MIT License](LICENSE). Third-party libraries carry their own licenses. [Licenses by component](LICENSES.md) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
 
-The Windows and Linux packages include a Syncthing security rebuild under the Mozilla Public License 2.0. The `syncthing/` folder includes its license, author list, and the upstream source URL and dependency patch in `SOURCE.txt`. Windows executable updates carry the same verified engine. [Syncthing license](https://github.com/syncthing/syncthing/blob/main/LICENSE)
+The Windows and Linux packages include a Syncthing security rebuild under the Mozilla Public License 2.0. The `syncthing/` folder includes its license, author list, and the upstream source URL and build patches in `SOURCE.txt`. Windows executable updates carry the same verified engine. [Syncthing license](https://github.com/syncthing/syncthing/blob/main/LICENSE)
