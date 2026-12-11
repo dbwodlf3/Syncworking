@@ -14,6 +14,9 @@ import (
 
 const MaxFolders = 12
 
+// DeviceIDFormat is Syncthing's grouped base32 spelling in paths and metadata.
+const DeviceIDFormat = `(?:[A-Z2-7]{7}-){7}[A-Z2-7]{7}`
+
 var folderIDPattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,63}$")
 
 var projectIDPattern = regexp.MustCompile("^[a-f0-9]{32}$")

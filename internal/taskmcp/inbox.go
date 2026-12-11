@@ -20,56 +20,49 @@ type waitInput struct {
 	TimeoutSeconds *int   `json:"timeout_seconds,omitempty" jsonschema:"Wait up to 60 seconds. Default 45. Zero reads the current inbox immediately."`
 }
 
-type workNotice struct {
-	Kind          string                  `json:"kind"`
-	ID            string                  `json:"id"`
-	TaskID        string                  `json:"task_id,omitempty"`
-	Status        string                  `json:"status,omitempty"`
-	Revision      uint64                  `json:"revision,omitempty"`
-	ReplyRevision uint64                  `json:"reply_revision,omitempty"`
-	Delivered     bool                    `json:"delivered,omitempty"`
-	AppStep       *handoff.AppStepSummary `json:"app_step,omitempty"`
-	Outcome       string                  `json:"outcome,omitempty"`
-}
-
 type inboxView struct {
-	Cursor  string       `json:"cursor"`
-	Changed bool         `json:"changed"`
-	Notices []workNotice `json:"notices"`
+	Cursor  string                `json:"cursor"`
+	Changed bool                  `json:"changed"`
+	Notices []agentapi.WorkNotice `json:"notices"`
 }
 
-func (c *connection) inbox(ctx context.Context) (inboxView, error) {
-	view := inboxView{Notices: []workNotice{}}
+// Older local APIs expose the same records through the individual list routes.
+func (c *connection) readInbox(ctx context.Context) (agentapi.WorkInbox, error) {
+	inbox := agentapi.WorkInbox{Notices: []agentapi.WorkNotice{}}
+	if c.folderInbox {
+		err := c.request(ctx, "GET", c.folderPath+"/inbox", "", "", nil, &inbox)
+		return inbox, err
+	}
 	var jobs handoff.List
 	if err := c.request(ctx, "POST", c.folderPath+"/handoffs/list_handoffs", "", "", handoff.Filter{LocalOnly: true}, &jobs); err != nil {
-		return view, err
+		return inbox, err
 	}
 	for _, j := range jobs.Handoffs {
-		if (j.LocalWorker && j.Service == "" && j.Status != "completed" && j.Status != "declined") || (j.LocalRequester && j.Revision > 0) {
-			view.Notices = append(view.Notices, workNotice{Kind: "handoff", ID: j.ID, Status: j.Status, Revision: j.Revision, ReplyRevision: j.ReplyRevision, Delivered: j.Delivery != nil, AppStep: j.AppStep})
-		}
+		inbox.AddHandoff(j)
 	}
 	for _, filter := range []agentapi.QuestionFilter{{Inbox: true}, {AskedHere: true}} {
 		var qs agentapi.TaskQuestions
 		if err := c.request(ctx, "POST", c.folderPath+"/task-questions/list_task_questions", "", "", filter, &qs); err != nil {
-			return view, err
+			return inbox, err
 		}
 		for _, q := range qs.Questions {
-			kind := "question"
-			if filter.AskedHere {
-				if q.Answer == nil {
-					continue
-				}
-				kind = "answer"
+			if filter.Inbox {
+				inbox.AddQuestion("question", q)
+			} else if q.Answer != nil {
+				inbox.AddQuestion("answer", q)
 			}
-			notice := workNotice{Kind: kind, ID: q.ID, TaskID: q.TaskID, Revision: q.TaskRevision}
-			if q.Answer != nil {
-				notice.Outcome = q.Answer.Outcome
-			}
-			view.Notices = append(view.Notices, notice)
 		}
 	}
-	slices.SortFunc(view.Notices, func(a, b workNotice) int {
+	return inbox, nil
+}
+
+func (c *connection) inbox(ctx context.Context) (inboxView, error) {
+	inbox, err := c.readInbox(ctx)
+	if err != nil {
+		return inboxView{}, err
+	}
+	view := inboxView{Notices: inbox.Notices}
+	slices.SortFunc(view.Notices, func(a, b agentapi.WorkNotice) int {
 		if a.Kind != b.Kind {
 			return strings.Compare(a.Kind, b.Kind)
 		}
@@ -111,7 +104,7 @@ func (c *connection) waitForWork(ctx context.Context, _ *mcp.CallToolRequest, in
 		}
 		remaining := time.Until(end)
 		if remaining <= 0 {
-			view.Notices = []workNotice{}
+			view.Notices = []agentapi.WorkNotice{}
 			return nil, view, nil
 		}
 		select {

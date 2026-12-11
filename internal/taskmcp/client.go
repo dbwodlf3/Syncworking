@@ -25,7 +25,10 @@ type connection struct {
 	token               string
 	folderPath          string
 	expectedFolder      string
+	folderInbox         bool
+	folderConflicts     bool
 	folderPeerDesktop   bool
+	folderPeerSSH       bool
 	clientName, contact string
 }
 
@@ -51,7 +54,10 @@ func (c *connection) bind(ctx context.Context) error {
 	var target struct {
 		ProjectID         string `json:"project_id"`
 		FolderID          string `json:"folder_id"`
+		FolderInbox       bool   `json:"folder_inbox"`
+		FolderConflicts   bool   `json:"folder_conflicts"`
 		FolderPeerDesktop bool   `json:"folder_peer_desktop"`
+		FolderPeerSSH     bool   `json:"folder_peer_ssh"`
 	}
 	if err := c.request(ctx, "GET", "/workspace", "", "", nil, &target); err != nil {
 		return err
@@ -63,7 +69,10 @@ func (c *connection) bind(ctx context.Context) error {
 		return errFolderInactive
 	}
 	c.folderPath = "/projects/" + target.ProjectID + "/folders/" + target.FolderID
+	c.folderInbox = target.FolderInbox
+	c.folderConflicts = target.FolderConflicts
 	c.folderPeerDesktop = target.FolderPeerDesktop
+	c.folderPeerSSH = target.FolderPeerSSH
 	return nil
 }
 
@@ -144,6 +153,10 @@ func responseError(resp *http.Response) error {
 		return errors.New("this workspace belongs to more than one registered folder")
 	case "invalid_workspace_paths":
 		return errors.New("use relative paths inside the shared folder, totaling up to 1024 UTF-8 bytes in the recorded scope. Use directory names or . for the whole working directory")
+	case "conflicts_not_ready":
+		return errors.New("this folder is waiting for a conflict scan; retry the conflict lookup shortly")
+	case "conflict_pair_unavailable":
+		return errors.New("the listed conflict pair is unavailable; refresh the conflict list for this connection")
 	case "invalid_task_key":
 		return errors.New("supply the private task key as 32 lowercase hex characters")
 	case "task_not_found":

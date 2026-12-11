@@ -29,8 +29,19 @@ func (session *syncSession) identifyPeers(peers []Peer, local []lan.Address) {
 	for i := range peers {
 		peer := &peers[i]
 		peer.DirectLAN = connections[peer.connectedIP] == 1 && lan.IsPeerIPv4(peer.connectedIP, local)
+		if deviceIDPattern.MatchString(peer.ID) && deviceIDPattern.MatchString(session.deviceID) {
+			p := sshPair{session.projectID, session.deviceID, peer.ID, session.manifestDir}
+			var a sshHostApproval
+			ok, err := manifest.Read(p.approvalPath(), &a)
+			peer.SSHApproved = ok && err == nil && !a.Revoked && a.Self == session.deviceID
+		}
 		if peer.DirectLAN {
 			peer.SSHPort = session.configuredSSHPort(peer.ID)
+			if deviceIDPattern.MatchString(session.deviceID) && deviceIDPattern.MatchString(peer.ID) {
+				p := sshPair{session.projectID, session.deviceID, peer.ID, session.manifestDir}
+				request, _ := p.pendingRequest()
+				peer.SSHRequest = request != nil
+			}
 		}
 	}
 	discovery := session.nearby

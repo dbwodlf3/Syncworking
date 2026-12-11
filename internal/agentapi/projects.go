@@ -32,10 +32,25 @@ type PeerSSH struct {
 }
 
 type PeerSSHStatus struct {
-	Address    string `json:"address"`
-	Port       uint16 `json:"port"`
-	PortSource string `json:"port_source"`
-	Status     string `json:"status"`
+	Address           string            `json:"address"`
+	Port              uint16            `json:"port"`
+	PortSource        string            `json:"port_source"`
+	Status            string            `json:"status"`
+	Login             string            `json:"login"`
+	PairingAdvertised bool              `json:"pairing_advertised"`
+	SSHArgv           []string          `json:"ssh_argv,omitempty"`
+	Folders           map[string]string `json:"folders,omitempty"`
+}
+
+type PeerGitStatus struct {
+	DeviceID string `json:"device_id" jsonschema:"Direct LAN device ID."`
+	FolderID string `json:"folder_id,omitempty" jsonschema:"Project folder ID. The folder connector uses its bound folder."`
+}
+
+type GitStatusResult struct {
+	ExitCode  int    `json:"exit_code"`
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 type PeerDesktop struct {
@@ -83,6 +98,18 @@ type Versions struct {
 }
 
 type ConflictPair struct {
-	Original string `json:"original" jsonschema:"Original absolute path from list_project_conflicts."`
-	Copy     string `json:"copy" jsonschema:"One of the conflict copy paths listed for that original."`
+	Original string `json:"original" jsonschema:"Original path exactly as listed by this connection."`
+	Copy     string `json:"copy" jsonschema:"Copy path listed alongside this original."`
+}
+
+type FileComparison struct {
+	Mode  string       `json:"mode"`
+	Hunks [][]DiffLine `json:"hunks"`
+}
+
+type DiffLine struct {
+	OriginalLine int    `json:"original_line"`
+	CopyLine     int    `json:"copy_line"`
+	Kind         string `json:"kind"`
+	Text         string `json:"text"`
 }

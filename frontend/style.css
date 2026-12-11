@@ -134,6 +134,10 @@ dialog .actions { justify-content: flex-end; }
 #git-folder-dialog { width: 490px; max-width: 92vw; }
 #git-folder-dialog label, #peer-shell-form label { margin-top: 12px; }
 #peer-shell-dialog { width: 460px; max-width: 92vw; }
+#ssh-approval { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+#ssh-approval-details { overflow-wrap: anywhere; }
+#ssh-manual { margin: 12px 0; }
+#ssh-manual summary { cursor: pointer; }
 #git-folder-notice { white-space: pre-wrap; }
 #git-transfer { justify-content: flex-start; }
 .project-dialog {

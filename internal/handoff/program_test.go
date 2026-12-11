@@ -289,33 +289,27 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 		t.Fatal(services, err)
 	}
 	p := services[0].Program
-	share, err := os.OpenRoot(s.root)
+	workspace, err := s.openProgramWorkspace(t.TempDir(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer share.Close()
-	work, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer work.Close()
+	defer workspace.close()
 	id := strings.Repeat("b", 32)
-	buf := make([]byte, 4096)
 	names := []string{"first.txt", "second.txt"}
-	if err := work.WriteFile(names[0], []byte("first"), 0600); err != nil {
+	if err := workspace.work.WriteFile(names[0], []byte("first"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	publish := func() error {
-		_, err := s.publishProgramFiles(t.Context(), p, share, work, id, names, buf)
+		_, err := workspace.publish(t.Context(), id, names)
 		return err
 	}
 	if err := publish(); err == nil {
 		t.Fatal("published incomplete results")
 	}
-	if entries, err := os.ReadDir(filepath.Join(share.Name(), "handoffs")); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(filepath.Join(s.root, "handoffs")); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
-	if err := work.WriteFile(names[1], []byte("second"), 0600); err != nil {
+	if err := workspace.work.WriteFile(names[1], []byte("second"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	s.stillBound = func() bool { return false }
@@ -325,7 +319,7 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 	s.stillBound = func() bool { return true }
 	// Withdraw the private profile after the output files have been staged.
 	s.SharedPaths = func() ([]string, error) {
-		staged, err := filepath.Glob(filepath.Join(share.Name(), "handoffs", ".syncthing.*.tmp", names[1]))
+		staged, err := filepath.Glob(filepath.Join(s.root, "handoffs", ".syncthing.*.tmp", names[1]))
 		if len(staged) > 0 {
 			writeProgramConfig(t, state, s.folderID, nil)
 		}
@@ -334,7 +328,7 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 	if err := publish(); !errors.Is(err, errProgramWithdrawn) {
 		t.Fatalf("publishing a withdrawn profile returned %v", err)
 	}
-	if entries, err := os.ReadDir(filepath.Join(share.Name(), "handoffs")); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(filepath.Join(s.root, "handoffs")); err != nil || len(entries) != 0 {
 		t.Fatal("withdrawal must discard all staged results", entries, err)
 	}
 	s.SharedPaths = nil
@@ -348,22 +342,18 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 }
 
 func TestStageProgramInputSize(t *testing.T) {
-	share, err := os.OpenRoot(t.TempDir())
+	s := testPeer(t, "receiver")
+	workspace, err := s.openProgramWorkspace(t.TempDir(), &Program{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer share.Close()
-	work, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer work.Close()
-	if err := share.WriteFile("input.txt", []byte("updated"), 0600); err != nil {
+	defer workspace.close()
+	if err := workspace.share.WriteFile("input.txt", []byte("updated"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	previous := File{Path: "input.txt", Bytes: 3}
-	issue, err := stageProgramInputs(t.Context(), share, work, &Program{}, []File{previous}, make([]byte, 32))
-	info, statErr := work.Stat("input.txt")
+	issue, err := workspace.stageInputs(t.Context(), []File{previous})
+	info, statErr := workspace.work.Stat("input.txt")
 	if err != nil || issue != waitingInputs || statErr != nil || info.Size() != 0 {
 		t.Fatalf("staging a changed input: %q, %v, staged file: %v (%v)", issue, err, info, statErr)
 	}

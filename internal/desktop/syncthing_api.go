@@ -14,9 +14,10 @@ import (
 	"strings"
 
 	"github.com/dbwodlf3/Syncworking/internal/lan"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
-var deviceIDPattern = regexp.MustCompile("^(?:[A-Z2-7]{7}-){7}[A-Z2-7]{7}$")
+var deviceIDPattern = regexp.MustCompile("^" + projects.DeviceIDFormat + "$")
 
 type SyncStatus struct {
 	Running   bool           `json:"running"`
@@ -44,6 +45,8 @@ type Peer struct {
 	NearbyID    string `json:"nearbyId,omitempty"`
 	DirectLAN   bool   `json:"directLan,omitempty"`
 	SSHPort     uint16 `json:"sshPort,omitempty"`
+	SSHRequest  bool   `json:"sshRequest,omitempty"`
+	SSHApproved bool   `json:"sshApproved,omitempty"`
 	connectedIP string
 }
 

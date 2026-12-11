@@ -18,28 +18,45 @@ import (
 type PeerSSHStatus = agentapi.PeerSSHStatus
 
 func (d *Desktop) checkPeerSSH(ctx context.Context, projectID, folderID, deviceID string) (PeerSSHStatus, error) {
-	if !deviceIDPattern.MatchString(deviceID) {
-		return PeerSSHStatus{}, errPeerDesktopOffline
-	}
-	app, peers, err := d.lockDirectProject(projectID, folderID)
+	host, err := d.sshPeer(projectID, folderID, deviceID)
 	if err != nil {
 		return PeerSSHStatus{}, err
 	}
-	app.mu.Unlock()
-	for _, peer := range peers {
-		if peer.ID != deviceID || !peer.DirectLAN || peer.connectedIP == "" {
-			continue
-		}
-		result := PeerSSHStatus{Address: peer.connectedIP, Port: peer.SSHPort, PortSource: "host_setup"}
-		if result.Port == 0 {
-			result.Port, result.PortSource = 22, "default"
-		}
-		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		result.Status = probeSSH(probeCtx, net.JoinHostPort(result.Address, strconv.Itoa(int(result.Port))))
-		return result, ctx.Err()
+	result := PeerSSHStatus{Address: host.address, Port: host.port, PortSource: "host_setup", Login: "not_checked", PairingAdvertised: host.pairingAdvertised}
+	args, grant, pairErr := host.pairedArgs(false, false)
+	if result.Port == 0 && grant != nil {
+		result.Port, result.PortSource = grant.Port, "pairing"
 	}
-	return PeerSSHStatus{}, errPeerDesktopOffline
+	if result.Port == 0 {
+		result.Port, result.PortSource = 22, "default"
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	result.Status = probeSSH(probeCtx, net.JoinHostPort(result.Address, strconv.Itoa(int(result.Port))))
+	cancel()
+	switch {
+	case errors.Is(pairErr, errSSHNeedsPairing):
+		result.Login = "pairing_required"
+	case errors.Is(pairErr, errSSHAwaiting):
+		result.Login = "awaiting_approval"
+	case errors.Is(pairErr, errSSHPairRevoked):
+		result.Login = "revoked"
+	case pairErr != nil:
+		result.Login = "invalid_pairing"
+	case result.Status == "ready":
+		client, err := nativeSSHClient()
+		if err != nil {
+			result.Login = "client_missing"
+		} else if result.Login = checkSSHLogin(ctx, client, args); result.Login == "authenticated" {
+			result.SSHArgv = append([]string{client}, args...)
+			result.Folders = make(map[string]string)
+			for _, f := range host.folders {
+				if path := grant.Folders[f.ID]; path != "" && (folderID == "" || f.ID == folderID) {
+					result.Folders[f.ID] = path
+				}
+			}
+		}
+	}
+	return result, ctx.Err()
 }
 
 // The client reads a bounded SSH identification string and sends no data.

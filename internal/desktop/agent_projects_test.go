@@ -91,7 +91,7 @@ func TestMCPProjectInspection(t *testing.T) {
 	}
 	var diff struct {
 		Mode  string
-		Hunks [][]agentDiffLine
+		Hunks [][]agentapi.DiffLine
 	}
 	mcpCall(t, client, "compare_file_versions", map[string]string{"project_id": entry.ID, "before": before, "after": after}, &diff)
 	if diff.Mode != "diff" || len(diff.Hunks) != 1 || len(diff.Hunks[0]) != 2 || diff.Hunks[0][1].Text != "two" {

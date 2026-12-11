@@ -11,7 +11,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/process"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 // Only decode the named MCP entry. Claude Code owns its config file and
@@ -63,20 +65,39 @@ type claudeConfig struct {
 	Projects map[string]claudeScope `json:"projects"`
 }
 
+// The CLI writes its per-user registration and backups in this directory.
+// Check every registered share, including aliases and a not-yet-created file.
+func privateClaudeConfig(file string, shares []string) bool {
+	physical, err := projects.ResolveFolderPath(filepath.Dir(file))
+	if err != nil {
+		return false
+	}
+	for _, share := range shares {
+		if share == "" {
+			continue
+		}
+		root, err := projects.ResolveFolderPath(share)
+		if err != nil || projects.ContainsPath(share, file) || projects.ContainsPath(root, filepath.Join(physical, filepath.Base(file))) {
+			return false
+		}
+	}
+	info, err := os.Lstat(file)
+	return errors.Is(err, fs.ErrNotExist) || err == nil && info.Mode().IsRegular()
+}
+
 func readClaudeConfig(file string) (claudeConfig, error) {
 	var doc claudeConfig
 	if !filepath.IsAbs(file) {
 		return doc, ErrConflict
 	}
-	f, err := os.Open(file)
+	data, err := atomicfile.ReadRegular(file, 16<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		return doc, nil
 	}
 	if err != nil {
 		return doc, err
 	}
-	defer f.Close()
-	if err = json.NewDecoder(f).Decode(&doc); err != nil {
+	if err = json.Unmarshal(data, &doc); err != nil {
 		return doc, ErrConflict
 	}
 	return doc, nil

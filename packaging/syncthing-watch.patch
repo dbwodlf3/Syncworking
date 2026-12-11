@@ -1,0 +1,21 @@
+--- a/lib/fs/basicfs_watch.go
++++ b/lib/fs/basicfs_watch.go
+@@ -105,7 +105,15 @@
+-			if ignore.Match(relPath).IsIgnored() {
+-				l.Debugln(f.Type(), f.URI(), "Watch: Ignoring", relPath)
+-				continue
++			if match := ignore.Match(relPath); match.IsIgnored() {
++				if match.CanSkipDir() {
++					continue
++				}
++				// Children can be created before the OS installs their watches.
++				// Scan the parent event when the rules can include descendants.
++				// A removed directory also needs a scan to clear its old entries.
++				info, err := f.Lstat(relPath)
++				if err == nil && !info.IsDir() || err != nil && !IsNotExist(err) {
++					continue
++				}
+ 			}
+ 			evType := f.eventType(ev.Event())
+ 			select {
+ 			case outChan <- Event{Name: relPath, Type: evType}:

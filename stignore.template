@@ -1,29 +1,57 @@
-// Per-installation agent state.
-receiver-secret
-task-hooks
-task-writer.json
-agent-connections
-agent-api-port
-.claude.json
+// Local-only state and credentials. {,~*} also protects their editor backups.
+receiver-secret{,~*}
+task-hooks{,~*}
+task-writer.json{,~*}
+agent-connections{,~*}
+agent-api-port{,~*}
+.claude.json{,~*}
 .claude.json.*
+agent-api-token{,~*}
+agent-api-management-token{,~*}
+control-key{,~*}
+nearby-key{,~*}
+.netrc{,~*}
+_netrc{,~*}
+.git-credentials{,~*}
+*.kdbx{,~*}
+id_dsa{,~*}
+id_ecdsa{,~*}
+.git{,~*}
+.agents{,~*}
+.codex{,~*}
+.claude{,~*}
+.stfolder{,~*}
+.stversions{,~*}
+.stignore{,~*}
+.env{,~*}
+.env.*
+*.env{,~*}
+.envrc{,~*}
+.aws{,~*}
+.ssh{,~*}
+.gnupg{,~*}
+*.local{,~*}
+*.local.cfg{,~*}
+*.local.json{,~*}
+export_credentials.cfg{,~*}
+*.pem{,~*}
+*.key{,~*}
+*.p12{,~*}
+*.pfx{,~*}
+*.jks{,~*}
+*.keystore{,~*}
+id_rsa{,~*}
+id_ed25519{,~*}
+*.htpasswd{,~*}
+.htpasswd{,~*}
+credentials.json{,~*}
+client_secret*.json{,~*}
+*service-account*.json{,~*}
+secrets{,~*}
 
-// Local authentication files.
-agent-api-token
-agent-api-management-token
-control-key
-nearby-key
-.netrc
-_netrc
-.git-credentials
-*.kdbx
-id_dsa
-id_ecdsa
+// Add project rules here, before the optional defaults below.
 
-// Git, local tools, caches, and generated output.
-.git
-.agents
-.codex
-.claude
+// Local tools, caches, and generated output.
 .vscode
 .idea
 .godot
@@ -45,35 +73,10 @@ logs
 *.tmp
 *.bak
 *.blend[0-9]*
-*~
 Thumbs.db
 .DS_Store
-.stfolder
-.stversions
 
-// Local secrets and deployment credentials.
-.env
-.env.*
-*.env
-.envrc
-.aws
-.ssh
-.gnupg
-*.local
-*.local.cfg
-*.local.json
-export_credentials.cfg
-*.pem
-*.key
-*.p12
-*.pfx
-*.jks
-*.keystore
-id_rsa
-id_ed25519
-*.htpasswd
-.htpasswd
-credentials.json
-client_secret*.json
-*service-account*.json
-secrets
+// Share the contents of tilde directories (such as Unity package folders).
+// A standalone name ending in a tilde is usually an editor backup.
+!*~/**
+*~

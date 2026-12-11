@@ -52,7 +52,7 @@ func configure(ctx context.Context, folder string, client agentworker.Installati
 		if err := checkClaudeRoot(folder); err != nil {
 			return err
 		}
-		if rel, err := filepath.Rel(folder, privateFile); err == nil && filepath.IsLocal(rel) {
+		if !privateClaudeConfig(privateFile, shares) {
 			return ErrConflict
 		}
 	}

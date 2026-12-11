@@ -4,9 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
+	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -14,7 +15,12 @@ import (
 var errConflictFileUnavailable = errors.New("파일을 열 수 없습니다. 충돌 목록과 파일 위치를 확인하세요")
 
 func (d *Desktop) OpenConflictFile(id, path string, external bool) (diff.Preview, error) {
-	content, resolved, err := d.readConflictFile(id, path)
+	folder, err := d.openConflictFolder(id, path, "")
+	if err != nil {
+		return diff.Preview{}, err
+	}
+	content, resolved, err := folder.read(path)
+	folder.root.Close()
 	if err != nil {
 		return diff.Preview{}, err
 	}
@@ -40,89 +46,85 @@ func (d *Desktop) OpenConflictFile(id, path string, external bool) (diff.Preview
 }
 
 func (d *Desktop) CompareConflictFiles(id, original, copyPath string) (diff.Comparison, error) {
-	d.mu.Lock()
-	conflicts := d.fileConflicts[id]
-	d.mu.Unlock()
-	found := slices.ContainsFunc(conflicts, func(conflict FileConflict) bool {
-		return conflict.Original == original && slices.Contains(conflict.Copies, copyPath)
-	})
-	if !found {
-		return diff.Comparison{}, errConflictFileUnavailable
-	}
-	left, _, err := d.readConflictFile(id, original)
+	return d.compareConflictFiles(id, original, copyPath, "")
+}
+
+func (d *Desktop) compareConflictFiles(id, original, copyPath, expectedRoot string) (diff.Comparison, error) {
+	folder, err := d.openConflictFolder(id, original, expectedRoot)
 	if err != nil {
 		return diff.Comparison{}, err
 	}
-	right, _, err := d.readConflictFile(id, copyPath)
+	defer folder.root.Close()
+	if !folder.files.ContainsPair(original, copyPath) {
+		return diff.Comparison{}, errConflictFileUnavailable
+	}
+	left, _, err := folder.read(original)
+	if err != nil {
+		return diff.Comparison{}, err
+	}
+	right, _, err := folder.read(copyPath)
 	if err != nil {
 		return diff.Comparison{}, err
 	}
 	return diff.Compare(left, right), nil
 }
 
-func (d *Desktop) readConflictFile(id, path string) (diff.Preview, string, error) {
-	d.mu.Lock()
-	conflicts := d.fileConflicts[id]
-	d.mu.Unlock()
-	allowed := slices.ContainsFunc(conflicts, func(conflict FileConflict) bool {
-		return conflict.Original == path || slices.Contains(conflict.Copies, path)
-	})
-	if !allowed {
-		return diff.Preview{}, "", errConflictFileUnavailable
-	}
+type conflictFolder struct {
+	root       *os.Root
+	registered string
+	files      conflicts.List
+}
+
+func (d *Desktop) openConflictFolder(id, path, expectedRoot string) (conflictFolder, error) {
 	entry, err := d.registry().Read(id)
 	if err != nil {
-		return diff.Preview{}, "", errConflictFileUnavailable
+		return conflictFolder{}, errConflictFileUnavailable
 	}
+	snapshot, _ := d.conflictSnapshot(id)
 	for _, folder := range entry.Project.Folders {
 		if !filepath.IsAbs(folder.Path) || !projects.ContainsPath(folder.Path, path) {
 			continue
 		}
 		if err := d.registry().CheckFolderOwnership(entry.ID, []projects.Folder{folder}); err != nil {
-			return diff.Preview{}, "", errConflictFileUnavailable
+			return conflictFolder{}, errConflictFileUnavailable
 		}
-		relative, err := filepath.Rel(folder.Path, path)
+		physical, err := filepath.EvalSymlinks(folder.Path)
+		if err != nil || (expectedRoot != "" && physical != expectedRoot) {
+			return conflictFolder{}, errConflictFileUnavailable
+		}
+		files, _ := snapshot.ForFolder(folder, physical)
+		if !files.ContainsPath(path) {
+			return conflictFolder{}, errConflictFileUnavailable
+		}
+		root, err := os.OpenRoot(physical)
 		if err != nil {
-			return diff.Preview{}, "", errConflictFileUnavailable
+			return conflictFolder{}, errConflictFileUnavailable
 		}
-		return readSharedConflictFile(folder.Path, relative)
+		return conflictFolder{root: root, registered: folder.Path, files: files}, nil
 	}
-	return diff.Preview{}, "", errConflictFileUnavailable
+	return conflictFolder{}, errConflictFileUnavailable
 }
 
-func readSharedConflictFile(folder, relative string) (diff.Preview, string, error) {
-	resolvedFolder, err := filepath.EvalSymlinks(folder)
-	if err != nil {
+func (folder conflictFolder) read(path string) (diff.Preview, string, error) {
+	relative, err := filepath.Rel(folder.registered, path)
+	if err != nil || !conflicts.ReviewablePath(relative) {
 		return diff.Preview{}, "", errConflictFileUnavailable
 	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(resolvedFolder, relative))
-	if err != nil || !projects.ContainsPath(resolvedFolder, resolved) {
-		return diff.Preview{}, "", errConflictFileUnavailable
-	}
-	root, err := os.OpenRoot(resolvedFolder)
-	if err != nil {
-		return diff.Preview{}, "", errConflictFileUnavailable
-	}
-	defer root.Close()
-	relative, err = filepath.Rel(resolvedFolder, resolved)
-	if err != nil {
-		return diff.Preview{}, "", errConflictFileUnavailable
-	}
-	info, err := root.Lstat(relative)
-	if err != nil || !info.Mode().IsRegular() {
-		return diff.Preview{}, "", errConflictFileUnavailable
-	}
-	if info.Size() > diff.MaxTextBytes {
-		return diff.Preview{Mode: "large"}, resolved, nil
-	}
-	file, err := root.Open(relative)
+	file, info, err := atomicfile.OpenRegular(folder.root, filepath.ToSlash(relative))
 	if err != nil {
 		return diff.Preview{}, "", errConflictFileUnavailable
 	}
 	defer file.Close()
-	preview, err := diff.Read(file)
-	if err != nil {
+	preview := diff.Preview{Mode: "large"}
+	if info.Size() <= diff.MaxTextBytes {
+		preview, err = diff.Read(file)
+		if err != nil {
+			return diff.Preview{}, "", errConflictFileUnavailable
+		}
+	}
+	current, err := folder.root.Lstat(relative)
+	if err != nil || !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
 		return diff.Preview{}, "", errConflictFileUnavailable
 	}
-	return preview, resolved, nil
+	return preview, filepath.Join(folder.root.Name(), relative), nil
 }

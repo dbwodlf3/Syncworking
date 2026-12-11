@@ -2,13 +2,19 @@ module github.com/dbwodlf3/Syncworking
 
 go 1.26.0
 
+toolchain go1.27.5
+
+// x/crypto v0.60.0 selects x/net v0.63.0. Apply the HTTP/2 and IDNA fixes.
+replace golang.org/x/net v0.63.0 => golang.org/x/net v0.64.0
+
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/pmezard/go-difflib v1.0.0
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/wailsapp/wails/v3 v3.0.0
-	golang.org/x/sys v0.48.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.60.1
 )
 

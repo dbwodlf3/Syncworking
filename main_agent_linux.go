@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	if runMCP() {
+	if runSubcommand() {
 		return
 	}
 	home, _ := os.UserHomeDir()

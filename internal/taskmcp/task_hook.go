@@ -15,9 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
-	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -190,22 +188,28 @@ func (c *connection) taskHook(ctx context.Context, state, client string, input i
 		return emit(struct{}{})
 	}
 	if e.Name == "UserPromptSubmit" {
-		message := fmt.Sprintf("For a new shared assignment, use syncworking start_task with private task_key %s, a descriptive title and relative paths before doing the work. For a continuing assignment, use its original key. Confirm completion with complete_task before the final response.", turn.key)
-		var inbox agentapi.TaskQuestions
-		if err := c.request(ctx, "POST", c.folderPath+"/task-questions/list_task_questions", "", "", agentapi.QuestionFilter{Inbox: true}, &inbox); err != nil {
-			return err
+		message := fmt.Sprintf("This folder uses Syncworking. For a new shared assignment call start_task with private task_key %s, a public title and relative paths. Inspect its returned overlaps before editing. Resume continuing work with its original key. Use update_task for a checkpoint and complete_task for verified results.", turn.key)
+		if c.folderConflicts {
+			message += " Review any file_conflicts pairs with compare_workspace_conflict before editing those files."
 		}
-		if len(inbox.Questions) != 0 {
-			message += fmt.Sprintf(" This PC has %d task question(s) to review. Read list_task_questions with inbox=true. For completion questions, check the actual assignment and answer with its task_revision, outcome and evidence. Use completed only when the whole task is verified.", len(inbox.Questions))
-		}
-		var jobs handoff.List
-		if err := c.request(ctx, "POST", c.folderPath+"/handoffs/list_handoffs", "", "", handoff.Filter{LocalOnly: true}, &jobs); err != nil {
-			return err
-		}
-		for _, job := range jobs.Handoffs {
-			if job.LocalWorker && job.Service == "" && (job.Status == "requested" || job.Status == "working" || job.Status == "issue") {
+		inbox, err := c.readInbox(ctx)
+		if err != nil {
+			if errors.Is(err, errFolderInactive) || ctx.Err() != nil {
+				return err
+			}
+			message += " The local inbox could not be read. Retry wait_for_work with timeout_seconds=0 to check pending work."
+		} else {
+			questions := 0
+			for _, notice := range inbox.Notices {
+				if notice.Kind == "question" {
+					questions++
+				}
+			}
+			if questions > 0 {
+				message += fmt.Sprintf(" This PC has %d task question(s) to review. Read list_task_questions with inbox=true. For completion questions check the assignment and reply with its task_revision, outcome and evidence.", questions)
+			}
+			if inbox.ManualHandoff {
 				message += " This PC has a compute handoff to review or resume. Call list_handoffs with local_only=true and get_handoff for its latest report and reply."
-				break
 			}
 		}
 		keys, err := readKeyReceipts(turn.sessionDir, "", nil)

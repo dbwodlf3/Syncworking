@@ -6,34 +6,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 //go:embed agent-instructions.md
 var agentInstructions string
 
-const taskReportingMarker = "<!-- syncworking:task-reporting -->"
-const folderMCPMarker = "<!-- syncworking:folder-mcp -->"
-const taskLifecycleMarker = "<!-- syncworking:task-lifecycle -->"
-const receiverMarker = "<!-- syncworking:receiver -->"
-const completionCheckMarker = "<!-- syncworking:completion-check -->"
-const gitCheckoutMarker = "<!-- syncworking:git-checkout -->"
-const remoteCapacityMarker = "<!-- syncworking:remote-capacity -->"
-const trustedPeersMarker = "<!-- syncworking:trusted-peers -->"
-
-func appendAgentGuidance(root *os.Root, name string) (bool, error) {
-	for _, marker := range []string{taskReportingMarker, folderMCPMarker, taskLifecycleMarker, receiverMarker, completionCheckMarker, gitCheckoutMarker, remoteCapacityMarker, trustedPeersMarker} {
-		_, section, _ := strings.Cut(agentInstructions, marker)
-		added, err := appendInstructions(root, name, marker+section, marker)
-		if added || err != nil {
-			return added, err
+func missingAgentGuidance(installed map[string]bool) string {
+	var result strings.Builder
+	include := false
+	for line := range strings.SplitAfterSeq(agentInstructions, "\n") {
+		if marker := strings.TrimSpace(line); strings.HasPrefix(marker, "<!-- syncworking:") {
+			include = !installed[marker]
+		}
+		if include {
+			result.WriteString(line)
 		}
 	}
-	return false, nil
+	return result.String()
+}
+
+func missingClaudeImport(installed map[string]bool) string {
+	if installed["@AGENTS.md"] || installed["@./AGENTS.md"] {
+		return ""
+	}
+	return "@AGENTS.md"
 }
 
 // AddAgentInstructions installs the editable guidance in one registered folder.
@@ -63,9 +64,9 @@ func (d *Desktop) AddAgentInstructions(projectID, folderID string) (bool, error)
 	defer root.Close()
 	// If AGENTS.md points to CLAUDE.md, update their one source of truth.
 	if target, err := root.Readlink("AGENTS.md"); err == nil && filepath.Clean(target) == "CLAUDE.md" {
-		return appendAgentGuidance(root, "CLAUDE.md")
+		return appendInstructions(root, "CLAUDE.md", missingAgentGuidance)
 	}
-	added, err := appendAgentGuidance(root, "AGENTS.md")
+	added, err := appendInstructions(root, "AGENTS.md", missingAgentGuidance)
 	if err != nil {
 		return false, err
 	}
@@ -74,13 +75,14 @@ func (d *Desktop) AddAgentInstructions(projectID, folderID string) (bool, error)
 	if aerr == nil && cerr == nil && os.SameFile(agents, claude) {
 		return added, nil
 	}
-	linked, err := appendInstructions(root, "CLAUDE.md", "@AGENTS.md", "@AGENTS.md", "@./AGENTS.md")
+	linked, err := appendInstructions(root, "CLAUDE.md", missingClaudeImport)
 	return added || linked, err
 }
 
 // Only count instructions in Markdown prose. An import inside a fenced or
 // indented example is not an active Claude Code import.
-func hasInstruction(text string, markers []string) bool {
+func installedInstructions(text string) map[string]bool {
+	markers := make(map[string]bool)
 	var fence string
 	for line := range strings.SplitSeq(text, "\n") {
 		if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
@@ -96,36 +98,28 @@ func hasInstruction(text string, markers []string) bool {
 		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
 			width := len(line) - len(strings.TrimLeft(line, line[:1]))
 			fence = line[:width]
-		} else if slices.Contains(markers, line) {
-			return true
+		} else if strings.HasPrefix(line, "<!-- syncworking:") || line == "@AGENTS.md" || line == "@./AGENTS.md" {
+			markers[line] = true
 		}
 	}
-	return false
+	return markers
 }
 
-func appendInstructions(root *os.Root, name, block string, markers ...string) (bool, error) {
-	info, err := root.Lstat(name)
-	var original string
+func appendInstructions(root *os.Root, name string, missing func(map[string]bool) string) (bool, error) {
+	data, info, err := atomicfile.ReadRegularAt(root, name, 4<<20)
 	flags := os.O_WRONLY | os.O_APPEND
-	switch {
-	case errors.Is(err, os.ErrNotExist):
+	if errors.Is(err, os.ErrNotExist) {
 		flags |= os.O_CREATE | os.O_EXCL
-	case err != nil:
-		return false, err
-	case !info.Mode().IsRegular():
-		return false, fmt.Errorf("%s: 일반 파일을 선택하세요", name)
-	default:
-		data, err := root.ReadFile(name)
-		if err != nil {
-			return false, err
-		}
-		original = strings.TrimPrefix(string(data), "\uFEFF")
-		if !utf8.ValidString(original) || strings.IndexByte(original, 0) >= 0 {
-			return false, fmt.Errorf("%s: UTF-8로 저장한 뒤 다시 시도하세요", name)
-		}
-		if hasInstruction(original, markers) {
-			return false, nil
-		}
+	} else if err != nil {
+		return false, fmt.Errorf("%s: %w", name, err)
+	}
+	original := strings.TrimPrefix(string(data), "\uFEFF")
+	if !utf8.ValidString(original) || strings.IndexByte(original, 0) >= 0 {
+		return false, fmt.Errorf("%s: UTF-8로 저장한 뒤 다시 시도하세요", name)
+	}
+	block := missing(installedInstructions(original))
+	if block == "" {
+		return false, nil
 	}
 	newline := "\n"
 	if strings.Contains(original, "\r\n") {

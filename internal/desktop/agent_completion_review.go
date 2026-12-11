@@ -19,6 +19,7 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 const completionProbeInterval = 15 * time.Minute
@@ -59,6 +60,9 @@ func (d *Desktop) completionPacket(target completionTarget, t AgentTask) complet
 			break
 		}
 		if _, seen := p.Files[name]; seen || !fs.ValidPath(name) || strings.HasPrefix(name, ".") || strings.Contains(name, "/.") || strings.ContainsAny(name, `\:`) {
+			continue
+		}
+		if slices.ContainsFunc(strings.Split(name, "/"), projects.IsPrivateName) {
 			continue
 		}
 		rel, err := filepath.Localize(name)

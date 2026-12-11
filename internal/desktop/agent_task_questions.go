@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -72,8 +73,21 @@ func questionWithAnswer(dir string, q storedQuestion, task AgentTask) (agentapi.
 
 func readTaskQuestions(dir string, tasks []AgentTask, askedBy string) (map[string][]agentapi.TaskQuestion, error) {
 	result := make(map[string][]agentapi.TaskQuestion)
+	err := visitTaskQuestions(context.Background(), dir, tasks, askedBy, func(task AgentTask, _ string, q agentapi.TaskQuestion) {
+		result[task.ID] = append(result[task.ID], q)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, questions := range result {
+		sort.SliceStable(questions, func(i, j int) bool { return questions[i].AskedAt.Before(questions[j].AskedAt) })
+	}
+	return result, nil
+}
+
+func visitTaskQuestions(ctx context.Context, dir string, tasks []AgentTask, askedBy string, visit func(AgentTask, string, agentapi.TaskQuestion)) error {
 	if len(tasks) == 0 {
-		return result, nil
+		return nil
 	}
 	allowed := make(map[string]AgentTask, len(tasks))
 	for _, task := range tasks {
@@ -81,26 +95,26 @@ func readTaskQuestions(dir string, tasks []AgentTask, askedBy string) (map[strin
 	}
 	ids, err := manifest.RecordIDs(dir, "question-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		q, found, err := readQuestion(dir, id)
 		if task, ok := allowed[q.TaskID]; err == nil && found && ok && (askedBy == "" || q.Writer == askedBy) {
 			var row agentapi.TaskQuestion
 			row, err = questionWithAnswer(dir, q, task)
 			if err == nil {
-				result[q.TaskID] = append(result[q.TaskID], row)
+				visit(task, q.Writer, row)
 			}
 		}
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
-			return nil, err
+			return err
 		}
 	}
-	for _, questions := range result {
-		sort.SliceStable(questions, func(i, j int) bool { return questions[i].AskedAt.Before(questions[j].AskedAt) })
-	}
-	return result, nil
+	return nil
 }
 
 func (d *Desktop) scopedTask(entry projects.Entry, folderID, id string) (AgentTask, error) {

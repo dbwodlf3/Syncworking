@@ -1,66 +1,36 @@
 import { call } from './desktop.js';
-import { renderAgentConnections } from './agent-connections.js';
+import { createAddFolderDialog } from './add-folder.js';
 import { renderFileConflicts, showFileConflicts } from './file-conflicts.js';
 import { createGitFolderDialog } from './git-folders.js';
-import { locale, setLocale, t, translateError, translatePage } from './i18n.js';
+import { locale, setLocale, t, translatePage } from './i18n.js';
 import { createProjectForm } from './create-project.js';
 import { createInvitations } from './invitations.js';
 import { createNearbyView } from './nearby.js';
+import { createNotices } from './notices.js';
+import { createProjectFolders } from './project-folders.js';
 import { showProjectActivity } from './project-activity.js';
 import { renderProjectList } from './project-list.js';
 import { createProjectMembers } from './project-members.js';
-import { maxProjectFolders, projectName } from './project.js';
+import { projectName } from './project.js';
 import { createProjectRemoval } from './project-removal.js';
 import { createRemoteScreen } from './remote-screen.js';
 import { createPeerShell } from './peer-shell.js';
 import { refreshProjectTasks, showProjectTasks, updateTaskDialog } from './project-tasks.js';
 import { createRenameDialog } from './rename.js';
-import { bindIconAction, el, setMessage } from './ui.js';
+import { el, setMessage } from './ui.js';
 import { createWorkspace } from './workspace.js';
 
 const projectSettings = el('project-settings-dialog');
 const spaceDialog = el('space-dialog');
-const addFolderDialog = el('add-folder-dialog');
-const removeDialog = el('remove-project-dialog');
-const formNotices = { create: 'create-notice', join: 'join-notice' };
-const dialogNotices = [
-  [el('peer-shell-dialog'), 'peer-shell-notice'],
-  [el('screen-setup-dialog'), 'screen-setup-notice'],
-  [el('rename-dialog'), 'rename-notice'],
-  [el('git-folder-dialog'), 'git-folder-notice'],
-  [spaceDialog, 'space-notice'],
-  [addFolderDialog, 'add-folder-notice'],
-  [removeDialog, 'remove-project-notice'],
-  [projectSettings, 'project-settings-notice'],
-];
 let view = 'welcome';
 let selected = '';
 let state = null;
 let busy = false;
 let projects = null;
 let projectListRequest = 0;
-let managedFoldersKey = '';
-let noticeState = {};
+let projectStatusRequest = 0;
+const { show: notice, render: paintNotice } = createNotices(() => workspace.settingsOpen ? 'settings' : view);
 try { el('binary').value = localStorage.getItem('syncthing-binary') || ''; } catch { /* Use the bundled executable. */ }
-
-function notice(key, { values, message, error = false } = {}) {
-  noticeState = { key, values, message, error };
-  paintNotice();
-}
-
-function paintNotice() {
-  const { key, values, message, error } = noticeState;
-  const content = key ? t(key, values) : translateError(message);
-  const dialog = dialogNotices.find(([dialog]) => dialog.open);
-  const pageNotice = workspace.settingsOpen ? 'settings-notice' : formNotices[view] ?? 'notice';
-  const target = dialog?.[1] ?? pageNotice;
-  for (const id of ['notice', ...Object.values(formNotices), 'settings-notice', ...dialogNotices.map(([, id]) => id)]) {
-    const element = el(id);
-    element.textContent = id === target ? content || '' : '';
-    element.hidden = !element.textContent;
-    element.dataset.error = error;
-  }
-}
 
 function controls() {
   for (const button of document.querySelectorAll('button:not(#toggle-sidebar, .settings-back, .settings-nav button, #clear-settings-query, #copy-project-activity)')) {
@@ -70,27 +40,10 @@ function controls() {
   remoteScreen.updateControls(busy);
   peerShell.updateControls(busy);
   createForm.updateControls(busy);
-  const running = Boolean(state?.Sync.running);
-  el('add-folder').disabled ||= !state?.Entry || state.Entry.Project.Folders?.length >= maxProjectFolders;
-  for (const button of el('managed-folders').querySelectorAll('[data-folder-action="unshare"]')) {
-    button.disabled ||= !running && !state?.Entry?.PendingFolderAdds?.includes(button.dataset.folderId);
-  }
+  folderView.updateControls(state, busy);
   invitations.updateControls(state);
   rename.updateControls(busy);
   gitFolders.updateControls(state?.Entry, busy);
-}
-
-function openFolderButton(title, path, planned = false) {
-  const open = el('open-folder-action').content.firstElementChild.cloneNode(true);
-  open.title = t(planned ? 'openStorageLocation' : 'openInFileManager');
-  open.setAttribute('aria-label', `${open.title} · ${title}`);
-  open.dataset.path = path;
-  open.addEventListener('click', () => perform(async () => {
-    const target = open.dataset.path;
-    const opened = await call('OpenFolder', target, planned);
-    if (planned && opened !== target) notice('openedParentFolder', { values: { path: opened } });
-  }));
-  return open;
 }
 
 function binary() {
@@ -100,6 +53,7 @@ function binary() {
 }
 
 function show(next, id = '') {
+  projectStatusRequest++;
   if (view !== next) createForm.resetValidation();
   view = next;
   selected = id;
@@ -125,7 +79,7 @@ async function loadProjects() {
   paintProjects();
   members.render(state, projects.CanOpenPeerDesktop, projects.CanOpenPeerShell);
   if (projectSettings.open && state?.Entry?.ID === selected) {
-    paintFolderManagement(state.Entry.Project.Folders || [], Boolean(state.Sync.running));
+    folderView.renderManaged(state, projects);
   }
   if (view === 'create') createForm.refreshStorage();
   paintProjectSpace();
@@ -169,8 +123,15 @@ el('project-file-conflicts').addEventListener('click', () => showFileConflicts(s
 async function loadSelected() {
   const id = selected;
   if (!id) return;
-  const result = await call('Status', id);
-  if (selected !== id) return;
+  const request = ++projectStatusRequest;
+  let result;
+  try {
+    result = await call('Status', id);
+  } catch (error) {
+    if (request === projectStatusRequest) throw error;
+    return;
+  }
+  if (request !== projectStatusRequest) return;
   const changed = JSON.stringify(result) !== JSON.stringify(state);
   state = result;
   if (changed || invitations.expired(id)) paint();
@@ -196,41 +157,15 @@ function paint() {
   el('sync-toggle').toggleAttribute('data-running', running);
   el('sync-toggle-label').textContent = t(running ? 'stopSync' : 'startSync');
 
-  paintFolders(entry, running);
+  folderView.render(state, projects);
   members.render(state, projects?.CanOpenPeerDesktop, projects?.CanOpenPeerShell);
   invitations.render(selected, state);
   nearby.paintDirectTargets();
   controls();
 }
 
-function paintFolders(entry, running) {
-  const folders = entry?.Project.Folders || [];
-  const states = { idle: t('idle'), scanning: t('scanning'), syncing: t('syncing'), error: t('folderError') };
-  el('empty-folders').hidden = folders.length > 0;
-  el('active-folders').replaceChildren(...folders.map((folder, i) => {
-    const disk = state?.Sync.folders?.[i];
-    const git = entry.GitFolders?.[folder.ID];
-    const details = disk ? [states[disk.State] || disk.State] : [];
-    if (disk?.Remaining > 0) details.push(t('remaining', { count: disk.Remaining }));
-    if (git) details.push(`Git ${git.Remote}/${git.RemoteBranch}`);
-    const item = el('active-folder-row').content.firstElementChild.cloneNode(true);
-    const name = item.querySelector('strong');
-    name.textContent = folder.Name;
-    if (folder.Path) {
-      name.after(openFolderButton(folder.Name, folder.Path));
-      const path = item.querySelector('.folder-path');
-      path.textContent = folder.Path;
-      path.hidden = false;
-    }
-    const status = item.querySelector('.record-status');
-    status.textContent = details.filter(Boolean).join(' · ');
-    status.hidden = !status.textContent;
-    return item;
-  }));
-  paintFolderManagement(folders, running);
-}
-
 async function update(next) {
+  projectStatusRequest++;
   state = next;
   paint();
   await loadProjects();
@@ -238,6 +173,7 @@ async function update(next) {
 
 async function perform(action) {
   if (busy) return;
+  projectStatusRequest++;
   busy = true;
   controls();
   notice();
@@ -258,46 +194,6 @@ function showError(error) {
   notice(null, { message, error: true });
 }
 
-let folderProject = '';
-function openAddFolder(id = '') {
-  folderProject = id;
-  el('add-folder-form').reset();
-  const path = el(id ? 'settings-storage-path' : 'create-storage-path').textContent;
-  setMessage('folder-storage-path', path);
-  el('folder-storage-default').hidden = Boolean(path);
-  notice();
-  addFolderDialog.showModal();
-}
-
-el('choose-folder').addEventListener('click', () => openAddFolder());
-el('add-folder').addEventListener('click', () => openAddFolder(selected));
-el('cancel-add-folder').addEventListener('click', () => addFolderDialog.close());
-addFolderDialog.addEventListener('close', () => notice());
-submitAction('add-folder-form', async () => {
-  const name = el('new-folder-name').value.trim();
-  if (!name) throw new Error('폴더 이름을 1~100자로 입력하세요');
-  if (folderProject) {
-    const result = await call('AddProjectFolder', folderProject, name);
-    setMessage('settings-storage-path', await call('ProjectStorage', folderProject, '', ''));
-    addFolderDialog.close();
-    await update(result);
-  } else {
-    createForm.addNamedFolder(name);
-    addFolderDialog.close();
-  }
-});
-el('link-existing-folder').addEventListener('click', () => perform(async () => {
-  const path = await call('ChooseProjectFolder', locale(), el('folder-storage-path').textContent);
-  if (!path) return;
-  if (folderProject) {
-    const result = await call('ChangeFolder', folderProject, path, '');
-    addFolderDialog.close();
-    await update(result);
-  } else {
-    createForm.linkFolder(path);
-    addFolderDialog.close();
-  }
-}));
 el('choose-binary').addEventListener('click', () => perform(async () => {
   const path = await call('ChooseBinary', locale());
   if (path) el('binary').value = path;
@@ -345,13 +241,12 @@ async function refreshSettingsStorage() {
   if (selected === id && projectSettings.open) setMessage('settings-storage-path', path);
 }
 function openProjectSettings() {
-  const project = state.Entry.Project;
   el('project-settings-space').value = state.Entry.SpaceID;
   setMessage('settings-storage-path', '');
   projectSettings.showModal();
   projectSettings.querySelector('.project-dialog-body').scrollTop = 0;
   refreshSettingsStorage().catch(showError);
-  paintFolderManagement(project.Folders || [], Boolean(state.Sync.running));
+  folderView.renderManaged(state, projects);
   members.renderSettings(state);
   controls();
   paintNotice();
@@ -401,48 +296,6 @@ el('cancel').addEventListener('click', () => perform(async () => {
   show('join');
   await loadProjects();
 }));
-function paintFolderManagement(folders, running) {
-  if (!projectSettings.open) return;
-  el('folders-sync-status').hidden = running;
-  el('folder-add-sync-hint').hidden = running;
-  const connections = projects?.AgentConnections?.[selected] || {};
-  const key = JSON.stringify([locale(), selected, folders]);
-  const list = el('managed-folders');
-  const paintClients = (item, folder) => renderAgentConnections(
-    item.querySelector('.agent-connections'), connections[folder.ID], projects?.AgentSetupUnavailable);
-  if (key === managedFoldersKey) {
-    folders.forEach((folder, index) => paintClients(list.children[index], folder));
-    return;
-  }
-  managedFoldersKey = key;
-  const projectID = selected;
-  list.replaceChildren(...folders.map((folder) => {
-    const item = el('managed-folder-row').content.firstElementChild.cloneNode(true);
-    item.querySelector('strong').textContent = folder.Name;
-    const path = item.querySelector('small');
-    path.textContent = path.title = folder.Path;
-    paintClients(item, folder);
-    bindIconAction(item.querySelector('[data-folder-action="git"]'), t('gitRepository'), folder.Name,
-      () => gitFolders.open(folder, state.Entry));
-    const instructions = item.querySelector('[data-folder-action="instructions"]');
-    bindIconAction(instructions, t('addAgentInstructions'), folder.Name, () => perform(async () => {
-      const added = await call('AddAgentInstructions', projectID, folder.ID);
-      notice(added ? 'agentInstructionsAdded' : 'agentInstructionsPresent', { values: { name: folder.Name } });
-    }));
-    const control = item.querySelector('[data-folder-action="unshare"]');
-    control.dataset.folderId = folder.ID;
-    control.setAttribute('aria-label', t('unshareNamedFolder', { name: folder.Name }));
-    control.title = t('unshareFolder');
-    control.addEventListener('click', async () => {
-      await perform(async () => update(await call('ChangeFolder', selected, '', folder.ID)));
-      if (projectSettings.open && document.activeElement === document.body) {
-        (control.isConnected ? control : el('close-project-settings')).focus();
-      }
-    });
-    return item;
-  }));
-}
-
 function respondToInvite(id, accept) {
   if (!id) return;
   perform(async () => {
@@ -477,13 +330,20 @@ const rename = createRenameDialog({
     if (projectSettings.open) await refreshSettingsStorage();
   },
 });
+const folderView = createProjectFolders({
+  perform, notice, update, openGit: (folder) => gitFolders.open(folder, state.Entry),
+});
 const createForm = createProjectForm({
-  openFolderButton, perform, notice, showError, binary,
+  openFolderButton: folderView.openFolderButton, perform, notice, showError, binary,
   async onCreated(created) {
     show('project', created.Entry.ID);
     await update(created);
   },
 });
+const addFolder = createAddFolderDialog({ perform, submitAction, notice, createForm, update });
+el('choose-folder').addEventListener('click', () => addFolder.open());
+el('add-folder').addEventListener('click', () => addFolder.open(selected));
+
 const workspace = createWorkspace({
   getView: () => view,
   canOpenPeerDesktop: () => Boolean(projects?.CanOpenPeerDesktop),
@@ -500,6 +360,12 @@ const members = createProjectMembers({
   revokeAccess: (projectID, deviceID) => perform(async () => update(await call('RevokeGuest', projectID, deviceID))),
   openDesktop: remoteScreen.open,
   openShell: peerShell.open,
+  revokeShell: (projectID, deviceID, name) => perform(async () => {
+    if (window.confirm(t('sshConfirmRevoke', { name }))) {
+      await call('RevokePeerSSH', projectID, deviceID);
+      await loadSelected();
+    }
+  }),
 });
 const invitations = createInvitations({
   getProject: () => ({ id: selected, state }), perform, submitAction, notice, update,

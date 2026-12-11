@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -40,13 +41,6 @@ type agentProjectSpace struct {
 type agentConflict struct {
 	Original string   `json:"original"`
 	Copies   []string `json:"copies"`
-}
-
-type agentDiffLine struct {
-	OriginalLine int    `json:"original_line"`
-	CopyLine     int    `json:"copy_line"`
-	Kind         string `json:"kind"`
-	Text         string `json:"text"`
 }
 
 func startAgentAPI(d *Desktop, configDir, port string) (*http.Server, error) {
@@ -95,9 +89,11 @@ func (d *Desktop) agentHandler(token, managementToken string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/projects", d.agentProjects)
 	mux.HandleFunc("GET /api/v1/workspace", d.agentResolveWorkspace)
+	mux.HandleFunc("GET /api/v1/projects/{id}/folders/{folder}/inbox", d.agentInbox)
 	mux.HandleFunc("GET /api/v1/projects/{id}/folders/{folder}/tasks", d.agentTasks)
 	mux.HandleFunc("GET /api/v1/projects/{id}/folders/{folder}/tasks/{task}", d.agentFolderTask)
 	mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/tasks/check_work_scope", d.agentCheckScope)
+	mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/conflicts/compare_workspace_conflict", d.agentCompare)
 	mux.HandleFunc("PUT /api/v1/projects/{id}/folders/{folder}/tasks", d.agentWriteTask)
 	mux.HandleFunc("PATCH /api/v1/projects/{id}/folders/{folder}/tasks", d.agentWriteTask)
 	mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/tasks/turn-ended", d.agentWriteTask)
@@ -152,7 +148,7 @@ func (d *Desktop) agentProjects(w http.ResponseWriter, r *http.Request) {
 		projectSpaces = append(projectSpaces, agentProjectSpace(space))
 	}
 	manage := d.supervisedGuest == nil && r.Context().Value(managementAccess{}) == true
-	writeAgentJSON(w, http.StatusOK, map[string]any{"projects": projects, "project_spaces": projectSpaces, "can_manage_projects": manage, "can_open_peer_desktop": manage && d.peerViewer != nil})
+	writeAgentJSON(w, http.StatusOK, map[string]any{"projects": projects, "project_spaces": projectSpaces, "can_manage_projects": manage, "can_open_peer_desktop": manage && d.peerViewer != nil, "can_pair_peer_ssh": manage && d.supportsPeerSSH()})
 }
 
 func describeAgentProject(entry projects.Entry) agentProject {
@@ -185,9 +181,7 @@ func (d *Desktop) agentConflicts(w http.ResponseWriter, r *http.Request) {
 	if _, ok := d.agentProjectEntry(w, id); !ok {
 		return
 	}
-	d.mu.Lock()
-	conflicts, ready := d.fileConflicts[id], d.fileConflicts != nil
-	d.mu.Unlock()
+	conflicts, ready := d.projectConflicts(id)
 	if !ready {
 		writeAgentError(w, http.StatusServiceUnavailable, "conflicts_not_ready")
 		return
@@ -200,13 +194,11 @@ func (d *Desktop) agentConflicts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Desktop) agentCompare(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := d.agentProjectEntry(w, id); !ok {
+	entry, workspace, ok := d.taskRequestTarget(w, r)
+	if !ok {
 		return
 	}
-	d.mu.Lock()
-	ready := d.fileConflicts != nil
-	d.mu.Unlock()
+	_, ready := d.projectConflicts(entry.ID)
 	if !ready {
 		writeAgentError(w, http.StatusServiceUnavailable, "conflicts_not_ready")
 		return
@@ -216,7 +208,20 @@ func (d *Desktop) agentCompare(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_conflict_pair")
 		return
 	}
-	result, err := d.CompareConflictFiles(id, pair.Original, pair.Copy)
+	var expectedRoot string
+	if workspace != nil {
+		scan := d.conflictsForWorkspace(workspace)
+		if scan.status == conflicts.Pending {
+			writeAgentError(w, http.StatusServiceUnavailable, "conflicts_not_ready")
+			return
+		}
+		if pair, ok = scan.resolve(pair); !ok {
+			writeAgentError(w, http.StatusNotFound, "conflict_pair_unavailable")
+			return
+		}
+		expectedRoot = workspace.folder.Path
+	}
+	result, err := d.compareConflictFiles(entry.ID, pair.Original, pair.Copy, expectedRoot)
 	if errors.Is(err, errConflictFileUnavailable) {
 		writeAgentError(w, http.StatusNotFound, "conflict_pair_unavailable")
 		return
@@ -229,15 +234,15 @@ func (d *Desktop) agentCompare(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentDiff(w http.ResponseWriter, result diff.Comparison) {
-	hunks := make([][]agentDiffLine, 0, len(result.Hunks))
+	hunks := make([][]agentapi.DiffLine, 0, len(result.Hunks))
 	for _, hunk := range result.Hunks {
-		lines := make([]agentDiffLine, 0, len(hunk))
+		lines := make([]agentapi.DiffLine, 0, len(hunk))
 		for _, line := range hunk {
-			lines = append(lines, agentDiffLine(line))
+			lines = append(lines, agentapi.DiffLine(line))
 		}
 		hunks = append(hunks, lines)
 	}
-	writeAgentJSON(w, http.StatusOK, map[string]any{"mode": result.Mode, "hunks": hunks})
+	writeAgentJSON(w, http.StatusOK, agentapi.FileComparison{Mode: result.Mode, Hunks: hunks})
 }
 
 func decodeAgentBody(w http.ResponseWriter, r *http.Request, limit int64, body any) bool {

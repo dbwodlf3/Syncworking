@@ -57,6 +57,33 @@ func TestReviewRequiresIndexedFileVersion(t *testing.T) {
 	}
 }
 
+func TestCompletionEvidenceOmitsLocalCredentials(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Evidence")
+	folder := entry.Project.Folders[0]
+	base := filepath.Join(filepath.Dir(d.projectManifestDir(entry)), "activity-bases")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const text = "test fixture"
+	hash, _ := hex.DecodeString(activityHash([]byte(text), activityBlockSize))
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("file")
+		json.NewEncoder(w).Encode(map[string]any{"local": indexedLocalFile{Name: name, Type: "FILE_INFO_TYPE_FILE", Size: int64(len(text)), BlocksHash: hash}})
+	}))
+	defer api.Close()
+	d.sessions = map[string]*App{entry.ID: {engine: &syncEngine{active: &syncSession{project: entry.Project, projectID: entry.Project.ID, url: api.URL, client: api.Client()}}}}
+	for _, name := range []string{"notes.md", "credentials.json"} {
+		putFixture(t, filepath.Join(folder.Path, name), text)
+		putFixture(t, filepath.Join(base, activityBaselineName(folder.ID, name)), text)
+	}
+	task := AgentTask{taskStart: taskStart{Scope: "notes.md\ncredentials.json"}}
+	packet := d.completionPacket(completionTarget{entry: entry, folder: folder}, task)
+	if packet.FullScope || len(packet.Files) != 1 || packet.Files["notes.md"] != text {
+		t.Fatal("incorrect files supplied for automatic review")
+	}
+}
+
 func newCompletionFixture(t *testing.T, note string) completionFixture {
 	t.Helper()
 	d := &Desktop{root: t.TempDir(), library: t.TempDir()}

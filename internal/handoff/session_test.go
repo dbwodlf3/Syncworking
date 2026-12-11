@@ -9,12 +9,13 @@ import (
 )
 
 func TestPrivateArtifactPaths(t *testing.T) {
-	for _, name := range []string{"keys/receiver-secret", ".env.local", "sub/.SSH/config", "notes/key.PEM", "sub/.claude/settings.json", "task-hooks/session.json", "sub/client_secret-test.json"} {
+	for _, name := range []string{"keys/receiver-secret", ".env.local", "sub/.SSH/config", "notes/key.PEM", "sub/.claude/settings.json", "task-hooks/session.json", "sub/client_secret-test.json",
+		".env~", ".ssh~old/config", "keys/part~one.pem~1", "credentials.json~previous"} {
 		if artifactPath(name) || validArtifactManifest([]File{{Path: name, SHA256: strings.Repeat("0", 64)}}) {
 			t.Fatalf("accepted private artifact path %q", name)
 		}
 	}
-	if !artifactPath("notes/public-keywords.md") {
+	if !artifactPath("notes/public-keywords.md") || !artifactPath("Samples~/guide.txt") {
 		t.Fatal("rejected ordinary artifact")
 	}
 }

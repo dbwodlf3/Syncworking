@@ -42,7 +42,11 @@ func TestTaskReportingHooks(t *testing.T) {
 				return strings.TrimSpace(string(out))
 			}
 			keyPattern := regexp.MustCompile(`[0-9a-f]{32}`)
-			key := keyPattern.FindString(run("UserPromptSubmit", ""))
+			onboarding := run("UserPromptSubmit", "")
+			if !strings.Contains(onboarding, "compare_workspace_conflict") {
+				t.Fatal("prompt hook omitted conflict review guidance")
+			}
+			key := keyPattern.FindString(onboarding)
 			if key == "" || run("Stop", "") != "{}" {
 				t.Fatal("a prompt without shared work created a report")
 			}

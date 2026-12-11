@@ -27,7 +27,7 @@ func TestStandaloneUpdateSuppliesScannedEngine(t *testing.T) {
 		t.Fatal(binary)
 	}
 	version, err := exec.Command(binary, "--version").Output()
-	if err != nil || !strings.Contains(string(version), "v2.1.7+syncworking1") {
+	if err != nil || !strings.Contains(string(version), "v2.1.7+syncworking2") {
 		t.Fatalf("%s: %v", version, err)
 	}
 	putFixture(t, binary, "damaged cached image")

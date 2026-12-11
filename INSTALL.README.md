@@ -4,27 +4,27 @@ Use this guide to set up Syncworking for a team working on the same project from
 
 ## Install on each computer
 
-Use a package available for your platform in the chosen release. [Syncworking releases](https://github.com/dbwodlf3/Syncworking/releases)
+The release workflow publishes a Windows x64 MSI and Linux headless agent archives. If you use another package, check which assets the chosen release includes. [Syncworking releases](https://github.com/dbwodlf3/Syncworking/releases)
 
 | Package | Install and launch |
 | --- | --- |
 | Windows x64 MSI | Run the MSI as the current user, or use `msiexec.exe /i "C:\path\to\downloaded.msi"` with the actual path. Open **Syncworking** from Start. The installer includes Syncthing. |
-| Windows portable ZIP | Extract the whole archive and run `Syncworking.exe`. |
-| macOS disk image | Open the image, copy `Syncworking.app` to Applications, and launch it there. |
-| Ubuntu package or Linux portable archive | On Ubuntu, install the downloaded `.deb` with the package manager and launch Syncworking. For a portable archive, extract it and run `./syncworking` in a desktop session with the `syncthing/` directory beside it. |
+| Windows portable ZIP (when provided) | Extract the whole archive and run `Syncworking.exe`. |
+| macOS disk image (when provided) | Open the image, copy `Syncworking.app` to Applications, and launch it there. |
+| Ubuntu package or Linux desktop archive (when provided) | On Ubuntu, install the downloaded `.deb` with the package manager and launch Syncworking. For a portable archive, extract it and run `./syncworking` in a desktop session with the `syncthing/` directory beside it. |
 | Linux headless agent (amd64 or arm64) | Extract the `Syncworking-agent` archive and follow its README to install the bundled systemd user unit or run the agent in the foreground. [Linux VM and container setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/linux-agents.md) |
 
 For a source build on macOS or Linux, install the Go and Wails dependencies and supply Syncthing 2.x. [Build instructions](https://github.com/dbwodlf3/Syncworking/blob/main/docs/build-and-release.md#build-from-source)
 
 ## Connect the shared folder
 
-1. Open Syncworking on the same IPv4 LAN. On the first computer, choose **New project → Add folder → Link existing folder**, select the team's working folder, create the project, and select **Start sync**. If the project already exists, use its Manager for the invitation.
+1. Open Syncworking on the same IPv4 LAN. On the first computer, choose **New project → Add folder → Link existing folder**, select the team's working folder and create the project. Sync starts automatically. For an existing project, open it on its Manager and select **Start sync** if it is stopped.
 2. On the Manager, open **Project settings → Project devices → Invite PC**, expand **Invite with a connection code** and select **Create connection code**. On the joining computer, select **Join with a code**, enter the code, and choose **Request to join**. The Manager checks the joining device ID and selects **Approve editing access**. [Invitation guide](https://github.com/dbwodlf3/Syncworking/blob/main/docs/sharing.md)
 3. With sync running, check that the devices are connected and the expected files have arrived. Point each agent at that computer's local project folder. Later saves and deletions propagate to peers. If two devices edit the same file offline, open the project's conflict count and select **Compare** to review both versions. Agents can also inspect conflict copies and read the project's shared task list. [Local agent API](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md)
 
 ## Connect over SSH
 
-For an interactive Windows terminal, select **Allow SSH sign-in to this PC** when installing on the receiving PC and approve Windows setup. On the other PC, use **Open remote shell** beside the connected device and sign in with the receiving PC's account or an authorized SSH key. The agent can use `check_peer_ssh` to check the host's port and SSH response before connecting. **Copy SSH command** provides the same connection for your own terminal. [SSH setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/installation.md#connect-to-a-peer-over-ssh)
+Select **Open remote shell → Request connection** beside the connected Windows device. On the receiving PC choose **Review SSH request**. After approval the app verifies a native SSH login and reuses it for terminals and agents. From a registered shared folder, `Syncworking.exe ssh git-status "Device name"` requests first-time pairing and returns the remote Git output and exit code. [SSH setup and Windows account options](https://github.com/dbwodlf3/Syncworking/blob/main/docs/installation.md#connect-to-a-peer-over-ssh)
 
 ## Connect Codex or Claude Code on each computer
 
@@ -34,11 +34,15 @@ Run this version of Syncworking on each participating PC under the OS account th
 
 Open the registered folder in a fresh agent session. Accept the client's project trust prompt if shown. In Codex, use `/hooks` to review and enable the Syncworking commands. **Project settings → Project folders** shows what has been configured on this PC and when the app has seen an MCP connection or a task hook since startup. The client can also list its MCP servers with `/mcp`. [Codex hook trust](https://developers.openai.com/codex/hooks/#review-and-trust-hooks) · [Claude Code project settings](https://code.claude.com/docs/en/settings)
 
-Codex uses `.codex/config.toml` and `.codex/hooks.json`. Claude Code uses its own local-scope MCP registration and `.claude/settings.local.json`. For Claude in a Git repository, register the main checkout's root as the shared folder. Syncworking reports a scope conflict if Claude would register the server for a larger checkout. The default Syncthing rules exclude both clients' local settings directories. In a Git checkout, automatic setup writes machine-specific settings only to files Git ignores. Tracked or unignored settings show a configuration conflict. Existing entries with conflicting commands or disabled hooks are shown in project settings for review.
+Codex uses `.codex/config.toml` and `.codex/hooks.json`. Claude Code uses its own local-scope MCP registration and `.claude/settings.local.json`. Keep the directory containing Claude’s per-user `.claude.json` outside all registered shares, including when the directory is accessed through a link. For Claude in a Git repository, register the main checkout's root as the shared folder. Syncworking reports a scope conflict if Claude would register the server for a larger checkout.
+
+The default Syncthing rules exclude both clients' local settings directories. In a Git checkout, automatic setup writes machine-specific settings only to files Git ignores. Tracked or unignored settings show a configuration conflict. Existing entries with conflicting commands or disabled hooks are shown in project settings for review.
+
+On connection, the folder MCP tells the agent how to register an assignment, check overlapping edits and report a verified result. If this PC has a Syncthing conflict copy for a planned edit, the agent can compare it with the original before editing. The connector includes SSH and remote desktop instructions when those tools are available. The task hook checks the local folder inbox when you submit a prompt and points the agent to pending questions or handoffs. These instructions also reach sessions in projects with custom `AGENTS.md` files.
 
 ### Manual MCP configuration
 
-Use the following examples for clients you configure by hand. A folder marked as configured already has its MCP connection and task hooks.
+Use the following examples for clients you configure by hand. A folder marked as configured already has its local settings. A recorded MCP connection or hook confirms that the client used those settings.
 
 **Codex.** In the trusted shared project, add the following entry to its local `.codex/config.toml`. Substitute the absolute executable path on this PC. The single quotes in TOML preserve Windows backslashes. On Linux or macOS use the installed executable's absolute path. The default sync rules keep `.codex` local.
 
@@ -49,7 +53,7 @@ args = ["mcp"]
 env_vars = ["APPDATA", "XDG_CONFIG_HOME"]
 ```
 
-Open a fresh Codex session in that project and check `/mcp`. The MCP process binds its starting directory to one registered share. In a client that starts tool processes in a different directory, set `cwd` under this project-specific entry to the absolute path of the shared folder on this PC. When verifying large artifacts, set `tool_timeout_sec` here to allow enough time to read the declared files. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+Open a fresh Codex session in that project and check `/mcp`. The MCP process binds its starting directory to one registered share. In a client that starts tool processes in a different directory, set `cwd` under this project-specific entry to the absolute path of the shared folder on this PC. Automatic setup also supplies `-folder-id` with the share’s registered ID. On a supported Windows desktop, that pinned connection can expose the peer tools once it loads the management credential. When verifying large artifacts, set `tool_timeout_sec` here to allow enough time to read the declared files. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
 
 **Claude Code.** From the shared project root, register a local-scope server. In Windows PowerShell, use the installed path below or set `$syncworking` to your portable executable. On Linux and macOS, substitute the corresponding absolute executable path for the command. Claude Code supplies this project's root through `CLAUDE_PROJECT_DIR`.
 
@@ -69,7 +73,7 @@ args = ["mcp", "-manage"]
 env_vars = ["APPDATA", "XDG_CONFIG_HOME"]
 ```
 
-For Claude Code, use `claude mcp add --transport stdio --scope local syncworking-projects -- "$syncworking" mcp -manage` in PowerShell. Call `list_projects`, then use a returned ID with `get_project`, `list_project_tasks` or `list_project_activity`. In an empty library, start with `create_project_space` or `create_project`. [Project tools, HTTP endpoints and invitation steps](docs/agent-api.md#project-management-and-inspection)
+For Claude Code, use `claude mcp add --transport stdio --scope local syncworking-projects -- "$syncworking" mcp -manage` in PowerShell. Call `list_projects`, then use a returned ID with `get_project`, `list_project_tasks` or `list_project_activity`. In an empty library, start with `create_project_space` or `create_project`. [Project tools, HTTP endpoints and invitation steps](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md#project-management-and-inspection)
 
 **Headless Linux.** An enrolled instance automatically selects a free loopback API port and configures signed-in clients under its service account. For a manual connection use `mcp -state-dir <STATE_DIR>` with the instance's absolute state directory. Append `-claude-project` for Claude Code. [Linux agent setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/linux-agents.md)
 

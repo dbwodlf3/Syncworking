@@ -93,13 +93,13 @@ func TestAgentAPIServesConflictListAndDiff(t *testing.T) {
 	request("POST", comparePath, token, map[string]string{"original": original, "copy": original}, 404)
 	var result struct {
 		Mode  string
-		Hunks [][]agentDiffLine
+		Hunks [][]agentapi.DiffLine
 	}
 	payload := map[string]string{"original": original, "copy": copyPath}
 	if err := json.Unmarshal(request("POST", comparePath, token, payload, 200), &result); err != nil ||
 		result.Mode != "diff" || len(result.Hunks) != 1 || len(result.Hunks[0]) < 2 ||
-		result.Hunks[0][0] != (agentDiffLine{OriginalLine: 1, Kind: "original", Text: "원본"}) ||
-		result.Hunks[0][1] != (agentDiffLine{CopyLine: 1, Kind: "copy", Text: "사본"}) {
+		result.Hunks[0][0] != (agentapi.DiffLine{OriginalLine: 1, Kind: "original", Text: "원본"}) ||
+		result.Hunks[0][1] != (agentapi.DiffLine{CopyLine: 1, Kind: "copy", Text: "사본"}) {
 		t.Fatalf("unexpected diff: %+v, %v", result, err)
 	}
 	if err := os.Remove(copyPath); err != nil {

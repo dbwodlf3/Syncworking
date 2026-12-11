@@ -8,13 +8,13 @@ Run the build from the repository root. The desktop executable embeds `frontend/
 
 | Platform | Command |
 | --- | --- |
-| Windows x64 | `go build -tags production -ldflags "-H windowsgui -X main.releaseVersion=v1.0.0" -o bin/Syncworking.exe .` |
+| Windows x64 | `go build -tags production -ldflags "-H windowsgui" -o bin/Syncworking.exe .` |
 | macOS | `go build -tags production -o bin/Syncworking .` |
 | Linux | `go build -tags production -o bin/Syncworking .` |
 
 The Windows x64 build embeds the taskbar icon from `rsrc_windows_amd64.syso`. After changing `frontend/icon.png`, run `go generate .` from the repository root and include the updated resource file with the logo change.
 
-Windows releases also embed the scanned Syncthing engine so existing installations receive it with an executable update. With Go 1.27.4, run `bash packaging/build-syncthing.sh windows amd64 bin/syncthing` from Git Bash, then `./packaging/windows/embed-engine.ps1 bin/syncthing` from PowerShell. Build the Windows app with `-tags production,bundledengine`.
+Windows releases also embed the scanned Syncthing engine so existing installations receive it with an executable update. Use the Go toolchain pinned in `go.mod` for both builds. Run `bash packaging/build-syncthing.sh windows amd64 bin/syncthing` from Git Bash, then `./packaging/windows/embed-engine.ps1 bin/syncthing` from PowerShell. Build the Windows app with `-tags production,bundledengine`.
 
 For a local Windows preview that should later transition to an official release, set `main.releaseVersion` to the published baseline followed by `+preview`, for example `v1.0.6+preview`. An empty version keeps development builds outside the update channel.
 
@@ -22,7 +22,9 @@ On Linux with WebKitGTK 4.1, use `-tags production,gtk3`.
 
 Place the Syncthing 2.x executable in a `syncthing/` directory next to the built app or put it on your `PATH`. A macOS app bundle can include it in `Syncworking.app/Contents/Resources/syncthing/`. You can also select it in **Settings → Sync → Executable path**. [Syncthing releases](https://github.com/syncthing/syncthing/releases)
 
-Run `go test ./...` from the repository root. To include the Syncthing integration tests, set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Syncthing 2.x executable and run `go test -v ./...`.
+### Tests
+
+Run `go test -mod=readonly ./...` from the repository root. On Windows use a normal local temporary directory for `TEMP` and `TMP`. The suite exercises hard links, directory renames, loopback sockets and a helper process that restarts the test executable. To include the Syncthing integration tests, set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Syncthing 2.x executable and run `go test -v ./...`.
 
 To exercise registered programs on two local peers, run `go test -v -run '^TestRegisteredProgramsAcrossPeers$' ./internal/desktop` with the same Syncthing setting. Set `SYNCWORKING_TEST_BLENDER` to an installed Blender executable to render and verify a CPU frame. Set `SYNCWORKING_TEST_CYCLES_GPU` to the installed Cycles GPU backend, such as `CUDA`, to render and verify a second frame.
 
@@ -32,28 +34,36 @@ With the same environment, run `go test -v -run '^TestAppSessionsAcrossPeers$' .
 
 Build the server executable with `CGO_ENABLED=0 go build -mod=readonly -tags headless -o bin/syncworking-agent .` on Linux. It uses Go and Syncthing 2.x and builds without desktop libraries. Run `CGO_ENABLED=0 go test -tags headless ./...` for the headless build. Set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Linux Syncthing 2.x binary to exercise enrollment, two-worker sync and restart.
 
-To build a portable release archive, run `bash packaging/linux/build-agent.sh v1.0.0 amd64 dist` or replace `amd64` with `arm64`. The script verifies the pinned upstream source, applies the dependency patch, and scans the target Syncthing binary before packaging. For an offline build with dependencies and the scanner cached, set `SYNCTHING_SOURCE_ARCHIVE` to the official source archive and `GOVULNDB` to the file URL of a local Go vulnerability database mirror. [Linux deployment guide](linux-agents.md)
+To build a portable release archive, run `bash packaging/linux/build-agent.sh v1.0.0 amd64 dist` or replace `amd64` with `arm64`. The script verifies the pinned upstream source, applies the dependency and file watcher patches, and scans the target Syncthing binary before packaging. For an offline build with dependencies and the scanner cached, set `SYNCTHING_SOURCE_ARCHIVE` to the official source archive and `GOVULNDB` to the file URL of a local Go vulnerability database mirror. [Linux deployment guide](linux-agents.md)
 
 ## Go package layout
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/desktop` | Wails service methods, project sessions, Syncthing processes, invitations, and the local agent API |
-| `internal/projects` | Project and folder validation, saved project catalogs, spaces, and local storage paths |
-| `internal/diff` | Text previews, encoding detection, and line-by-line comparisons |
-| `internal/gitrepo` | Checkout inspection, remote and branch selection, and commit transfers |
-| `internal/lan` | Network adapter addresses and mDNS presence packets |
-| `internal/update` | Stable GitHub release discovery, Windows executable verification, staging, and restart |
-| `internal/atomicfile` | File replacement for local settings and project metadata |
-| `internal/process` | Platform-specific setup for background commands |
+| Repository root | Selects the desktop or headless entry point, serves embedded frontend assets and dispatches the MCP and SSH subcommands |
+| `internal/desktop` | Connects Wails and the HTTP API to project sessions, Syncthing, invitations, activity recording and device operations |
+| `internal/projects` | Owns the local project catalog, space and folder names, storage paths and folder ownership checks |
+| `internal/conflicts` and `internal/diff` | Find Syncthing conflict copies and validate original/copy pairs, then read and compare bounded text previews |
+| `internal/agentapi` and `internal/taskmcp` | Define local API credentials, TLS and request types, and provide the folder and management MCP clients, task hooks and peer CLI |
+| `internal/agentsetup` and `internal/agentworker` | Configure local clients and discover signed-in agent executables for approved work |
+| `internal/handoff` and `internal/hostload` | Route jobs, stage and verify artifacts, manage persistent app sessions and sample worker capacity |
+| `internal/manifest` and `internal/atomicfile` | Read and publish shared metadata and replace local files atomically |
+| `internal/lan`, `internal/gitrepo` and `internal/recycle` | Discover LAN peers, exchange Git commits and move disconnected local copies to the Windows Recycle Bin |
+| `internal/process` and `internal/update` | Run native processes and verify, stage and apply executable updates |
+
+`frontend/app.js` connects navigation, project polling and user actions. The folder views, add-folder dialog and notices each own their DOM state. The activity, agent and peer message catalogs feed the shared translator in `frontend/i18n.js`. On the Go side, `activity_audit.go` consumes complete Syncthing events, `activity_publication.go` persists the signed batch and cursor, and `project_activity.go` reads the shared history. Both app sessions and batch programs use `internal/handoff/program_workspace.go` for input staging and output publication.
 
 ## Build a Windows installer
 
-Build the Windows x64 executable with the release tag in `main.releaseVersion`. Use the same version for the MSI, dropping the leading `v`. For a `v1.0.0` build, pass `-Version 1.0.0` to the packaging script.
+Prepare the engine first. Run `packaging/build-syncthing.sh` and `packaging/windows/embed-engine.ps1` as described under [Build from source](#build-from-source). The build script verifies the upstream archive, applies the repository’s patches, scans the resulting binary and records the source URL, toolchain version and patches in `SOURCE.txt`.
 
-Prepare the following package directory. Copy `README.md`, `INSTALL.README.md`, `LICENSE`, `LICENSES.md`, and `THIRD_PARTY_NOTICES.txt` from the repository root. When updating Go dependencies, refresh their entries in `THIRD_PARTY_NOTICES.txt` from the versions you ship. Update the license guide if a component or its license changes.
+Build the Windows x64 executable with the release tag in `main.releaseVersion`. For example, this PowerShell command embeds the prepared engine and marks the executable as version `v1.0.0`.
 
-For an official Windows x64 Syncthing build, copy the executable and notices from its release. In `syncthing/SOURCE.txt`, put the download URL of that release's `syncthing-source-<tag>.tar.gz` archive. If you distribute a modified Syncthing build, link to the corresponding MPL 2.0 source, including your changes.
+```powershell
+go build -mod=readonly -trimpath -tags production,bundledengine -ldflags "-H windowsgui -X main.releaseVersion=v1.0.0" -o bin/Syncworking.exe .
+```
+
+Copy `README.md`, `INSTALL.README.md`, `LICENSE`, `LICENSES.md` and `THIRD_PARTY_NOTICES.txt` to the package directory. When updating Go dependencies, refresh their entries in the notices file and check the license guide.
 
 ```text
 bin/
@@ -71,7 +81,7 @@ bin/
     SOURCE.txt
 ```
 
-Point `-WixBin` at the WiX build tools and run the script from the repository root. [WiX Toolset 3.14.1](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)
+Pass the matching MSI version without its leading `v`. Point `-WixBin` at the WiX build tools and run the script from the repository root. [WiX Toolset 3.14.1](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)
 
 ```powershell
 .\packaging\windows\Build-Msi.ps1 -Version 1.0.0 -PackageDir .\bin -WixBin "C:\Program Files (x86)\WiX Toolset v3.14\bin"

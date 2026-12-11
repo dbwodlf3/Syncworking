@@ -8,12 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -24,18 +24,8 @@ func artifactPath(name string) bool {
 		return false
 	}
 	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
-		switch part {
-		case ".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json",
-			".aws", ".ssh", ".gnupg", "secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
-			"credentials.json", "export_credentials.cfg", "agent-api-token", "agent-api-management-token",
-			"control-key", "nearby-key", "receiver-secret", "task-hooks", "task-writer.json", "agent-connections", "agent-api-port",
-			"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".htpasswd":
+		if projects.IsPrivateName(part) {
 			return false
-		}
-		for _, pattern := range privateArtifactPatterns {
-			if matches, _ := path.Match(pattern, part); matches {
-				return false
-			}
 		}
 		base, _, _ := strings.Cut(part, ".")
 		switch base {
@@ -50,11 +40,6 @@ func artifactPath(name string) bool {
 		}
 	}
 	return true
-}
-
-var privateArtifactPatterns = []string{
-	".env.*", "*.env", "*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
-	"*.htpasswd", "*.local", "*.local.*", "client_secret*.json", "*service-account*.json", ".claude.json.*",
 }
 
 func (s *Session) artifactPaths(inputs, outputs []string) ([]string, []string, error) {
@@ -95,58 +80,16 @@ func fingerprint(ctx context.Context, root *os.Root, name string, buffer []byte)
 	return readFingerprint(ctx, root, name, buffer, nil, nil)
 }
 
-// Pin each directory before descending. A sync rename must never redirect an
-// approved filename into a different directory between inspection and open.
-func openArtifact(root *os.Root, name string) (*os.File, os.FileInfo, error) {
-	if !artifactPath(name) {
-		return nil, nil, fs.ErrInvalid
-	}
-	parent := root
-	defer func() {
-		if parent != root {
-			parent.Close()
-		}
-	}()
-	for {
-		part, tail, nested := strings.Cut(name, "/")
-		entry, err := parent.Lstat(part)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !nested {
-			if !entry.Mode().IsRegular() {
-				return nil, nil, fs.ErrInvalid
-			}
-			file, err := parent.Open(part)
-			return file, entry, err
-		}
-		if !entry.IsDir() || entry.Mode()&os.ModeSymlink != 0 {
-			return nil, nil, fs.ErrInvalid
-		}
-		child, err := parent.OpenRoot(part)
-		if err != nil {
-			return nil, nil, err
-		}
-		if parent != root {
-			parent.Close()
-		}
-		parent = child
-		opened, err := parent.Stat(".")
-		if err != nil || !os.SameFile(entry, opened) {
-			return nil, nil, fs.ErrInvalid
-		}
-		name = tail
-	}
-}
-
 func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []byte, copyTo io.Writer, expected *File) (File, error) {
-	f, entry, err := openArtifact(root, name)
+	if !artifactPath(name) {
+		return File{}, fs.ErrInvalid
+	}
+	f, before, err := atomicfile.OpenRegular(root, name)
 	if err != nil {
 		return File{}, err
 	}
 	defer f.Close()
-	before, err := f.Stat()
-	if err != nil || !os.SameFile(entry, before) || (expected != nil && before.Size() != expected.Bytes) {
+	if expected != nil && before.Size() != expected.Bytes {
 		return File{}, fs.ErrInvalid
 	}
 	source := io.LimitReader(f, before.Size())

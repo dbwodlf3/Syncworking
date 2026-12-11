@@ -49,5 +49,6 @@ func (engine *syncEngine) publishDeviceMetadata() error {
 	}
 	// An optional shell hint can be retried at refresh without stopping file sync.
 	_ = session.publishSSHPort(engine.root)
+	_ = session.publishSSHPairing()
 	return errors.Join(manifest.Write(nameFile, engine.localDeviceName()), nearbyErr, session.publishActivity())
 }

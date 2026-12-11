@@ -168,6 +168,17 @@ func TestAgentTaskLifecycle(t *testing.T) {
 	}
 }
 
+const (
+	taskReportingMarker   = "<!-- syncworking:task-reporting -->"
+	folderMCPMarker       = "<!-- syncworking:folder-mcp -->"
+	taskLifecycleMarker   = "<!-- syncworking:task-lifecycle -->"
+	completionCheckMarker = "<!-- syncworking:completion-check -->"
+	gitCheckoutMarker     = "<!-- syncworking:git-checkout -->"
+	remoteCapacityMarker  = "<!-- syncworking:remote-capacity -->"
+	trustedPeersMarker    = "<!-- syncworking:trusted-peers -->"
+	sshPairingMarker      = "<!-- syncworking:peer-ssh -->"
+)
+
 func TestAddAgentInstructions(t *testing.T) {
 	d := &Desktop{library: t.TempDir()}
 	entry := registerAgentProject(t, d, "Team")
@@ -227,6 +238,14 @@ func TestAddAgentInstructions(t *testing.T) {
 	if read(agents) != edited || read(claude) != "# Instructions\n@./AGENTS.md\n" {
 		t.Fatal("reinstall changed team instructions")
 	}
+	partial := "# Team notes\n\n" + trustedPeersMarker + "\nLocally edited peer instructions.\n"
+	write(agents, partial)
+	install(true)
+	if got := read(agents); !strings.HasPrefix(got, partial) || strings.Count(got, trustedPeersMarker) != 1 ||
+		strings.Count(got, folderMCPMarker) != 1 || strings.Count(got, sshPairingMarker) != 1 {
+		t.Fatal("filling a missing earlier section duplicated later team guidance")
+	}
+	install(false)
 	old, _, _ := strings.Cut(edited, taskLifecycleMarker)
 	write(agents, old)
 	install(true)

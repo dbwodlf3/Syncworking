@@ -13,6 +13,7 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/agentsetup"
 	"github.com/dbwodlf3/Syncworking/internal/agentworker"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
+	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/gitrepo"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 	"github.com/dbwodlf3/Syncworking/internal/recycle"
@@ -32,6 +33,9 @@ type Desktop struct {
 	agentSetupUnavailable   bool
 	supervisedGuest         *App // The single session owned by the headless Linux supervisor.
 	agentMu                 sync.Mutex
+	sshPairMu               sync.Mutex
+	remoteSetupMu           sync.Mutex
+	prepareSSHClient        func() (bool, error)
 	activityIndexes         activityIndexes
 	root, joinRoot, library string
 	ignoreTemplate          string
@@ -39,7 +43,7 @@ type Desktop struct {
 	mu                      sync.Mutex
 	sessions                map[string]*App
 	failures                map[string]string
-	fileConflicts           map[string][]FileConflict
+	fileConflicts           map[string]conflicts.Snapshot
 	agentConnections        map[string]map[string][]agentsetup.Status
 	agentContacts           map[clientFolder]agentsetup.Contact
 	signedInAgents          []agentworker.Agent
@@ -66,6 +70,10 @@ type ProjectList struct {
 	FileConflicts         map[string][]FileConflict `json:",omitempty"`
 }
 
+func (d *Desktop) supportsPeerSSH() bool {
+	return runtime.GOOS == "windows" && d.supervisedGuest == nil
+}
+
 func (d *Desktop) registry() projects.Store {
 	return projects.Store{Directory: d.library, FolderRoot: d.joinRoot}
 }
@@ -87,7 +95,7 @@ func (d *Desktop) Projects() (ProjectList, error) {
 	d.mu.Lock()
 	result.AgentConnections = d.agentConnections
 	for _, entry := range entries {
-		if conflicts := d.fileConflicts[entry.ID]; len(conflicts) > 0 {
+		if conflicts := d.fileConflicts[entry.ID].Files; len(conflicts) > 0 {
 			if result.FileConflicts == nil {
 				result.FileConflicts = make(map[string][]FileConflict)
 			}
@@ -238,6 +246,8 @@ func (d *Desktop) StopProject(id string) {
 }
 
 func (d *Desktop) RemoveProject(id string) error {
+	d.remoteSetupMu.Lock()
+	defer d.remoteSetupMu.Unlock()
 	ws := d.lookup(id)
 	if ws != nil {
 		defer d.releaseSession(id, ws, false)
@@ -273,6 +283,9 @@ func (d *Desktop) disconnectRegistration(id string, releasePort bool) error {
 			return err
 		} else if active {
 			return errOtherInstance
+		}
+		if err := d.withdrawProjectSSH(entry); err != nil {
+			return err
 		}
 		if recycle.Supported && entry.StorageDirectory != "" {
 			if copy, err := d.copyAt(entry.StorageDirectory); err == nil {
@@ -318,9 +331,20 @@ func (d *Desktop) ApproveGuestWithCode(id, device, code string) (DesktopState, e
 }
 
 func (d *Desktop) RevokeGuest(id, device string) (DesktopState, error) {
+	d.remoteSetupMu.Lock()
+	defer d.remoteSetupMu.Unlock()
 	ws := d.lookup(id)
 	if ws == nil {
 		return DesktopState{}, errors.New("먼저 프로젝트를 여세요")
+	}
+	entry, err := d.registry().Read(id)
+	if err != nil {
+		return DesktopState{}, err
+	}
+	if entry.Role == "host" {
+		if err := d.withdrawSSH(entry, device); err != nil {
+			return DesktopState{}, err
+		}
 	}
 	return ws.RevokeGuest(device)
 }

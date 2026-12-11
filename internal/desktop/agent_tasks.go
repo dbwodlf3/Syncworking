@@ -46,8 +46,9 @@ type AgentTask struct {
 
 type TaskReport struct {
 	AgentTask
-	NeedsConfirmation bool                  `json:"needs_confirmation,omitempty"`
-	Overlaps          []agentapi.ScopeMatch `json:"overlaps,omitempty"`
+	NeedsConfirmation bool                     `json:"needs_confirmation,omitempty"`
+	Overlaps          []agentapi.ScopeMatch    `json:"overlaps,omitempty"`
+	FileConflicts     *agentapi.ScopeConflicts `json:"file_conflicts,omitempty"`
 }
 
 func (task AgentTask) report(now time.Time) TaskReport {

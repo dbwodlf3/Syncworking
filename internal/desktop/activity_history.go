@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
+	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -76,20 +78,15 @@ func activityBytes(directory, relative string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	info, err := root.Lstat(relative)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > diff.MaxTextBytes {
+	f, opened, err := atomicfile.OpenRegular(root, filepath.ToSlash(relative))
+	if errors.Is(err, fs.ErrInvalid) {
 		return nil, errActivityVersion
 	}
-	f, err := root.Open(relative)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) || opened.Size() > diff.MaxTextBytes {
+	if opened.Size() > diff.MaxTextBytes {
 		return nil, errActivityVersion
 	}
 	// One extra byte detects growth while reading, including from an empty file.
@@ -250,7 +247,7 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 			return // Retry a temporary index outage on the next pass.
 		}
 		for _, entry := range entries {
-			if !fs.ValidPath(entry.Name) || entry.Name == "." || strings.Contains(entry.Name, "/") || conflictCopyPattern.MatchString(entry.Name) {
+			if !fs.ValidPath(entry.Name) || entry.Name == "." || strings.Contains(entry.Name, "/") || conflicts.IsCopyName(entry.Name) {
 				continue
 			}
 			dir := entry.Type == "FILE_INFO_TYPE_DIRECTORY"
