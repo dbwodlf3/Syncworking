@@ -10,7 +10,7 @@ Connect both computers to the same IPv4 LAN and open Syncworking on each. On the
 
 A code accepts a request from one device and expires after 10 minutes. The code verifies the temporary HTTPS server's certificate. The joining device receives the folder list and starts syncing files only after approval. Syncthing authenticates sync connections using the approved device certificate. Joining requires no separate user account or password.
 
-Approved PCs trust each other for shared project work. A chat on either PC can use the other's available background services. Working in a peer's visible desktop also uses that desktop's Moonlight/Sunshine pairing. [Work from one chat](agent-handoffs.md)
+Approved PCs trust each other for shared project work. A chat on either PC can use the other's available background services. Windows SSH sign-in needs approval for the receiving account, and desktop sharing needs Moonlight/Sunshine pairing. [SSH pairing](installation.md#connect-to-a-peer-over-ssh) · [Desktop sharing](agent-handoffs.md#work-in-another-pcs-desktop)
 
 ## Invite a nearby device directly
 

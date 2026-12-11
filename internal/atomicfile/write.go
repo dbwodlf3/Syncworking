@@ -18,6 +18,16 @@ func WriteJSON(filename string, value any) error {
 // Replace stages data in tempDir before renaming it to filename. Synced metadata
 // uses a staging directory outside the shared folder on the same filesystem.
 func Replace(filename, tempDir string, data []byte) error {
+	return write(filename, tempDir, data, os.Rename)
+}
+
+// Create publishes a complete private file only if its name is still free.
+// Callers can read the winning file when another process created it first.
+func Create(filename string, data []byte) error {
+	return write(filename, filepath.Dir(filename), data, publishNew)
+}
+
+func write(filename, tempDir string, data []byte, publish func(string, string) error) error {
 	file, err := os.CreateTemp(tempDir, "project-*.tmp")
 	if err != nil {
 		return err
@@ -27,5 +37,5 @@ func Replace(filename, tempDir string, data []byte) error {
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), filename)
+	return publish(file.Name(), filename)
 }

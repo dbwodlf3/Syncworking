@@ -99,7 +99,7 @@ export const appErrors = {
   'Manager만 참여 요청을 관리할 수 있습니다': ['Only the Manager can manage join requests.', '参加リクエストを管理できるのは Manager のみです。', '只有 Manager 可以管理加入请求。'],
   'Manager만 접근 권한을 해제할 수 있습니다': ['Only the Manager can revoke access.', 'アクセス権を取り消せるのは Manager のみです。', '只有 Manager 可以撤销访问权限。'],
   '주변 기기 검색을 시작할 수 없습니다.': ['Could not start nearby device discovery.', '近くのデバイスの検出を開始できませんでした。', '无法启动附近设备搜索。'],
-  '기존 .stignore 맨 앞에 stignore.template 내용을 추가하고 다시 시작하세요': ['Add the contents of stignore.template to the top of the existing .stignore, then restart.', '既存の .stignore の先頭に stignore.template の内容を追加し、再起動してください。', '请在现有 .stignore 的开头添加 stignore.template 的内容，然后重新启动。'],
+  'stignore.template을 기준으로 .stignore를 구성하고 표시된 위치에 프로젝트 규칙을 넣은 뒤 다시 시작하세요': ['Use stignore.template for .stignore, put your project rules in the marked section, then restart.', 'stignore.template に基づいて .stignore を設定し、指定の位置にプロジェクトのルールを追加して再起動してください。', '请按 stignore.template 配置 .stignore，在标记位置添加项目规则，然后重新启动。'],
   'Syncthing이 이미 실행 중입니다': ['Syncthing is already running.', 'Syncthing はすでに実行中です。', 'Syncthing 已在运行。'],
   '프로젝트 ID를 확인하세요': ['Check the project ID.', 'プロジェクト ID を確認してください。', '请检查项目 ID。'],
   'Syncthing 2.x를 설치한 뒤 실행 파일을 선택하세요': ['Install Syncthing 2.x and select its executable.', 'Syncthing 2.x をインストールし、実行ファイルを選んでください。', '请安装 Syncthing 2.x，然后选择其可执行文件。'],

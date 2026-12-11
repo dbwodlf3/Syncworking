@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	_ "embed"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -15,59 +16,68 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
+//go:embed legacy_stignore.txt
+var legacyIgnoreTemplate string
+
+const projectRulesMarker = "// Add project rules here, before the optional defaults below."
+
 func prepareIgnores(folder, ignoreTemplate string) error {
 	file := filepath.Join(folder, ".stignore")
-	target, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err == nil {
-		_, writeErr := target.WriteString(ignoreTemplate)
-		return errors.Join(writeErr, target.Close())
+	data, err := atomicfile.ReadRegular(file, 4<<20)
+	if os.IsNotExist(err) {
+		if err := atomicfile.Create(file, []byte(ignoreTemplate)); !os.IsExist(err) {
+			return err
+		}
+		data, err = atomicfile.ReadRegular(file, 4<<20)
 	}
-	if !os.IsExist(err) {
-		return err
-	}
-	info, err := os.Lstat(file)
 	if err != nil {
-		return err
+		return fmt.Errorf(".stignore: %w", err)
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New(".stignore 파일은 공유 폴더 안의 일반 파일이어야 합니다")
-	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	original := string(data)
-	existing := strings.ReplaceAll(strings.TrimPrefix(original, "\uFEFF"), "\r\n", "\n")
-	baseline := strings.TrimRight(strings.ReplaceAll(ignoreTemplate, "\r\n", "\n"), "\n")
-	startsWithRules := func(rules string) bool {
-		return existing == rules || strings.HasPrefix(existing, rules+"\n")
-	}
-	if startsWithRules(baseline) {
+	existing, bom := strings.CutPrefix(string(data), "\uFEFF")
+	template := strings.ReplaceAll(ignoreTemplate, "\r\n", "\n")
+	required, optional, marked := strings.Cut(template, projectRulesMarker+"\n")
+	if _, ok := cutIgnoreRules(existing, required); ok {
 		return nil
 	}
+	custom, recognized := legacyProjectRules(existing)
+	if !marked || !recognized {
+		return errors.New("stignore.template을 기준으로 .stignore를 구성하고 표시된 위치에 프로젝트 규칙을 넣은 뒤 다시 시작하세요")
+	}
+	newline := "\n"
+	if first, _, _ := strings.Cut(existing, "\n"); strings.HasSuffix(first, "\r") {
+		newline = "\r\n"
+	}
+	leading := strings.ReplaceAll(required+projectRulesMarker+"\n", "\n", newline)
+	if bom {
+		leading = "\uFEFF" + leading
+	}
+	if custom != "" && !strings.HasSuffix(custom, "\n") {
+		custom += newline
+	}
+	return atomicfile.Replace(file, folder, []byte(leading+custom+strings.ReplaceAll(optional, "\n", newline)))
+}
 
-	// Older defaults started at these headers. Keep the old file, including
-	// its private exclusions and any user rules, after the new leading rules.
-	var prefix string
-	for _, header := range []string{"// Local authentication files.\n", "// Git, local tools, caches, and generated output.\n"} {
-		before, previous, found := strings.Cut(baseline, header)
-		if found && before != "" && startsWithRules(header+previous) {
-			prefix = before
-			break
+// Match complete managed lines, leaving the original bytes of the user's rules.
+func cutIgnoreRules(body, rules string) (string, bool) {
+	for line := range strings.SplitSeq(strings.TrimRight(rules, "\n"), "\n") {
+		first, rest, _ := strings.Cut(body, "\n")
+		if strings.TrimSuffix(first, "\r") != line {
+			return "", false
+		}
+		body = rest
+	}
+	return body, true
+}
+
+func legacyProjectRules(body string) (string, bool) {
+	// All three supported legacy layouts share a trailing block of defaults.
+	legacy := strings.ReplaceAll(legacyIgnoreTemplate, "\r\n", "\n")
+	for _, header := range []string{"// Per-installation agent state.", "// Local authentication files.", "// Git, local tools, caches, and generated output."} {
+		if _, rules, ok := strings.Cut(legacy, header); ok && strings.HasPrefix(body, header) {
+			return cutIgnoreRules(body, header+rules)
 		}
 	}
-	if prefix == "" {
-		return errors.New("기존 .stignore 맨 앞에 stignore.template 내용을 추가하고 다시 시작하세요")
-	}
-	if strings.Contains(original, "\r\n") {
-		prefix = strings.ReplaceAll(prefix, "\n", "\r\n")
-	}
-	if body, bom := strings.CutPrefix(original, "\uFEFF"); bom {
-		original = "\uFEFF" + prefix + body
-	} else {
-		original = prefix + original
-	}
-	return atomicfile.Replace(file, folder, []byte(original))
+	return "", false
 }
 
 func (engine *syncEngine) configure(project projects.Project) error {

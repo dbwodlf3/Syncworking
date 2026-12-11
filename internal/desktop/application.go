@@ -19,7 +19,6 @@ type WindowService struct {
 	native             *application.App
 	updates            *update.Manager
 	updateMu           sync.Mutex
-	remoteSetupMu      sync.Mutex
 	remoteSetupOnce    sync.Once
 	startup            chan startupProjectsResult
 	updateTrayLanguage func(nativeLabels)
@@ -30,16 +29,11 @@ type windowLauncher struct {
 	*application.EnvironmentManager
 }
 
-func NewApplication(frontend fs.FS, icon []byte, ignoreTemplate, version string) (*application.App, *WindowService, error) {
-	config, err := os.UserConfigDir()
-	if err != nil {
-		return nil, nil, err
-	}
+func NewApplication(root string, frontend fs.FS, icon []byte, ignoreTemplate, version string) (*application.App, *WindowService, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, err
 	}
-	root := filepath.Join(config, "Syncworking")
 	profiles, library := filepath.Join(root, "profiles"), filepath.Join(root, "projects")
 	for _, directory := range []string{profiles, library} {
 		if err := os.MkdirAll(directory, 0700); err != nil {
@@ -59,6 +53,7 @@ func NewApplication(frontend fs.FS, icon []byte, ignoreTemplate, version string)
 	}
 	if runtime.GOOS == "windows" {
 		service.peerViewer = service.moonlightCommand
+		service.prepareSSHClient = ensureSSHClient
 	}
 	service.nearby, err = newNearbyDiscovery(root)
 	if err != nil {

@@ -85,24 +85,31 @@ func TestEngineRejectsSharedExecutable(t *testing.T) {
 
 func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	template := strings.ReplaceAll(testIgnoreTemplate(t), "\r\n", "\n")
+	required, defaults, ok := strings.Cut(template, projectRulesMarker+"\n")
+	if !ok {
+		t.Fatal("missing project rules marker")
+	}
 	for _, name := range []string{agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "receiver-secret", "task-hooks", "control-key", "nearby-key", ".codex", ".claude"} {
-		if !strings.Contains(template, "\n"+name+"\n") {
+		if !strings.Contains(required, "\n"+name+"{,~*}\n") {
 			t.Fatalf("missing credential exclusion for %s", name)
 		}
 	}
-	custom := "\n// Project-owned rules.\n/private-work\n!keep.txt"
+	legacy := strings.TrimRight(strings.ReplaceAll(legacyIgnoreTemplate, "\r\n", "\n"), "\n")
+	custom := "// Project-owned rules.\n/private-work\n!keep.tmp\n*~"
 	for _, tc := range []struct{ name, bom, newline, header string }{
-		{"unix", "", "\n", "// Local authentication files."}, {"windows", "\uFEFF", "\r\n", "// Git, local tools, caches, and generated output."},
+		{"full", "", "\n", "// Per-installation agent state."},
+		{"unix", "", "\n", "// Local authentication files."},
+		{"windows", "\uFEFF", "\r\n", "// Git, local tools, caches, and generated output."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			file := filepath.Join(dir, ".stignore")
 			content := func(text string) string { return tc.bom + strings.ReplaceAll(text, "\n", tc.newline) }
-			_, common, ok := strings.Cut(template, tc.header)
+			_, common, ok := strings.Cut(legacy, tc.header)
 			if !ok {
 				t.Fatal("missing previous defaults")
 			}
-			if err := os.WriteFile(file, []byte(content(tc.header+common+custom)), 0600); err != nil {
+			if err := os.WriteFile(file, []byte(content(tc.header+common+"\n"+custom)), 0600); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
@@ -110,7 +117,7 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, err := os.ReadFile(file)
-				if err != nil || string(got) != content(template+custom) {
+				if err != nil || string(got) != content(required+projectRulesMarker+"\n"+custom+"\n"+defaults) {
 					t.Fatal("upgrade changed project-owned rules, newline style or encoding", err)
 				}
 			}
@@ -118,14 +125,33 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	}
 	dir := t.TempDir()
 	file := filepath.Join(dir, ".stignore")
-	if err := os.WriteFile(file, []byte(custom), 0600); err != nil {
+	if err := prepareIgnores(dir, template); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareIgnores(dir, template); err == nil {
-		t.Fatal("started with a custom file missing the required defaults")
+	if got, err := os.ReadFile(file); err != nil || string(got) != template {
+		t.Fatal("new folder did not get the full defaults", err)
 	}
-	if got, err := os.ReadFile(file); err != nil || string(got) != custom {
-		t.Fatal("overwrote an unrecognized custom file", err)
+	// Project rules and optional defaults can be edited after the protected block.
+	edited := required + projectRulesMarker + "\n!keep.tmp\n*.tmp\n"
+	if err := os.WriteFile(file, []byte(edited), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareIgnores(dir, template); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != edited {
+		t.Fatal("overwrote the folder's own rules", err)
+	}
+	for _, unrecognized := range []string{custom, strings.Replace(template, "\n.env{,~*}\n", "\n!.env\n", 1)} {
+		if err := os.WriteFile(file, []byte(unrecognized), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareIgnores(dir, template); err == nil {
+			t.Fatal("started with a custom file missing the required defaults")
+		}
+		if got, err := os.ReadFile(file); err != nil || string(got) != unrecognized {
+			t.Fatal("overwrote an unrecognized custom file", err)
+		}
 	}
 }
 
@@ -472,7 +498,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 		id   string
 		file string
 	}{{host, reopened.Entry.ID, hostFile}, {guest, joined.Entry.ID, guestFile}} {
-		desktop := &Desktop{library: side.app.store.Directory}
+		desktop := &Desktop{root: side.app.engine.root, library: side.app.store.Directory}
 		deadline := time.Now().Add(40 * time.Second)
 		for {
 			desktop.scanFileConflicts()
@@ -486,6 +512,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 				if _, err := os.Stat(copyPath); err != nil {
 					t.Fatal(err)
 				}
+				verifySyncedConflictThroughMCP(t, desktop, side.file, copyPath)
 				break
 			}
 			if time.Now().After(deadline) {

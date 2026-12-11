@@ -122,7 +122,7 @@ func (d *Desktop) agentResolveWorkspace(w http.ResponseWriter, r *http.Request) 
 			d.recordAgentContact(workspace, r.Header.Get("X-Syncworking-Client"), r.Header.Get("X-Syncworking-Contact"))
 		}
 		writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": workspace.entry.ID, "folder_id": workspace.folder.ID,
-			"folder_peer_desktop": d.peerViewer != nil && d.supervisedGuest == nil})
+			"folder_inbox": true, "folder_conflicts": true, "folder_peer_desktop": d.peerViewer != nil && d.supervisedGuest == nil, "folder_peer_ssh": d.supportsPeerSSH()})
 	}
 }
 

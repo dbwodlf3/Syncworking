@@ -4,9 +4,10 @@ Run one Syncworking agent per project workspace on a Linux VM or container. Each
 
 ## Install for the workload account
 
-Choose the `Syncworking-agent-<version>-linux-amd64.tar.gz` or `linux-arm64.tar.gz` archive for the machine. From the directory containing the downloaded archive, set `archive` to its filename. Run these commands as the account that will edit the project files.
+Choose the `Syncworking-agent-<version>-linux-amd64.tar.gz` or `linux-arm64.tar.gz` archive for the machine. From the directory containing the download, replace the example version and architecture with the archive you have. Run these commands as the account that will edit the project files.
 
 ```sh
+archive=Syncworking-agent-v1.0.0-linux-amd64.tar.gz
 agent_dir="$HOME/.local/lib/syncworking-agent"
 install -d "$agent_dir" "$HOME/.config/systemd/user"
 tar -xzf "$archive" --strip-components=1 -C "$agent_dir"
@@ -54,7 +55,7 @@ exec "$HOME/.local/lib/syncworking-agent/syncworking-agent" \
 
 The workload account needs write access to both directories. The invitation file is needed only for enrollment. The agent selects its bundled Syncthing or one on `PATH`. Use `-syncthing /absolute/path/to/syncthing` to select a specific executable. If enrollment expires or is declined, replace that instance's code with a fresh invitation and restart the service. To remove an instance from the project, revoke its device ID on the Manager and disable the unit with `systemctl --user disable --now syncworking-agent@22001.service`.
 
-By default each instance chooses a free HTTPS port on `127.0.0.1` and records it in `<state-dir>/agent-api-port`. The same directory holds the pinned `agent-api-cert.pem`, reporting credential `agent-api-token` and project inspection credential `agent-api-management-token`. Set `-api-port 22255` for a fixed port or `-api-port 0` to disable the API, automatic client setup and the background conflict scan. [Local agent API](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md)
+By default each instance chooses a free HTTPS port on `127.0.0.1` and records it in `<state-dir>/agent-api-port`. The same directory holds the pinned `agent-api-cert.pem`, reporting credential `agent-api-token` and project inspection credential `agent-api-management-token`. Set `-api-port 22255` for a fixed port or `-api-port 0` to disable the API, automatic client setup and the background conflict scan. [Local agent API](agent-api.md)
 
 For the bundled systemd unit, run `systemctl --user edit syncworking-agent@22001.service` and enter this instance override. The empty `ExecStart=` clears the original command before the new one is applied.
 

@@ -24,7 +24,8 @@ dir=$staging/$package
 bash packaging/build-syncthing.sh linux "$arch" "$dir/syncthing"
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -mod=readonly -buildvcs=false -trimpath -tags headless \
     -ldflags "-X main.releaseVersion=$version" -o "$dir/syncworking-agent" .
-cp packaging/linux/syncworking-agent@.service LICENSE LICENSES.md THIRD_PARTY_NOTICES.txt INSTALL.README.md internal/desktop/agent-instructions.md docs/agent-api.md docs/agent-handoffs.md "$dir"
+cp packaging/linux/syncworking-agent@.service LICENSE LICENSES.md THIRD_PARTY_NOTICES.txt INSTALL.README.md internal/desktop/agent-instructions.md docs/agent-api.md docs/agent-handoffs.md \
+    docs/blender-compute.example.json docs/blender-session.example.json "$dir"
 cp docs/linux-agents.md "$dir/README.md"
 # Specify executable modes in the archive, including when staging on NTFS.
 tar_flags=(--owner=0 --group=0 --numeric-owner -C "$staging" -f "$staging/$package.tar")

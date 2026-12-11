@@ -2,11 +2,16 @@
 
 While Syncworking is running, tools on the same computer can inspect projects, read file changes and report work through the JSON API at `https://127.0.0.1:22255/api/v1`. The desktop instance also supports project setup, invitations and sync control. Each client calls its own computer's instance. Approved peers exchange task records and file activity through the project's sync connection.
 
+| Connection | Working directory | Typical first call |
+| --- | --- | --- |
+| Folder MCP, `mcp` | A registered share or one of its subdirectories | `list_tasks` to read reports assigned to this folder |
+| Project MCP, `mcp -manage` | Any directory on this computer | `list_projects` to find local project IDs and supported operations |
+
 ## Authentication
 
 Authenticate the server with TLS 1.3 and the local `agent-api-cert.pem` trust file. Send `Authorization: Bearer <token>` on that connection. Configure the client to connect directly to loopback and disable redirects. The updated MCP executable does this automatically.
 
-The existing `agent-api-token` grants the original task, workspace, handoff and conflict API, including the project catalog. Give a trusted project manager the separate `agent-api-management-token` for project details, activity, invitations and sync control. The server checks this credential on each management route. A reporting token receives HTTP 403 there. The management MCP connection reads its own credential when launched with `-manage`. Both credentials and the public certificate are stored beside the task token shown below.
+`agent-api-token` grants access to task reports, workspace lookup, folder handoffs, conflict reads and comparisons, and the project catalog. `agent-api-management-token` also grants access to management routes, including project details and file activity. Desktop instances support project creation, invitations and sync control. A task token sent to a management route receives HTTP 403. `mcp -manage` loads the management token. Both tokens and the trust file live in the same state directory.
 
 | Platform | Token file |
 | --- | --- |
@@ -17,7 +22,7 @@ The existing `agent-api-token` grants the original task, workspace, handoff and 
 
 ## Project management and inspection
 
-Start the MCP server with `mcp -manage` to access this computer’s project library from any directory, including before the first project exists. The desktop instance supplies the setup and inspection tools below. A supervised Linux guest supports inspection, task questions and completion of its own verified work. `list_projects` returns `can_manage_projects` so HTTP clients can check whether project setup and sync controls are available. To use the folder-scoped task and worker tools in the same client, keep the existing `mcp` connection alongside it. [Client configuration](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
+Start the MCP server with `mcp -manage` to access this computer’s project library from any directory, including before the first project exists. The desktop instance supplies the setup and inspection tools below. A supervised Linux guest supports inspection, task questions and completion of its own verified work. `list_projects` returns `can_manage_projects` so HTTP clients can check whether project setup and sync controls are available. To use the folder-scoped task and worker tools in the same client, keep the existing `mcp` connection alongside it. [Client configuration](https://github.com/dbwodlf3/Syncworking/blob/main/INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
 
 HTTP paths in these tables are relative to `/api/v1`. Use the local ID returned by `list_projects`, `create_project` or `join_project` as the MCP `project_id` or the HTTP `{id}`. For HTTP reads, pass filters in the query string. For writes and comparisons, send the listed arguments as a JSON object.
 
@@ -36,9 +41,11 @@ HTTP paths in these tables are relative to `/api/v1`. Use the local ID returned 
 | `respond_to_invitation` | `POST /invitations/respond` | On the recipient, send `invitation_id` and `decision` (`accept` or `decline`). After acceptance, look up the returned project `id` to get its two-digit `approval_code`. |
 | `decide_join_request` | `POST /projects/{id}/admission` | On the Manager, send the pending request’s Syncthing `device_id` and `decision` (`approve` or `decline`). For direct approval, also send the two-digit `approval_code` from the recipient. Approval grants that device editing access. |
 | `open_peer_desktop` | `POST /projects/{id}/desktop/open` | Available when `list_projects.can_open_peer_desktop` is true. Send the `device_id` of a peer with `directLan: true` in `get_project.sync.peers`. Returns the local Moonlight viewer name, process ID (`pid`) and `reused`. Check the viewer with the agent's screen tool for pairing errors or the live desktop. Further clicks, typing and screenshots use that same window. [Desktop sharing setup](agent-handoffs.md#work-in-another-pcs-desktop) |
-| `check_peer_ssh` | `POST /projects/{id}/ssh/check` | Send the `device_id` of a directly connected project peer. The reply contains its current LAN `address`, `port`, `port_source` (`host_setup` or `default`) and `status`. A `ready` response means the service returned an SSH identification string. Other results are `refused`, `timeout`, `unreachable` and `no_ssh_banner`. The native SSH client verifies the host key and handles sign-in. [SSH setup](installation.md#connect-to-a-peer-over-ssh) |
+| `check_peer_ssh` | `POST /projects/{id}/ssh/check` | Send the `device_id` of a direct LAN peer. `status` describes the SSH banner at the returned address and port. `login` separately reports pairing, approval, host-key mismatch, login denial or successful authentication. Only `authenticated` includes native `ssh_argv` and approved remote project folder paths. [SSH setup](https://github.com/dbwodlf3/Syncworking/blob/main/docs/installation.md#connect-to-a-peer-over-ssh) |
+| `request_peer_ssh` | `POST /projects/{id}/ssh/request` | Request pairing with a direct Windows peer by `device_id`. Retrying reuses the same local key and request. The receiver approves in its local app. |
+| `get_peer_git_status` | `POST /projects/{id}/ssh/git-status` | Send a `device_id` and `folder_id`. Returns the native SSH Git check's `exit_code`, `output` and optional `truncated` flag. A missing checkout returns 128. |
 
-For example, call `create_project_space` with `{"name":"Studio"}`, then `create_project` with `{"name":"Scene","space_id":"<returned space id>","folder_names":["Assets","Notes"]}`. The result includes both absolute folder paths. To connect a second computer by code, create the invitation on the Manager, call `join_project` on the second computer, compare its `waiting_device_id` with the Manager’s `pending_request.device_id`, and approve that device. Keep invitation and approval codes between the intended participants. Project commands use the bundled Syncthing or the one on the desktop process’s `PATH`. [Invitation workflow](sharing.md)
+For example, call `create_project_space` with `{"name":"Studio"}`, then `create_project` with `{"name":"Scene","space_id":"<returned space id>","folder_names":["Assets","Notes"]}`. The result includes both absolute folder paths. To connect a second computer by code, create the invitation on the Manager, call `join_project` on the second computer, compare its `waiting_device_id` with the Manager’s `pending_request.device_id`, and approve that device. Keep invitation and approval codes between the intended participants. Project commands use the bundled Syncthing or the one on the desktop process’s `PATH`. [Invitation workflow](https://github.com/dbwodlf3/Syncworking/blob/main/docs/sharing.md)
 
 ### Inspect a project and its file changes
 
@@ -59,29 +66,33 @@ Large histories use a private local index. HTTP 202 with `status: indexing` and 
 | `list_project_conflicts` | `GET /projects/{id}/conflicts` | Original paths and their known conflict copies. |
 | `compare_conflict_files` | `POST /projects/{id}/conflicts/compare` | Send an `original` and a `copy` from the same listed conflict to read line changes. |
 
-Activity and file history accept `days` (7 by default, 30, or 0 for all time), `offset` (default 0) and `limit` (default 100, maximum 500). Responses include `changes`, `offset` and `total`. For a baseline with only an `after` hash, use `get_file_version`. For an edit with both hashes, use `compare_file_versions`. A `pending` result means the recorded text has yet to arrive on this device. Older reports can contain just paths and times. [How Syncworking records file activity](file-activity-and-conflicts.md)
+Activity and file history accept `days` (7 by default, 30, or 0 for all time), `offset` (default 0) and `limit` (default 100, maximum 500). Responses include `changes`, `offset` and `total`. For a baseline with only an `after` hash, use `get_file_version`. For an edit with both hashes, use `compare_file_versions`. A `pending` result means the recorded text has yet to arrive on this device. Older reports can contain just paths and times. [How Syncworking records file activity](https://github.com/dbwodlf3/Syncworking/blob/main/docs/file-activity-and-conflicts.md)
 
 ## Folder-scoped MCP and HTTP
 
 For a stateful app on another PC, use the folder tools `open_app_session`, `run_app_script`, `get_app_session` and `stop_app_session`. Each also accepts POST at the folder's `/handoffs/<tool>` route with the same arguments. [App session protocol and examples](agent-handoffs.md#keep-an-app-session-open)
 
-Codex and Claude Code can use the installed executable's `mcp` subcommand. Each connection binds to one registered shared folder on the local machine. Starting in a subdirectory binds the same share. Syncworking checks the binding again on every tool call. Task listings in MCP include reports assigned to that folder. Earlier project-wide reports without a folder ID remain in the desktop project's list. [MCP setup](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer) · [Compute handoffs](agent-handoffs.md)
+Codex and Claude Code can use the installed executable's `mcp` subcommand. Each connection binds to one registered shared folder on the local machine. Starting in a subdirectory binds the same share. Syncworking checks the binding again on every tool call. Task listings in MCP include reports assigned to that folder. Earlier project-wide reports without a folder ID remain in the desktop project's list. [MCP setup](https://github.com/dbwodlf3/Syncworking/blob/main/INSTALL.README.md#connect-codex-or-claude-code-on-each-computer) · [Compute handoffs](agent-handoffs.md)
 
 For an HTTP integration with the same scope, resolve the working directory's symbolic links locally and call `GET /workspace?workspace=<URL-encoded-absolute-working-directory>`. Use the returned `project_id` and `folder_id` in `/projects/{id}/folders/{folder}` and supply the resolved `workspace` on **every** subsequent request. The MCP client does this automatically. Paths outside registered shares return 403. Overlapping registrations return 409.
 
 | Route below the folder | Body or response |
 | --- | --- |
+| `GET /inbox` | Available when `GET /workspace` returns `folder_inbox=true`. Returns this PC's handoff, question and answer notices for the bound folder. `manual_handoff` indicates a handoff for a local interactive worker. Use the notice ID to read its full record. |
 | `GET /tasks` | Lists this folder's tasks. Add `status=working` or `completed` to filter. |
 | `GET /tasks/{task}` | Returns one report by public task ID in the bound folder. |
 | `PUT /tasks` | Send `agent`, `title` and an array of relative `paths`. Put a freshly generated private UUID (32 lowercase hex characters) in the `X-Syncworking-Task-Key` header. Returns a public ID and revision. |
+| `POST /tasks/check_work_scope` | Send planned `paths` and optionally your public `task_id`. Returns overlapping assignments, handoff outputs and known conflict pairs on this PC. |
+| `POST /conflicts/compare_workspace_conflict` | Available when `GET /workspace` returns `folder_conflicts=true`. Pass a listed pair's `original` and `copy` to read their differences within the current working directory. |
 | `PATCH /tasks` | Send `revision`, `status` and `note` with the same private key header from the originating installation. |
 | `POST /task-questions/{tool}` | Send the arguments for `ask_task`, `list_task_questions` or `answer_task_question`. |
 | `POST /handoffs/{tool}` | Send the same JSON arguments as the named MCP tool. An empty argument object is `{}`. |
-| `POST /desktop/list_peer_desktops` | Lists the names and device IDs of approved project peers on verified direct LAN connections. Both desktop routes are available to the installed folder MCP on a desktop whose workspace reports `folder_peer_desktop=true`. The connector uses the local management credential for these workspace-bound routes. |
-| `POST /desktop/open_peer_desktop` | Send the chosen `device_id`. An explicitly selected PC can be opened independently of worker offers. Use `if_ready=true` or `min_resources` to recheck capacity when selecting a spare PC. The result identifies the local paired Moonlight window. |
+| `POST /desktop/list_peer_desktops` | Lists the names and device IDs of approved project peers on verified direct LAN connections. An installed folder MCP with `-folder-id` can list peers when its workspace reports `folder_peer_desktop` or `folder_peer_ssh`. The connector reads the management token for peer calls and rechecks the bound workspace on each request. |
+| `POST /desktop/open_peer_desktop` | Requires `folder_peer_desktop=true`. Send the chosen `device_id`. An explicitly selected PC can be opened independently of worker offers. Use `if_ready=true` or `min_resources` to recheck capacity when selecting a spare PC. The result identifies the local paired Moonlight window. |
 | `POST /ssh/check_peer_ssh` | The installed Windows folder connector checks the live SSH endpoint for a `device_id` from `list_peer_desktops`. It returns the same fields as the project tool. |
+| `POST /ssh/request_peer_ssh`, `POST /ssh/get_peer_git_status` | The folder connector requests pairing or runs Git status in its bound folder. Both accept the selected device ID and require `folder_peer_ssh=true`. |
 
-The handoff endpoints are `advertise_worker`, `list_workers`, `request_handoff`, `list_handoffs`, `get_handoff`, `report_handoff` and `reply_handoff`. A public task, worker or request ID can be shared with teammates. Keep private editing keys on the originating device. [Handoff lifecycle, files and example](agent-handoffs.md)
+The job and worker endpoints are `advertise_worker`, `list_workers`, `request_handoff`, `list_handoffs`, `get_handoff`, `report_handoff` and `reply_handoff`. A public task, worker or request ID can be shared with teammates. Keep private editing keys on the originating device. [Handoff lifecycle, files and example](agent-handoffs.md)
 
 For proactive discovery, send `{"ready_remote_only":true}` to `list_workers`. Use `min_resources.cpu_idle_percent` or `min_resources.available_memory_mib` when the task has a known minimum. Each result includes its project device ID, the observed resource sample when available and the known pending job count for that PC in the folder. Pass `if_ready=true` and the same minimums when creating the handoff or app session. Keep the key on retries so a lost response can be recovered even after the worker becomes busy.
 
@@ -100,7 +111,7 @@ Paths below are relative to the API base URL. Call `GET /projects` and match you
 
 ## Task reporting
 
-The folder MCP accepts a standard hyphenated UUID or the hook's private key in `task_key`. Omitting `paths` in `start_task` selects the bound working directory. Omitting `revision` in an MCP update or completion reads the current revision before writing. An explicit stale revision still returns a conflict. Task reads include `needs_confirmation: true` for an open assignment awaiting a final report, lacking sufficient evidence, or last confirmed at least 24 hours ago. The stored status stays `working` until its owner confirms completion. [Local reporting hooks and desktop recovery](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
+The folder MCP accepts a standard hyphenated UUID or the hook's private key in `task_key`. Omitting `paths` in `start_task` selects the bound working directory. Omitting `revision` in an MCP update or completion reads the current revision before writing. An explicit stale revision still returns a conflict. Task reads include `needs_confirmation: true` for an open assignment awaiting a final report, lacking sufficient evidence, or last confirmed at least 24 hours ago. The stored status stays `working` until its owner confirms completion. [Local reporting hooks and desktop recovery](https://github.com/dbwodlf3/Syncworking/blob/main/INSTALL.README.md#connect-codex-or-claude-code-on-each-computer)
 
 Use one random UUID per assignment, formatted as 32 lowercase hex characters without hyphens. Identify the contributor and tool in `agent`, for example `Editor / Codex`. Put the assignment in `title` and the shared folder and intended relative paths in `scope`. Both labels support 100 characters each. The scope allows 1,024 UTF-8 bytes and the progress note allows 2,048. Task contents are visible to the project's approved devices.
 
@@ -148,11 +159,15 @@ A completion question carries `task_revision`. An agent on the originating PC ma
 
 For folder tasks, the originating PC's receiver answers `kind="status"` from the recorded status, time, revision and latest note. For an ordinary question it can ask a locally installed agent using the question and public task record, including its checkpoint. The original agent family is preferred when available. A question with insufficient evidence stays in the inbox for an interactive answer or a new task revision. Use `kind="interactive"` to address the interactive agent directly. Replies include their source when automatic and the task revision used. Filter by `asked_here=true` for questions originating on this PC.
 
-`start_task` returns known overlaps with other active assignments and expected handoff outputs. To check again, call `check_work_scope` or POST `{"paths":["docs/guide.md"],"task_id":"<own public ID>"}` to the folder's `/tasks/check_work_scope` route. Parent directories cover their descendants. The result reflects the latest synced records, so disconnected peers can still begin overlapping work. Folder task updates accept an optional `checkpoint` with `changed_paths` relative to the caller's working directory and a `next_step`. Returned paths are relative to the registered folder root.
+`start_task` returns known overlaps with other active assignments and expected handoff outputs. To check again, call `check_work_scope` or POST `{"paths":["docs/guide.md"],"task_id":"<own public ID>"}` to the folder's `/tasks/check_work_scope` route. Parent directories cover their descendants. The result reflects the latest synced records, so disconnected peers can still begin overlapping work. Folder task updates accept an optional `checkpoint` with `changed_paths` relative to the caller's working directory and a `next_step`. Returned checkpoint paths are relative to the registered folder root.
 
 For older tasks without a folder ID, use the management connection's `ask_project_task`, `list_project_task_questions` and `answer_project_task_question`. Include `project_id` with the same arguments. Their HTTP routes are `POST /projects/{id}/task-questions/{tool}` with the corresponding folder tool name. These task-reporting operations are also available on a supervised Linux guest.
 
 ## File conflicts
+
+With `folder_conflicts=true`, registering a folder task or rechecking its scope returns a `file_conflicts` object. It matches planned paths against both originals and their Syncthing conflict copies. Its `status` is `pending` before the first scan of this registration, `partial` if a scan was interrupted or could not read the whole folder, and `ready` after a complete scan. New changes appear after the next local scan.
+
+The result includes the total number of known matching pairs and up to 20 pairs per page. To read more, call `check_work_scope` with the same `paths` and set `conflict_offset` to the returned `next_offset`. Both paths in each pair are relative to the session's working directory. Pass the pair unchanged to `compare_workspace_conflict`, including when working in a subdirectory. For example, a session opened in `docs` can receive `{"original":"guide.md","copy":"guide.sync-conflict-20261204-101000-AAAAAAA.md"}`.
 
 The comparison uses the same text and size limits as **Compare** in the app.
 

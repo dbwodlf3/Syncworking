@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/diff"
@@ -102,4 +104,52 @@ func TestOpenAndCompareConflictFiles(t *testing.T) {
 	if _, err := desktop.OpenConflictFile(project.ID, original, false); err == nil {
 		t.Fatal("opening a missing original succeeded")
 	}
+}
+
+func TestConflictPrivacyAndDirectoryLinks(t *testing.T) {
+	d := &Desktop{library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Notes")
+	root := entry.Project.Folders[0].Path
+	link := filepath.Join(root, "notes")
+	archive := filepath.Join(root, "archive")
+	private := filepath.Join(root, ".Codex")
+	for _, dir := range []string{link, archive, private} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const copyName = "meeting.sync-conflict-20261204-101000-AAAAAAA.txt"
+	original, copyPath := filepath.Join(link, "meeting.txt"), filepath.Join(link, copyName)
+	for _, name := range []string{original, copyPath, filepath.Join(private, copyName),
+		filepath.Join(root, "credentials.sync-conflict-20261204-101000-AAAAAAA.json"),
+		filepath.Join(archive, "meeting.txt")} {
+		putFixture(t, name, "fixture")
+	}
+	d.scanFileConflicts()
+	files, _ := d.projectConflicts(entry.ID)
+	if len(files) != 1 || !files.ContainsPair(original, copyPath) {
+		t.Fatalf("unexpected reviewable paths: %v", files)
+	}
+	t.Run("directory replaced after scan", func(t *testing.T) {
+		if err := os.Rename(link, filepath.Join(root, "previous")); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/j", "notes", "archive")
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				if linkErr := os.Symlink(archive, link); linkErr != nil {
+					t.Skipf("cannot create a directory link for this test: %v %s; %v", err, out, linkErr)
+				}
+			}
+		} else if err := os.Symlink(archive, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.OpenConflictFile(entry.ID, original, false); err == nil {
+			t.Fatal("opened another directory through a cached conflict")
+		}
+		if _, err := d.CompareConflictFiles(entry.ID, original, copyPath); err == nil {
+			t.Fatal("compared files through a replaced directory")
+		}
+	})
 }

@@ -8,6 +8,33 @@ import (
 	"testing"
 )
 
+func TestConcurrentTokenCreation(t *testing.T) {
+	dir := t.TempDir()
+	start := make(chan struct{})
+	type result struct {
+		token string
+		err   error
+	}
+	const callers = 16
+	results := make(chan result, callers)
+	for range callers {
+		go func() {
+			<-start
+			token, err := LoadOrCreateToken(dir, TaskTokenFile)
+			results <- result{token, err}
+		}()
+	}
+	close(start)
+	var winner string
+	for range callers {
+		got := <-results
+		if got.err != nil || got.token == "" || (winner != "" && got.token != winner) {
+			t.Fatal("concurrent callers did not get one complete credential", got.err)
+		}
+		winner = got.token
+	}
+}
+
 func TestAPITokenLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := ReadToken(dir, TaskTokenFile); !errors.Is(err, os.ErrNotExist) {

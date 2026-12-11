@@ -94,6 +94,27 @@ func TestTrackedSettingsStayPrivate(t *testing.T) {
 	}
 }
 
+func TestClaudeUserRegistrationOutsideAllShares(t *testing.T) {
+	project, other := t.TempDir(), t.TempDir()
+	configDir := filepath.Join(other, "client-settings")
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	ep := endpoint(t)
+	run := func() string {
+		return Configure(t.Context(), project, agentworker.Installation{Name: "claude"}, ep, nil, other)
+	}
+	if state := run(); state != "conflict" {
+		t.Fatal("would create private CLI settings in a different share", state)
+	}
+	file := filepath.Join(configDir, ".claude.json")
+	write(t, file, "{}")
+	if state := run(); state != "conflict" || string(read(t, file)) != "{}" {
+		t.Fatal("would edit existing private CLI settings in a different share", state)
+	}
+	if _, err := os.Lstat(filepath.Join(project, ".claude")); !os.IsNotExist(err) {
+		t.Fatal("created partial project settings", err)
+	}
+}
+
 func TestManualAndInlineHooksAreNotDuplicated(t *testing.T) {
 	folder, ep := t.TempDir(), endpoint(t)
 	dir := filepath.Join(folder, ".codex")

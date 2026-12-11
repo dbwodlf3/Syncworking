@@ -18,19 +18,25 @@ import (
 func intersectPaths(planned, claimed []string) []string {
 	var overlaps []string
 	for _, claim := range claimed {
-		b := strings.ToLower(claim)
-		for _, path := range planned {
-			a := strings.ToLower(path)
-			if a == "." || b == "." || a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
-				overlaps = append(overlaps, claim)
-				break
-			}
+		if matchesPlannedPath(planned, claim) {
+			overlaps = append(overlaps, claim)
 		}
 	}
 	return overlaps
 }
 
-func (d *Desktop) scopeMatches(ctx context.Context, ws *taskWorkspace, scope, exclude string) ([]agentapi.ScopeMatch, error) {
+func matchesPlannedPath(planned []string, claim string) bool {
+	b := strings.ToLower(claim)
+	for _, path := range planned {
+		a := strings.ToLower(path)
+		if a == "." || b == "." || a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Desktop) checkScope(ctx context.Context, ws *taskWorkspace, scope, exclude string, conflictOffset int) (agentapi.ScopeResult, error) {
 	planned := strings.Split(scope, "\n")
 	matches := []agentapi.ScopeMatch{}
 	add := func(id, kind, title, device string, claimed []string) {
@@ -40,7 +46,7 @@ func (d *Desktop) scopeMatches(ctx context.Context, ws *taskWorkspace, scope, ex
 	}
 	tasks, err := d.readProjectTasks(ws.entry, "working", ws.folder.ID)
 	if err != nil {
-		return nil, err
+		return agentapi.ScopeResult{}, err
 	}
 	for _, t := range tasks {
 		if t.ID != exclude && t.PrivateEdit && !t.Provisional {
@@ -49,14 +55,15 @@ func (d *Desktop) scopeMatches(ctx context.Context, ws *taskWorkspace, scope, ex
 	}
 	jobs, err := d.handoffSession(ws).List(ctx, handoff.Filter{})
 	if err != nil {
-		return nil, err
+		return agentapi.ScopeResult{}, err
 	}
 	for _, j := range jobs.Handoffs {
 		if j.Status == "requested" || j.Status == "working" || j.Status == "issue" {
 			add(j.ID, "handoff", j.Title, j.WorkerDevice, j.OutputPaths)
 		}
 	}
-	return matches, nil
+	known := d.conflictsForWorkspace(ws)
+	return agentapi.ScopeResult{Overlaps: matches, FileConflicts: known.inScope(planned, conflictOffset)}, nil
 }
 
 func (d *Desktop) agentCheckScope(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +72,7 @@ func (d *Desktop) agentCheckScope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in agentapi.CheckScope
-	if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &in) || (in.TaskID != "" && !projects.ValidID(in.TaskID)) {
+	if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &in) || in.ConflictOffset < 0 || (in.TaskID != "" && !projects.ValidID(in.TaskID)) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_task_scope")
 		return
 	}
@@ -74,23 +81,23 @@ func (d *Desktop) agentCheckScope(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_task_scope")
 		return
 	}
-	overlaps, err := d.scopeMatches(r.Context(), ws, scope, in.TaskID)
+	result, err := d.checkScope(r.Context(), ws, scope, in.TaskID, in.ConflictOffset)
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
 		return
 	}
-	writeAgentJSON(w, http.StatusOK, agentapi.ScopeResult{Overlaps: overlaps})
+	writeAgentJSON(w, http.StatusOK, result)
 }
 
 func (d *Desktop) writeTaskResult(w http.ResponseWriter, r *http.Request, status int, ws *taskWorkspace, t AgentTask) {
 	result := t.report(time.Now())
 	if ws != nil && r.Method == http.MethodPut && t.Status == "working" && !t.Provisional {
-		matches, err := d.scopeMatches(r.Context(), ws, t.Scope, t.ID)
+		scope, err := d.checkScope(r.Context(), ws, t.Scope, t.ID, 0)
 		if err != nil {
 			writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
 			return
 		}
-		result.Overlaps = matches
+		result.Overlaps, result.FileConflicts = scope.Overlaps, scope.FileConflicts
 	}
 	writeAgentJSON(w, status, result)
 }

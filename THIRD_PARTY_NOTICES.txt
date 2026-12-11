@@ -18,7 +18,7 @@ The local activity index uses modernc.org/sqlite v1.60.1 (BSD-3-Clause).
 The driver license and consolidated dependency notices are included in
 syncthing/LICENSE.txt in the application packages.
 
-Go runtime, standard library, golang.org/x/sys v0.48.0, golang.org/x/oauth2 v0.35.0, golang.org/x/sync v0.23.0 and golang.org/x/time v0.15.0
+Go runtime, standard library, golang.org/x/crypto v0.60.0, golang.org/x/net v0.64.0, golang.org/x/sys v0.50.0, golang.org/x/oauth2 v0.35.0, golang.org/x/sync v0.23.0 and golang.org/x/time v0.15.0
 ---------------------------------------------------------
 
 Copyright 2009 The Go Authors.

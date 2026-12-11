@@ -6,7 +6,7 @@ A project groups folders that the same devices can edit together. A project spac
 
 1. Select **New project**, choose a space, and enter a project name. To create a space, use the **+** next to **Project spaces** in the sidebar.
 2. Under **Folders to share**, select **Add folder**. Enter a folder name and select **Create new folder**, or select **Link existing folder** to share a folder from its current location.
-3. Add at least one folder, up to 12 per project, then select **Create project**. This computer is the project's **Manager** and can approve other devices. [Invite a device](sharing.md)
+3. Add at least one folder, up to 12 per project, then select **Create project**. Sync starts as soon as creation succeeds. This computer is the project's **Manager** and can approve other devices. [Invite a device](sharing.md)
 
 To migrate an older single-folder share, link the same working folder to a new project and approve the participating devices again.
 
@@ -41,16 +41,18 @@ Use the sidebar to switch projects. Select **Start sync** in each project you wa
 
 On Windows, select **Also move this PC’s project folder to the Recycle Bin** if you want to remove the managed copy too. Review the displayed path before confirming. Everything inside that directory goes into the Recycle Bin, including local edits. Folders linked from elsewhere on disk stay at their original locations.
 
-For a project already disconnected, choose **Clean up a disconnected copy** on the home screen and select its project directory inside the space. SyncWorking checks the local record and current sharing before offering to recycle it. For older copies it can also recognize the shared directories recorded in a previous sync profile.
+For a project already disconnected, choose **Clean up a disconnected copy** on the home screen and select its project directory inside the space. Syncworking checks the local record and current sharing before offering to recycle it. For older copies it can also recognize the shared directories recorded in a previous sync profile.
 
-If you join the project again with an invitation, SyncWorking downloads a fresh copy from the connected peer. If the former directory is in use, it creates a new project directory.
+If you join the project again with an invitation, Syncworking downloads a fresh copy from the connected peer. If the former directory is in use, it creates a new project directory.
 
-Windows can block moving a parent directory while an editor has a subdirectory open. SyncWorking first tries the whole folder, then recycles open branches separately when possible. If an item remains blocked, the dialog shows the path, the number of items already recycled and any apps identified. Save your work, close the affected folder in that app and select **Retry remaining items**. For recovery, restore the parent folder first and then any separately recycled branches to their original locations.
+Windows can block moving a parent directory while an editor has a subdirectory open. Syncworking first tries the whole folder, then recycles open branches separately when possible. If an item remains blocked, the dialog shows the path, the number of items already recycled and any apps identified. Save your work, close the affected folder in that app and select **Retry remaining items**. For recovery, restore the parent folder first and then any separately recycled branches to their original locations.
 
 ## Files excluded from sync
 
 Projects in a space have separate shared folders, members, task records and change histories. One project cannot register another project's local folder, a parent or a subfolder, including through a directory link. A local Git checkout assigned to a project is also reserved for that project. If an older catalog contains overlapping folders, remove the duplicate registration and choose separate folders before restarting sync.
 
-Each shared folder on each device has its own `.stignore`. Syncworking seeds it with common exclusions for local credentials (including both API tokens), tool caches and generated files. Add private paths and project-specific rules below those defaults in the local folder that needs them. Syncthing keeps this file local. Putting two projects in the same space does not propagate either folder's rules. [Default ignore template](../stignore.template) · [Syncthing ignore rules](https://docs.syncthing.net/users/ignoring.html)
+Each device keeps a separate `.stignore` in each shared folder. The first block protects local credentials, their editor backups, Git metadata and agent settings. Add folder-specific rules at the `Add project rules here` comment, before the optional defaults for caches and generated files. Syncthing uses the first matching rule. To include a file both ways, its path must be permitted on both devices. [Default ignore template](../stignore.template) · [Syncthing ignore rules](https://docs.syncthing.net/users/ignoring.html)
 
-Keep `.stignore` as a regular file. Syncworking preserves existing folder rules when it updates recognized defaults. For a custom file missing the defaults, put the template at the top, keep the folder's rules below it and start sync again.
+The defaults share the contents of tilde-suffixed directories such as Unity's `Dependencies~`, `Samples~` and `Documentation~`. Earlier exclusions still protect credentials and apply project rules inside those directories. Ordinary editor backups inside a tilde directory are part of its contents. A backup such as `notes.txt~` elsewhere stays local.
+
+On the next sync start with the updated app, Syncworking moves rules following a recognized older template into the project rules section. A project rule that explicitly excludes `*~` will still apply. For an unrecognized custom file, use the template as the layout and copy your rules into the marked section. Keep `.stignore` as a regular file.

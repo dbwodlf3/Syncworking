@@ -2,10 +2,33 @@ package desktop
 
 import (
 	"path/filepath"
+	"runtime"
 	"strconv"
 
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 )
+
+func (s *syncSession) hasSSHPairing(deviceID string) bool {
+	if s.projectID == "" || !deviceIDPattern.MatchString(deviceID) {
+		return false
+	}
+	var proof deviceSignature
+	ok, err := manifest.Read(filepath.Join(s.manifestDir, "ssh-pairing-"+deviceID+".json"), &proof)
+	data := []byte("Syncworking SSH pairing available v1\x00" + s.projectID + "\x00" + deviceID)
+	return ok && err == nil && proof.verify(deviceID, data)
+}
+
+func (s *syncSession) publishSSHPairing() error {
+	if runtime.GOOS != "windows" || s.hasSSHPairing(s.deviceID) {
+		return nil
+	}
+	var proof deviceSignature
+	data := []byte("Syncworking SSH pairing available v1\x00" + s.projectID + "\x00" + s.deviceID)
+	if err := proof.sign(filepath.Dir(s.manifestDir), s.deviceID, data); err != nil {
+		return err
+	}
+	return manifest.Write(filepath.Join(s.manifestDir, "ssh-pairing-"+s.deviceID+".json"), proof)
+}
 
 // This is the port observed at local setup. Reachability is checked from the
 // requesting device. No address, account, credential or command is published.

@@ -18,13 +18,16 @@ function peerRow(peer, action) {
   return item;
 }
 
-export function createProjectMembers({ revokeAccess, openDesktop, openShell }) {
+export function createProjectMembers({ revokeAccess, openDesktop, openShell, revokeShell }) {
   const settings = el('project-settings-dialog');
   let managedPeersKey = '';
   let peersKey = '';
 
   function memberRow(peer, projectID, desktopSupported, shellSupported) {
     const item = peerRow(peer);
+    if (projectID && shellSupported && peer.sshApproved) {
+      item.firstElementChild.append(button(t('sshRevoke'), () => revokeShell(projectID, peer.id, peerName(peer))));
+    }
     if (!projectID || !peer.connected || !peer.directLan) return item;
     const name = peerName(peer);
     if (desktopSupported) {
@@ -35,9 +38,9 @@ export function createProjectMembers({ revokeAccess, openDesktop, openShell }) {
       item.firstElementChild.append(open);
     }
     if (shellSupported) {
-      const shell = button(t('openPeerShell'), () => openShell(projectID, peer.id, name, peer.sshPort));
+      const shell = button(t(peer.sshRequest ? 'sshReview' : 'openPeerShell'), () => openShell(projectID, peer.id, name, peer.sshPort));
       shell.classList.add('peer-desktop-action');
-      shell.setAttribute('aria-label', t('namedPeerShell', { name }));
+      shell.setAttribute('aria-label', peer.sshRequest ? t('sshReview')+' · '+name : t('namedPeerShell', { name }));
       shell.setAttribute('aria-haspopup', 'dialog');
       item.firstElementChild.append(shell);
     }

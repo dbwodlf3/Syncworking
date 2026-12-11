@@ -26,7 +26,7 @@ binary=syncthing
 if [[ $os == windows ]]; then binary=syncthing.exe; fi
 mkdir "$stage/bin"
 CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -mod=readonly -buildvcs=false -trimpath -tags noupgrade \
-    -ldflags '-s -w -X github.com/syncthing/syncthing/lib/build.Version=v2.1.7+syncworking1' -o "$stage/bin/$binary" ./cmd/syncthing
+    -ldflags '-s -w -X github.com/syncthing/syncthing/lib/build.Version=v2.1.7+syncworking2' -o "$stage/bin/$binary" ./cmd/syncthing
 # Scan the actual target executable before adding it to a release.
 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -db "${GOVULNDB:-https://vuln.go.dev}" -mode binary "$stage/bin/$binary"
 cp "$stage/bin/$binary" "$out/$binary"
@@ -38,7 +38,7 @@ cp "$stage/bin/$binary" "$out/$binary"
 cp AUTHORS "$out/AUTHORS.txt"
 cp README.md "$out/README.txt"
 {
-    printf 'Syncthing %s, Syncworking build 1\nUpstream source: %s\n' "$version" "$source_url"
+    printf 'Syncthing %s, Syncworking build 2\nUpstream source: %s\n' "$version" "$source_url"
     printf 'Toolchain: %s. CGO_ENABLED=0, tag noupgrade. Dependency patch:\n\n' "$(go env GOVERSION)"
     cat "$patch_dir/syncthing-dependencies.patch"
 } > "$out/SOURCE.txt"

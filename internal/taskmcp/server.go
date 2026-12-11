@@ -31,42 +31,14 @@ func Run(ctx context.Context, args []string, version string) error {
 	if flags.NArg() != 0 || (*folderID != "" && (*manage || !projects.ValidID(projectID) || !projects.ValidFolderID(projectID, *folderID))) || (*hook != "" && (*manage || (*hook != "codex" && *hook != "claude"))) {
 		return errors.New("usage: mcp [-api-port PORT] [-state-dir DIRECTORY] [-claude-project] [-folder-id ID] [-manage | -task-hook codex|claude]")
 	}
-	if *state == "" {
-		config, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		*state = filepath.Join(config, "Syncworking")
-	}
-	if !filepath.IsAbs(*state) {
-		return errors.New("the state directory must be absolute")
-	}
-	var port int
-	var err error
-	if *portFlag != "" {
-		port, err = strconv.Atoi(*portFlag)
-	} else {
-		port, err = agentapi.Port(*state)
-	}
-	if err != nil || port < 1 || port > 65535 {
-		return errors.New("a valid local agent API port is required")
-	}
-	config, err := agentapi.ClientTLS(*state)
-	if err != nil {
-		return errors.New("cannot load the local API certificate; start the updated Syncworking instance and check the state directory")
-	}
 	filename := agentapi.TaskTokenFile
 	if *manage {
 		filename = agentapi.ManagementTokenFile
 	}
-	token, err := agentapi.ReadToken(*state, filename)
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("could not find the local agent API token; start Syncworking and check its state directory")
-	}
+	c, directory, err := localConnection(*state, *portFlag, filename)
 	if err != nil {
 		return err
 	}
-	c := newConnection(port, token, config)
 	c.expectedFolder = *folderID
 	c.clientName = "codex"
 	if *claudeProject {
@@ -75,23 +47,13 @@ func Run(ctx context.Context, args []string, version string) error {
 	defer c.client.CloseIdleConnections()
 	if *hook != "" {
 		c.clientName, c.contact = *hook, "hook"
-		return c.taskHook(ctx, *state, *hook, os.Stdin, os.Stdout)
+		return c.taskHook(ctx, directory, *hook, os.Stdin, os.Stdout)
 	}
 	if version == "" {
 		version = "dev"
 	}
 	if *manage {
-		var caps struct {
-			CanManage       *bool `json:"can_manage_projects"`
-			OpenPeerDesktop bool  `json:"can_open_peer_desktop"`
-		}
-		if err := c.do(ctx, "GET", "/projects", nil, "", nil, &caps); err != nil {
-			return err
-		}
-		if caps.CanManage == nil {
-			return errors.New("update the running Syncworking instance to a version with the project API")
-		}
-		return c.projectServer(version, *caps.CanManage, caps.OpenPeerDesktop).Run(ctx, &mcp.StdioTransport{})
+		return c.runProjectServer(ctx, version)
 	}
 	if *claudeProject {
 		c.workspace = os.Getenv("CLAUDE_PROJECT_DIR")
@@ -104,20 +66,41 @@ func Run(ctx context.Context, args []string, version string) error {
 	if err := c.bind(ctx); err != nil {
 		return err
 	}
-	server := c.server(version)
-	if c.expectedFolder != "" && c.folderPeerDesktop {
-		// The installed folder connector may launch the local paired viewer.
-		// Its reporting tools continue to use the task credential.
-		if token, err := agentapi.ReadToken(*state, agentapi.ManagementTokenFile); err == nil {
-			viewer := *c
-			viewer.token = token
-			addFolderTool[agentapi.PeerSSH, agentapi.PeerSSHStatus](server, &viewer, "ssh", "check_peer_ssh",
-				"Check the SSH response from the selected direct LAN device in list_peer_desktops before using native SSH. Returns the live address, port, port source and status.", true)
-			addFolderTool[struct{}, agentapi.DesktopPeers](server, &viewer, "desktop", "list_peer_desktops",
-				"Find the named PC for desktop work. Lists approved devices on a live direct LAN connection in this project, including PCs with no worker offer or AI session.", true)
-			addFolderTool[agentapi.FolderPeerDesktop, agentapi.PeerDesktopWindow](server, &viewer, "desktop", "open_peer_desktop",
-				"Open or reuse the paired Moonlight desktop for the PC selected in list_peer_desktops. Omit if_ready for a specifically requested PC. Use if_ready=true for a spare PC chosen from list_workers. Operate its apps with your local computer-use tool using the returned pid.", false)
-		}
-	}
+	server := c.server(version, c.peerConnection(directory))
 	return server.Run(ctx, &mcp.StdioTransport{})
+}
+
+func localConnection(state, portFlag, filename string) (*connection, string, error) {
+	if state == "" {
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return nil, "", err
+		}
+		state = filepath.Join(config, "Syncworking")
+	}
+	if !filepath.IsAbs(state) {
+		return nil, "", errors.New("the state directory must be absolute")
+	}
+	var port int
+	var err error
+	if portFlag != "" {
+		port, err = strconv.Atoi(portFlag)
+	} else {
+		port, err = agentapi.Port(state)
+	}
+	if err != nil || port < 1 || port > 65535 {
+		return nil, "", errors.New("a valid local agent API port is required")
+	}
+	config, err := agentapi.ClientTLS(state)
+	if err != nil {
+		return nil, "", errors.New("cannot load the local API certificate; start the updated Syncworking instance and check the state directory")
+	}
+	token, err := agentapi.ReadToken(state, filename)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", errors.New("could not find the local agent API token; start Syncworking and check its state directory")
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return newConnection(port, token, config), state, nil
 }

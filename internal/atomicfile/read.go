@@ -10,28 +10,29 @@ import (
 // ReadRegular bounds the read even if the file grows. Reject links and files
 // that were replaced between selecting the directory entry and opening it.
 func ReadRegular(path string, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, errors.New("expected a regular file within the size limit")
-	}
-	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
+	defer root.Close()
+	data, _, err := ReadRegularAt(root, filepath.Base(path), limit)
+	return data, err
+}
+
+// ReadRegularAt returns the identity checked during the read so callers can
+// detect a replacement before an update.
+func ReadRegularAt(root *os.Root, name string, limit int64) ([]byte, os.FileInfo, error) {
+	file, info, err := OpenRegular(root, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !os.SameFile(info, opened) || !opened.Mode().IsRegular() || opened.Size() > limit {
-		return nil, errors.New("file changed while opening it")
+	if info.Size() > limit {
+		return nil, nil, errors.New("file exceeds the size limit")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if int64(len(data)) > limit {
-		return nil, errors.New("file exceeds the size limit")
+		return nil, nil, errors.New("file exceeds the size limit")
 	}
-	return data, err
+	return data, info, err
 }

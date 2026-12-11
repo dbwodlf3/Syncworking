@@ -123,6 +123,10 @@ func TestMCPPeerDesktop(t *testing.T) {
 	folder := entry.Project.Folders[0].ID
 	folderDir := entry.Project.Folders[0].Path
 	folderClient := mcpSession(t, d, folderDir, "-folder-id", folder)
+	if steps := folderClient.InitializeResult().Instructions; !strings.Contains(steps, "open_peer_desktop") ||
+		strings.Contains(steps, "get_peer_git_status") != d.supportsPeerSSH() {
+		t.Fatal("installed connector guidance does not match its peer tools")
+	}
 	var desktops agentapi.DesktopPeers
 	mcpCall(t, folderClient, "list_peer_desktops", struct{}{}, &desktops)
 	if len(desktops.Peers) != 1 || desktops.Peers[0].DeviceID != device || desktops.Peers[0].Name != "Studio" {

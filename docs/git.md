@@ -6,7 +6,7 @@ A Git remote lets one computer push commits and another pull them later, even if
 
 The default sync rules exclude `.git`. Git writes commit objects before moving branch references and keeps a staging index for each checkout. File sync could deliver a reference before its object or overwrite another PC's staging index. For example, when you save a file on PC A, the edit can arrive on PC B through Syncworking. Once A commits and pushes the change, B can also fetch that commit from the remote.
 
-A PC used only for editing can work with the files as they arrive. If it also needs Git history, use its existing checkout of the team repository. If it only has the received files, clone the agreed remote into a new directory outside the shared folder. Use that checkout for Git and bring over only the edits you intend to commit.
+A PC used only for editing can work with the files as they arrive. If it also needs Git history, use its existing checkout of the team repository. If it only has the received files, clone the agreed remote into a new directory outside the shared folder. Use that checkout for Git and bring over only the edits you intend to commit. The Windows peer command `ssh git-status` checks the registered shared folder on the other PC. If Git returns exit code 128, read its diagnostic and check whether that folder belongs to a checkout. [Peer Git status](installation.md#connect-to-a-peer-over-ssh)
 
 ## Decide who creates commits
 

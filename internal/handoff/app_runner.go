@@ -156,18 +156,12 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 		return err
 	}
 	defer os.RemoveAll(dir)
-	work, err := os.OpenRoot(dir)
+	workspace, err := s.openProgramWorkspace(dir, p)
 	if err != nil {
 		return err
 	}
-	defer work.Close()
-	share, err := os.OpenRoot(s.root)
-	if err != nil {
-		return err
-	}
-	defer share.Close()
-	buf := make([]byte, 256<<10)
-	if issue, err := stageProgramInputs(ctx, share, work, p, job.Inputs, buf); err != nil {
+	defer workspace.close()
+	if issue, err := workspace.stageInputs(ctx, job.Inputs); err != nil {
 		return err
 	} else if issue != "" {
 		return report("issue", issue)
@@ -279,7 +273,7 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 			run, stop := context.WithTimeout(live, timeout)
 			result, names := app.run(run, next.App.Script)
 			if run.Err() == nil && len(names) > 0 {
-				result.Outputs, err = s.publishProgramFiles(run, p, share, work, s.stepID(job.ID, next.App.Sequence), names, buf)
+				result.Outputs, err = workspace.publish(run, s.stepID(job.ID, next.App.Sequence), names)
 				if errors.Is(err, errProgramWithdrawn) {
 					cancel(err)
 				} else if err != nil {

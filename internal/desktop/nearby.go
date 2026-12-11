@@ -72,7 +72,7 @@ type nearbyDiscovery struct {
 
 func newNearbyDiscovery(root string) (*nearbyDiscovery, error) {
 	path := filepath.Join(root, "nearby-key")
-	seed, err := os.ReadFile(path)
+	seed, err := atomicfile.ReadRegular(path, ed25519.SeedSize)
 	if os.IsNotExist(err) {
 		_, key, keyErr := ed25519.GenerateKey(nil)
 		if keyErr != nil {
@@ -81,7 +81,7 @@ func newNearbyDiscovery(root string) (*nearbyDiscovery, error) {
 		if err = publishNearbyKey(path, key.Seed()); err != nil {
 			return nil, err
 		}
-		seed, err = os.ReadFile(path)
+		seed, err = atomicfile.ReadRegular(path, ed25519.SeedSize)
 	}
 	if err != nil {
 		return nil, err
@@ -148,17 +148,8 @@ func (d *nearbyDiscovery) setName(input string) error {
 
 // Publish a complete identity without replacing one created by another instance.
 func publishNearbyKey(path string, seed []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".nearby-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(seed)
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return err
-	}
-	err = os.Link(tmp.Name(), path)
-	if os.IsExist(err) {
+	err := atomicfile.Create(path, seed)
+	if errors.Is(err, os.ErrExist) {
 		return nil
 	}
 	return err

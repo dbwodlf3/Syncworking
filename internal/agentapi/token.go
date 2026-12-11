@@ -44,17 +44,10 @@ func LoadOrCreateToken(dir, filename string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, filename)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		return ReadToken(dir, filename)
-	}
-	if err != nil {
-		return "", err
-	}
 	token = hex.EncodeToString(key[:])
-	_, writeErr := file.WriteString(token + "\n")
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		_ = os.Remove(path)
+	if err := atomicfile.Create(path, []byte(token+"\n")); errors.Is(err, os.ErrExist) {
+		return ReadToken(dir, filename)
+	} else if err != nil {
 		return "", err
 	}
 	return token, nil

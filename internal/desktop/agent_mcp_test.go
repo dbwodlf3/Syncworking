@@ -169,11 +169,17 @@ func TestMCPFolderScope(t *testing.T) {
 	}
 	a := mcpSession(t, d, dir)
 	b := mcpSession(t, d, sibling.Path, "-claude-project")
+	inboxPath := "/api/v1/projects/" + entry.ID + "/folders/" + folder.ID + "/inbox?workspace="
+	taskRequest(t, d, "GET", inboxPath+url.QueryEscape(dir), nil, 200, nil)
+	taskRequest(t, d, "GET", inboxPath+url.QueryEscape(sibling.Path), nil, 403, nil)
 	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, ".git") || !strings.Contains(instructions, "git pull --ff-only") {
 		t.Fatal("folder MCP session is missing the per-PC Git guidance")
 	}
 	if instructions := a.InitializeResult().Instructions; !strings.Contains(instructions, "ready_remote_only=true") || !strings.Contains(instructions, "no_remote_ai=true") {
 		t.Fatal("folder MCP session is missing discovery for work driven by this agent")
+	}
+	if instructions := a.InitializeResult().Instructions; strings.Contains(instructions, "open_peer_desktop") || strings.Contains(instructions, "request_peer_ssh") {
+		t.Fatal("ordinary folder connection advertised unavailable peer tools")
 	}
 	tools, err := a.ListTools(t.Context(), nil)
 	if err != nil {
@@ -184,7 +190,7 @@ func TestMCPFolderScope(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,check_work_scope,complete_task,get_app_session,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,open_app_session,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
+	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,check_work_scope,compare_workspace_conflict,complete_task,get_app_session,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,open_app_session,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
 		t.Fatal(names)
 	}
 	key := strings.Repeat("3", 32)

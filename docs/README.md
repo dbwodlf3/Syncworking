@@ -1,17 +1,25 @@
 # Syncworking documentation
 
-## User guides
+## Set up a project
 
-- [Set up Syncworking and Git for the AI agents in your project](../INSTALL.README.md)
-- [Install and update Syncworking](installation.md)
-- [Deploy headless Linux agents on a private network](linux-agents.md)
-- [Create a project and organize its folders](projects.md)
-- [Invite devices and manage access](sharing.md)
-- [Review file activity and compare conflicts](file-activity-and-conflicts.md)
-- [Share commits through a Git remote](git.md)
-- [Delegate a compute job and verify its result](agent-handoffs.md)
+| Task | Guide |
+| --- | --- |
+| Install a desktop app or update the Windows app | [Installation and updates](installation.md) |
+| Enroll a Linux VM, server or container | [Headless Linux agents](linux-agents.md) |
+| Create a project, link a folder, or disconnect a copy | [Projects and folders](projects.md) |
+| Invite a PC, verify its identity, or revoke access | [Sharing and LAN ports](sharing.md) |
+| Connect Codex or Claude Code and choose who commits | [Project setup for AI agents](../INSTALL.README.md) |
 
-## Developer guides
+## Work together
 
-- [Local agent API for shared tasks and file conflicts](agent-api.md)
-- [Build from source and publish release packages](build-and-release.md)
+| Task | Guide |
+| --- | --- |
+| Inspect a changed file or compare two conflict copies | [File activity and conflicts](file-activity-and-conflicts.md) |
+| Receive a teammate’s commits alongside synced edits | [Git on each PC](git.md) |
+| Open a terminal or inspect Git status on a Windows peer | [SSH pairing and sign-in](installation.md#connect-to-a-peer-over-ssh) |
+| View a paired desktop, delegate a batch job, or verify a result | [Desktop sharing and compute handoffs](agent-handoffs.md) |
+
+## Development
+
+- [Local agent API](agent-api.md) covers credentials, folder and project scope, HTTP routes and MCP tools.
+- [Build and release](build-and-release.md) covers the module layout, test commands, Windows installer and Linux agent archives.
