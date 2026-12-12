@@ -35,7 +35,7 @@ type ReviewPacket struct {
 
 func (p LocalService) key(folderID, secret string) string {
 	if p.Program != nil {
-		return manifest.ScopedID("program-"+p.Program.identity, folderID, secret)
+		return programKey(folderID, secret, p.Program.identity)
 	}
 	return manifest.ScopedID("local-service-"+p.Kind+"-"+p.Name, folderID, secret)
 }
@@ -53,7 +53,7 @@ func (s *Session) OfferLocal(secret string, p LocalService) (Worker, error) {
 			w.Files = &p.Program.ProgramFiles
 		}
 	}
-	return s.offer(key, w)
+	return s.offer(key, w, p.Program)
 }
 
 const reviewLimit = 64 << 10
@@ -128,6 +128,17 @@ func (s *Session) examine(ctx context.Context, job Job, p LocalService) (*Eviden
 	return evidence, note, nil
 }
 
+func (d Detail) retryIssue(now time.Time) bool {
+	if d.Report.Note == waitingInputs || (d.Report.Note == providerUnavailable && now.Sub(d.Report.UpdatedAt) >= 5*time.Minute) {
+		return true
+	}
+	if seen := d.Report.ObservedReplyRevision; seen != nil {
+		return d.Request.ReplyRevision > *seen
+	}
+	// Only legacy reports need a comparison across the two PCs' clocks.
+	return d.Request.RepliedAt != nil && d.Request.RepliedAt.After(d.Report.UpdatedAt)
+}
+
 // Receive resumes a nonterminal request from its persisted revision. Issues
 // with the evidence wait for a clarification. A provider outage retries.
 func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id string) error {
@@ -139,14 +150,14 @@ func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id
 	if p.Program != nil && p.Program.Adapter != "" {
 		return s.receiveApp(ctx, key, p, d)
 	}
-	if d.Report.Status == "issue" && d.Report.Note != waitingInputs && (d.Request.RepliedAt == nil || !d.Request.RepliedAt.After(d.Report.UpdatedAt)) &&
-		(d.Report.Note != providerUnavailable || time.Since(d.Report.UpdatedAt) < 5*time.Minute) {
+	if d.Report.Status == "issue" && !d.retryIssue(time.Now()) {
 		return nil
 	}
 	if p.Program != nil {
 		return s.receiveProgram(ctx, key, p, d)
 	}
-	progress := Progress{ID: id, WorkerKey: key, Revision: d.Report.Revision, Status: "working", Note: "Received on the assigned PC. Checking the declared inputs."}
+	progress := Progress{ID: id, WorkerKey: key, Revision: d.Report.Revision, observedReply: &d.Request.ReplyRevision,
+		Status: "working", Note: "Received on the assigned PC. Checking the declared inputs."}
 	remaining := int64(reviewLimit)
 	for _, f := range d.Request.Inputs {
 		if (p.Kind == Review && f.Bytes > remaining) || (d.Request.ExpectedPNG != nil && f.Bytes > pngLimit) {

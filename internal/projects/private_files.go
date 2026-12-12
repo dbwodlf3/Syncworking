@@ -13,7 +13,8 @@ func IsPrivateName(name string) bool {
 	base, _, _ := strings.Cut(name, "~")
 	switch base {
 	case ".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json",
-		".aws", ".ssh", ".gnupg", "secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
+		".aws", ".ssh", ".gnupg", ".docker", ".kube", ".npmrc", ".pypirc",
+		"secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
 		"credentials.json", "export_credentials.cfg", "agent-api-token", "agent-api-management-token",
 		"control-key", "nearby-key", "receiver-secret", "task-hooks", "task-writer.json", "agent-connections", "agent-api-port",
 		"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".htpasswd":
@@ -31,6 +32,6 @@ func IsPrivateName(name string) bool {
 }
 
 var privateFilePatterns = []string{
-	".env.*", "*.env", "*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
+	".env.*", "*.env", "*.key", "*.pem", "*.ppk", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
 	"*.htpasswd", "*.local", "*.local.*", "client_secret*.json", "*service-account*.json", ".claude.json.*",
 }

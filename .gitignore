@@ -35,6 +35,11 @@ Thumbs.db
 .aws/
 .ssh/
 .gnupg/
+.npmrc
+.pypirc
+.docker/
+.kube/
+*.ppk
 secrets/
 .netrc
 _netrc

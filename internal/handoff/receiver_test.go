@@ -223,3 +223,109 @@ func TestDeliveryWaitsForRequesterCopy(t *testing.T) {
 		t.Fatal(d.Delivery, err)
 	}
 }
+
+func TestIssueRetriesTrackRepliesAcrossClockSkew(t *testing.T) {
+	ctx := t.Context()
+	a, b := testPeer(t, "sender"), testPeer(t, "receiver")
+	service := LocalService{Name: "reviewer", Kind: Review, Capabilities: "Review", Indexed: func(File) bool { return true }}
+	worker, err := b.OfferLocal("B", service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyRecord(t, b, a, "worker", worker.ID)
+	for _, side := range []*Session{a, b} {
+		writeInput(t, side, "notes.md", []byte("notes"))
+	}
+	in := Request{RequestKey: strings.Repeat("c", 32), Agent: "A", Title: "Review", Instructions: "Review notes",
+		Requirements: "Text", Service: Review, InputPaths: []string{"notes.md"}}
+	job, err := a.Request(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyRecord(t, a, b, "request", job.ID)
+	reply := func(revision uint64, note string, skew time.Duration) {
+		t.Helper()
+		if _, err := a.Reply(ctx, Reply{RequestKey: in.RequestKey, Revision: revision, Note: note}); err != nil {
+			t.Fatal(err)
+		}
+		request, err := a.job(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(skew)
+		request.Value.RepliedAt = &at
+		if err := saveRecord(b, "request", job.ID, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls int
+	service.Review = func(_ context.Context, packet ReviewPacket) (string, error) {
+		calls++
+		if calls == 1 {
+			// A reply can arrive while the previous review is still running.
+			reply(0, "First clarification", -time.Hour)
+		} else if calls == 2 && !strings.Contains(packet.Question, "First clarification") {
+			t.Fatal("the review omitted the new clarification")
+		}
+		return "", nil // Provider unavailable.
+	}
+	receive := func(wantCalls int, seen uint64) Detail {
+		t.Helper()
+		if err := b.Receive(ctx, "B", service, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		d, err := b.detail(job.ID)
+		if err != nil || calls != wantCalls || d.Report.Note != providerUnavailable ||
+			d.Report.ObservedReplyRevision == nil || *d.Report.ObservedReplyRevision != seen {
+			t.Fatalf("calls = %d, report = %+v, error = %v", calls, d.Report, err)
+		}
+		return d
+	}
+	receive(1, 0)
+	receive(2, 1) // A clock behind the receiver cannot hide a new reply.
+	reply(1, "Another clarification", time.Hour)
+	receive(3, 2)
+	d := receive(3, 2) // A clock ahead cannot bypass the provider backoff.
+	if !d.retryIssue(d.Report.UpdatedAt.Add(5 * time.Minute)) {
+		t.Fatal("the receiver never retried a provider outage")
+	}
+	d.Report.ObservedReplyRevision = nil // Legacy report.
+	if !d.retryIssue(d.Report.UpdatedAt) {
+		t.Fatal("a reply to a legacy issue was ignored")
+	}
+}
+
+func TestRepeatedIssueAcknowledgesEachReplyOnce(t *testing.T) {
+	a, b := testPeer(t, "sender"), testPeer(t, "receiver")
+	ctx := t.Context()
+	service := LocalService{Name: "reviewer", Kind: Review, Capabilities: "Review"}
+	worker, err := b.OfferLocal("B", service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyRecord(t, b, a, "worker", worker.ID)
+	writeInput(t, a, "notes.md", make([]byte, reviewLimit+1))
+	in := Request{RequestKey: strings.Repeat("d", 32), Agent: "A", Title: "Review", Instructions: "Review notes",
+		Requirements: "Text", Service: Review, InputPaths: []string{"notes.md"}}
+	job, err := a.Request(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyRecord(t, a, b, "request", job.ID)
+	if err := b.Receive(ctx, "B", service, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Reply(ctx, Reply{RequestKey: in.RequestKey, Note: "Retry please"}); err != nil {
+		t.Fatal(err)
+	}
+	copyRecord(t, a, b, "request", job.ID)
+	for range 2 {
+		if err := b.Receive(ctx, "B", service, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := b.detail(job.ID)
+	if err != nil || d.Report.Status != "issue" || d.Report.Revision != 2 || d.retryIssue(time.Now()) {
+		t.Fatalf("repeated issue was not acknowledged exactly once: %+v, %v", d.Report, err)
+	}
+}

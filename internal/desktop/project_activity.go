@@ -6,12 +6,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -48,10 +48,22 @@ func (d *Desktop) activityDeviceName() string {
 	return name
 }
 
+// History outlives individual sync rules. Apply the local-only name policy
+// independently of the reporting device's ignore file, including during replay.
+func validActivityPath(name string) bool {
+	if name == "." || len(name) > 8192 || !fs.ValidPath(name) || strings.ContainsAny(name, "\x00\\") {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if projects.IsPrivateName(part) || conflicts.IsCopyName(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func (file ActivityFile) valid(projectID string) bool {
-	return projects.ValidFolderID(projectID, file.FolderID) && !file.Time.IsZero() &&
-		file.Path != "." && len(file.Path) <= 8192 && fs.ValidPath(file.Path) &&
-		!strings.ContainsRune(file.Path, 0) && !conflicts.IsCopyName(path.Base(file.Path))
+	return projects.ValidFolderID(projectID, file.FolderID) && !file.Time.IsZero() && validActivityPath(file.Path)
 }
 
 func (d *Desktop) ProjectActivity(id string, days int) ([]ProjectContributor, error) {
@@ -117,24 +129,16 @@ func visitProjectActivity(manifestDir, projectID, deviceID string, since time.Ti
 
 func readActivityBatch(root *os.Root, projectID, name, device string) (ProjectContributor, error) {
 	var empty ProjectContributor
-	info, err := root.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return empty, nil
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > activityBatchLimit {
-		return empty, err
-	}
-	f, err := root.Open(name)
-	if errors.Is(err, os.ErrNotExist) {
+	f, info, err := atomicfile.OpenRegular(root, name)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
 		return empty, nil
 	}
 	if err != nil {
 		return empty, err
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(opened, info) {
-		return empty, err
+	if info.Size() > activityBatchLimit {
+		return empty, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(f, activityBatchLimit+1))
 	if err != nil || len(data) > activityBatchLimit {

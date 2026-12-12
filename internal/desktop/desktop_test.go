@@ -369,33 +369,44 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 		_, err := os.Stat(filepath.Join(secondGuest.Entry.Project.Folders[0].Path, "other.txt"))
 		return err == nil
 	})
-	t.Run("disconnect and recycle just the receiving PC", func(t *testing.T) {
-		if !recycle.Supported || os.Getenv("SYNCWORKING_TEST_RECYCLEBIN") != "1" {
-			t.Skip("opt in to the Windows Recycle Bin")
-		}
+	t.Run("disconnect and rejoin just the receiving PC", func(t *testing.T) {
+		useRecycleBin := recycle.Supported && os.Getenv("SYNCWORKING_TEST_RECYCLEBIN") == "1"
 		copy, err := guest.ProjectLocalCopy(secondGuestID)
-		if err != nil || copy.Path == "" {
+		if err != nil || (useRecycleBin && copy.Path == "") {
 			t.Fatal(copy, err)
 		}
 		if err := guest.RemoveProject(secondGuestID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(secondGuest.Entry.Project.Folders[0].Path, "other.txt")); err != nil {
+		oldFolder := secondGuest.Entry.Project.Folders[0].Path
+		if _, err := os.Stat(filepath.Join(oldFolder, "other.txt")); err != nil {
 			t.Fatal(err)
 		}
-		moved, err := guest.RecycleLocalCopy(copy)
-		if err != nil || moved.Moved == 0 || moved.BlockedPath != "" {
-			t.Fatal(moved, err)
-		}
-		if _, err := os.Stat(copy.Path); !os.IsNotExist(err) {
-			t.Fatalf("receiver copy still exists: %v", err)
+		if useRecycleBin {
+			moved, err := guest.RecycleLocalCopy(copy)
+			if err != nil || moved.Moved == 0 || moved.BlockedPath != "" {
+				t.Fatal(moved, err)
+			}
+			if _, err := os.Stat(copy.Path); !os.IsNotExist(err) {
+				t.Fatalf("receiver copy still exists: %v", err)
+			}
+		} else {
+			// Exercise re-enrollment on every builder without using a real
+			// desktop Recycle Bin. Keep the old copy in the test directory.
+			root, err := os.OpenRoot(guest.joinRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if err := root.Rename(secondGuest.Entry.StorageDirectory, "disconnected"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		remote, err := host.Status(secondID)
 		if err != nil || !remote.Sync.Running || !hasFile(filepath.Join(secondPath, "other.txt"), "second remains connected") {
 			t.Fatalf("other device's project changed: %v", err)
 		}
 		// Another project can claim the vacated location before the guest rejoins.
-		oldFolder := secondGuest.Entry.Project.Folders[0].Path
 		marker := filepath.Join(oldFolder, ".stfolder")
 		if err := os.MkdirAll(marker, 0700); err != nil {
 			t.Fatal(err)

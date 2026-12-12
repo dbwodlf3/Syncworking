@@ -24,6 +24,8 @@ Place the Syncthing 2.x executable in a `syncthing/` directory next to the built
 
 ### Tests
 
+Run `node --test tests/frontend.test.mjs` with Node.js 22.7 or later to check project filtering, status, translations and control references. The browser smoke test, `node tests/desktop-ui.cjs`, uses an installed Playwright package and Chrome. It simulates the Wails bridge and exercises the four languages at the default and minimum window sizes without touching a desktop profile. Set `UI_BROWSER` to a different installed Chromium channel or `UI_SCREENSHOTS` to an output directory to save screenshots.
+
 Run `go test -mod=readonly ./...` from the repository root. On Windows use a normal local temporary directory for `TEMP` and `TMP`. The suite exercises hard links, directory renames, loopback sockets and a helper process that restarts the test executable. To include the Syncthing integration tests, set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Syncthing 2.x executable and run `go test -v ./...`.
 
 To exercise registered programs on two local peers, run `go test -v -run '^TestRegisteredProgramsAcrossPeers$' ./internal/desktop` with the same Syncthing setting. Set `SYNCWORKING_TEST_BLENDER` to an installed Blender executable to render and verify a CPU frame. Set `SYNCWORKING_TEST_CYCLES_GPU` to the installed Cycles GPU backend, such as `CUDA`, to render and verify a second frame.
@@ -51,7 +53,7 @@ To build a portable release archive, run `bash packaging/linux/build-agent.sh v1
 | `internal/lan`, `internal/gitrepo` and `internal/recycle` | Discover LAN peers, exchange Git commits and move disconnected local copies to the Windows Recycle Bin |
 | `internal/process` and `internal/update` | Run native processes and verify, stage and apply executable updates |
 
-`frontend/app.js` connects navigation, project polling and user actions. The folder views, add-folder dialog and notices each own their DOM state. The activity, agent and peer message catalogs feed the shared translator in `frontend/i18n.js`. On the Go side, `activity_audit.go` consumes complete Syncthing events, `activity_publication.go` persists the signed batch and cursor, and `project_activity.go` reads the shared history. Both app sessions and batch programs use `internal/handoff/program_workspace.go` for input staging and output publication.
+`frontend/app.js` connects navigation, project polling and user actions. Home and the sidebar share the project list model in `frontend/project.js`. The folder views, add-folder dialog and notices each own their DOM state. The activity, agent and peer message catalogs feed the shared translator in `frontend/i18n.js`. On the Go side, `activity_audit.go` consumes complete Syncthing events, `activity_publication.go` persists the signed batch and cursor, and `project_activity.go` reads the shared history. Both app sessions and batch programs use `internal/handoff/program_workspace.go` for input staging and output publication.
 
 ## Build a Windows installer
 

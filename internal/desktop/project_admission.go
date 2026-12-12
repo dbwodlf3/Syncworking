@@ -13,12 +13,11 @@ import (
 )
 
 type pendingJoin struct {
-	code             connectionCode
-	deviceID         string
-	name             string
-	spaceID          string
-	storageDirectory string
-	binary           string
+	code     connectionCode
+	deviceID string
+	name     string
+	spaceID  string
+	binary   string
 }
 
 func (app *App) CreateCode(host string) (InvitationResult, error) {
@@ -108,7 +107,7 @@ func (app *App) joinInSpace(spaceID string, code connectionCode, binary string) 
 	}
 	app.waiting = &pendingJoin{code: code, deviceID: status.DeviceID, name: app.engine.localDeviceName(), spaceID: spaceID, binary: binary}
 	result, err := app.checkJoin()
-	if err != nil {
+	if err != nil && (app.waiting != nil || app.active != nil) {
 		app.stopLocked()
 	}
 	return result, err
@@ -145,7 +144,7 @@ func (app *App) checkJoin() (DesktopState, error) {
 	entry, err := app.store.Read(id)
 	newRegistration := os.IsNotExist(err)
 	if newRegistration {
-		entry = projects.Entry{ID: id, SpaceID: waiting.spaceID, StorageDirectory: waiting.storageDirectory, Role: "guest", HostID: code.DeviceID}
+		entry = projects.Entry{ID: id, SpaceID: waiting.spaceID, Role: "guest", HostID: code.DeviceID}
 	} else if err != nil {
 		return DesktopState{}, err
 	} else if entry.Project.Label() != manifest.Label() {
@@ -153,29 +152,36 @@ func (app *App) checkJoin() (DesktopState, error) {
 	}
 	previous := entry.Project
 	entry.Project = *manifest
-	err = app.store.AssignReceivedFolders(&entry, previous.Folders)
-	waiting.storageDirectory = entry.StorageDirectory
-	if err != nil {
+	if err := app.pendingStorage.Assign(app.store, &entry, previous.Folders); err != nil {
 		return DesktopState{}, err
 	}
 	if err := app.store.CheckFolderOwnership(entry.ID, entry.Project.Folders); err != nil {
 		return DesktopState{}, err
 	}
-	if err := app.engine.configureFolders(entry.Project, newRegistration); err != nil {
-		return DesktopState{}, err
-	}
-	if _, err := app.engine.pair(code.DeviceID, net.JoinHostPort(code.Host, strconv.Itoa(code.SyncPort))); err != nil {
-		return DesktopState{}, err
-	}
-	if err := app.store.SaveReceived(&entry); err != nil {
+	if err := app.registerGuest(&entry, code, newRegistration); err != nil {
+		// Polling can retry admission before engine configuration. Once the
+		// engine might be sharing unsaved paths, stop it before releasing
+		// the ownership lock so no other project can claim a live folder.
+		app.stopLocked()
 		return DesktopState{}, err
 	}
 	app.active, app.waiting = &entry, nil
+	app.pendingStorage = projects.PendingStorage{}
 	state, err := app.state()
 	if err == nil && state.Entry != nil && state.Sync.Running && app.onProjectJoined != nil {
 		app.onProjectJoined(state.Entry.ID, waiting.binary)
 	}
 	return state, err
+}
+
+func (app *App) registerGuest(entry *projects.Entry, code connectionCode, newRegistration bool) error {
+	if err := app.engine.configureFolders(entry.Project, newRegistration); err != nil {
+		return err
+	}
+	if err := app.engine.pair(code.DeviceID, net.JoinHostPort(code.Host, strconv.Itoa(code.SyncPort))); err != nil {
+		return err
+	}
+	return app.store.SaveReceived(entry)
 }
 
 func (ws *App) updateInvitation(project projects.Project) {

@@ -23,6 +23,10 @@ func TestActivityScanResumesAtLastCompleteRecord(t *testing.T) {
 		change,                      // The initial inventory is not a published edit.
 		fmt.Sprintf(`{"Type":"StateChanged","Data":{"Folder":%q,"From":"scanning","To":"idle"}}`, folder),
 		fmt.Sprintf(`{"Type":"LocalIndexUpdated","Data":{"Folder":%q,"Sequence":42}}`, folder),
+		strings.Replace(change, "notes.txt", "nested/.CoDeX/config.toml", 1),
+		strings.Replace(change, "notes.txt", "project/.env.production", 1),
+		strings.Replace(change, "notes.txt", "credentials.json~", 1),
+		strings.Replace(change, "notes.txt", "notes.sync-conflict-20261204-101000-AAAAAAA.txt", 1),
 		"",
 	}, "\n")
 

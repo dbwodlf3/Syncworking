@@ -49,6 +49,14 @@ client_secret*.json{,~*}
 *service-account*.json{,~*}
 secrets{,~*}
 
+// Package credentials, container profiles and local overrides.
+.npmrc{,~*}
+.pypirc{,~*}
+.docker{,~*}
+.kube{,~*}
+*.ppk{,~*}
+*.local.*
+
 // Add project rules here, before the optional defaults below.
 
 // Local tools, caches, and generated output.

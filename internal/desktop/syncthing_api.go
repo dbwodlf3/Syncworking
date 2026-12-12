@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -77,8 +79,9 @@ func (session *syncSession) api(method, endpoint string, data, output any) error
 	}
 	defer response.Body.Close()
 	if response.StatusCode/100 != 2 {
-		message, _ := io.ReadAll(io.LimitReader(response.Body, 256))
-		return fmt.Errorf("Syncthing API %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+		// Engine errors may echo configuration, including control credentials.
+		// Only return a locally generated description to the UI and API clients.
+		return fmt.Errorf("Syncthing API %d: %s", response.StatusCode, http.StatusText(response.StatusCode))
 	}
 	if output == nil {
 		return nil
@@ -207,59 +210,86 @@ func (session *syncSession) peers(local []lan.Address) ([]Peer, error) {
 	return peers, nil
 }
 
-func (engine *syncEngine) pair(id, address string) (SyncStatus, error) {
+func (engine *syncEngine) pair(id, address string) error {
 	return engine.pairFor(nil, id, address)
 }
 
-func (engine *syncEngine) pairFor(expected *syncSession, id, address string) (SyncStatus, error) {
+func (engine *syncEngine) pairFor(expected *syncSession, id, address string) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	session := engine.active
 	if session == nil || (expected != nil && session != expected) {
-		return SyncStatus{}, errors.New("먼저 동기화를 시작하세요")
+		return errors.New("먼저 동기화를 시작하세요")
 	}
 	id = strings.ToUpper(strings.TrimSpace(id))
 	if !deviceIDPattern.MatchString(id) {
-		return SyncStatus{}, errors.New("상대 장치의 Device ID를 확인하세요")
+		return errors.New("상대 장치의 Device ID를 확인하세요")
 	}
 	endpoint, err := peerEndpoint(address, session.port)
 	if err != nil {
-		return SyncStatus{}, err
+		return err
 	}
 	if session.deviceID == id {
-		return SyncStatus{}, errors.New("다른 장치의 Device ID를 입력하세요")
+		return errors.New("다른 장치의 Device ID를 입력하세요")
 	}
 
-	var devices []map[string]any
-	if err := session.api(http.MethodGet, "config/devices", nil, &devices); err != nil {
-		return SyncStatus{}, err
+	// We include every configured device when we add future folders.
+	// Commit the device and all current memberships in one config update.
+	// A subsequent status refresh must not turn an approval back into a request.
+	var config syncConfigRecord
+	if err := session.api(http.MethodGet, "config", nil, &config); err != nil {
+		return err
 	}
-	var device map[string]any
+	if err := session.addPeerToFolders(config, id); err != nil {
+		return err
+	}
+	if err := config.setPeerAddress(session.deviceID, id, endpoint); err != nil {
+		return err
+	}
+	return session.api(http.MethodPut, "config", config, nil)
+}
+
+// Preserve settings outside the fields we own, including large JSON integers.
+type syncConfigRecord map[string]json.RawMessage
+
+func (config syncConfigRecord) setPeerAddress(localID, id, endpoint string) error {
+	var devices []syncConfigRecord
+	if err := json.Unmarshal(config["devices"], &devices); err != nil {
+		return err
+	}
+	var device syncConfigRecord
+	var localFound bool
 	for _, candidate := range devices {
-		if candidate["deviceID"] == id {
-			device = candidate
-			break
+		var current string
+		if err := json.Unmarshal(candidate["deviceID"], &current); err != nil {
+			return err
 		}
+		switch current {
+		case localID:
+			localFound = true
+		case id:
+			device = candidate
+		}
+	}
+	if !localFound {
+		return errors.New("Syncthing 기기 ID를 확인할 수 없습니다")
 	}
 	if device == nil {
-		if err := session.api(http.MethodGet, "config/defaults/device", nil, &device); err != nil {
-			return SyncStatus{}, err
+		var defaults struct{ Device syncConfigRecord }
+		if err := json.Unmarshal(config["defaults"], &defaults); err != nil {
+			return err
 		}
+		device = defaults.Device
+		if device == nil {
+			return errors.New("Syncthing 기기 기본 설정을 읽을 수 없습니다")
+		}
+		device["deviceID"], _ = json.Marshal(id)
+		devices = append(devices, device)
 	}
-	device["deviceID"] = id
-	device["addresses"] = []string{endpoint}
-
-	updates, err := session.foldersWithPeer(id)
-	if err != nil {
-		return SyncStatus{}, err
-	}
-	if err := session.api(http.MethodPost, "config/devices", device, nil); err != nil {
-		return SyncStatus{}, err
-	}
-	if err := session.api(http.MethodPut, "config/folders", updates, nil); err != nil {
-		return SyncStatus{}, err
-	}
-	return session.status()
+	device["addresses"], _ = json.Marshal([]string{endpoint})
+	var err error
+	config["devices"], err = json.Marshal(devices)
+	return err
 }
 
 func peerEndpoint(address string, defaultPort int) (string, error) {
@@ -276,38 +306,66 @@ func peerEndpoint(address string, defaultPort int) (string, error) {
 	return "tcp://" + net.JoinHostPort(host, port), nil
 }
 
-func (session *syncSession) foldersWithPeer(id string) ([]map[string]json.RawMessage, error) {
-	folders, err := session.readFolders()
-	if err != nil {
-		return nil, err
+func (session *syncSession) addPeerToFolders(config syncConfigRecord, id string) error {
+	if len(session.project.Folders) == 0 {
+		return errors.New("공유할 프로젝트 폴더가 없습니다")
 	}
-	if len(folders) == 0 {
-		return nil, errors.New("공유할 프로젝트 폴더가 없습니다")
+	var folders []syncConfigRecord
+	if err := json.Unmarshal(config["folders"], &folders); err != nil {
+		return err
 	}
-	updates := make([]map[string]json.RawMessage, 0, len(folders))
+	// Reject stale, missing or duplicated folders before granting access.
+	expected := expectedSyncFolders(session.projectID, session.manifestDir, session.project.Folders)
+	mismatch := errors.New("Syncthing의 공유 폴더가 프로젝트와 다릅니다. 프로젝트를 다시 여세요")
+	if len(expected) != len(folders) {
+		return mismatch
+	}
 	for _, folder := range folders {
-		var members []map[string]any
+		var folderID, path string
+		if json.Unmarshal(folder["id"], &folderID) != nil || json.Unmarshal(folder["path"], &path) != nil ||
+			!expected.matches(folderID, path) {
+			return mismatch
+		}
+		// Shared paths were resolved when the session opened. A directory may
+		// have disappeared or become a link since that check.
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return mismatch
+		}
+		if folderID != session.projectID+"-manifest" {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil || !expected.matches(folderID, resolved) {
+				return mismatch
+			}
+		}
+		delete(expected, folderID)
+		var members []syncConfigRecord
 		if err := json.Unmarshal(folder["devices"], &members); err != nil {
-			return nil, err
+			return err
 		}
 		found := false
 		for _, member := range members {
-			if password, _ := member["encryptionPassword"].(string); password != "" {
-				return nil, errors.New("프로젝트 폴더가 별도 저장 암호화를 사용합니다")
+			var deviceID, password string
+			if err := json.Unmarshal(member["deviceID"], &deviceID); err != nil {
+				return err
 			}
-			member["encryptionPassword"] = ""
-			found = found || member["deviceID"] == id
+			if value, ok := member["encryptionPassword"]; ok && (json.Unmarshal(value, &password) != nil || password != "") {
+				return errors.New("프로젝트 폴더가 별도 저장 암호화를 사용합니다")
+			}
+			found = found || deviceID == id
 		}
 		if !found {
-			members = append(members, map[string]any{"deviceID": id, "encryptionPassword": ""})
+			memberID, _ := json.Marshal(id)
+			members = append(members, syncConfigRecord{"deviceID": memberID, "encryptionPassword": json.RawMessage(`""`)})
 		}
+		var err error
 		folder["devices"], err = json.Marshal(members)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		updates = append(updates, folder)
 	}
-	return updates, nil
+	var err error
+	config["folders"], err = json.Marshal(folders)
+	return err
 }
 
 func (engine *syncEngine) revoke(id string) error {

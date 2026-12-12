@@ -3,6 +3,7 @@ package handoff
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -80,10 +81,10 @@ func textWithin(value string, limit int) bool {
 }
 
 func (s *Session) Advertise(_ context.Context, in Advertise) (Worker, error) {
-	return s.offer(in.WorkerKey, Worker{Agent: in.Agent, Capabilities: in.Capabilities, Tags: in.Tags, Available: in.Available})
+	return s.offer(in.WorkerKey, Worker{Agent: in.Agent, Capabilities: in.Capabilities, Tags: in.Tags, Available: in.Available}, nil)
 }
 
-func (s *Session) offer(key string, worker Worker) (Worker, error) {
+func (s *Session) offer(key string, worker Worker, program *Program) (Worker, error) {
 	if !projects.ValidID(key) || !projects.ValidLabel(worker.Agent) || !textWithin(worker.Capabilities, 1024) {
 		return Worker{}, invalid("provide a private worker key (32 lowercase hex), agent label and capabilities (up to 1024 bytes)")
 	}
@@ -119,6 +120,12 @@ func (s *Session) offer(key string, worker Worker) (Worker, error) {
 		old.Capabilities == worker.Capabilities && slices.Equal(old.Tags, tags) && old.Available == worker.Available && old.ExecutionSlot == worker.ExecutionSlot && !newMetrics &&
 		old.UpdatedAt.After(worker.UpdatedAt.Add(-offerLifetime/3)) && !old.UpdatedAt.After(worker.UpdatedAt) {
 		return record.Value, nil
+	}
+	if program != nil {
+		// Losing the fallback for late requests must not stop current work.
+		if err := s.rememberProgram(worker.Service, program.identity); err != nil {
+			log.Printf("compute offer history: %v", err)
+		}
 	}
 	return worker, saveRecord(s, "worker", id, storedRecord[Worker]{Owner: owner, Value: worker})
 }

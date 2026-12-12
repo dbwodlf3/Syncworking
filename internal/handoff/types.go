@@ -118,6 +118,8 @@ type Report struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Outputs   []File    `json:"outputs,omitempty"`
 	Evidence  *Evidence `json:"evidence,omitempty"`
+	// Zero means the receiver saw no reply. Older reports omit this field.
+	ObservedReplyRevision *uint64 `json:"observed_reply_revision,omitempty"`
 }
 
 // Evidence identifies the exact inputs examined on the receiving computer.
@@ -138,6 +140,9 @@ type Progress struct {
 	Revision  uint64 `json:"revision" jsonschema:"Current report revision. A new request is at zero."`
 	Status    string `json:"status" jsonschema:"working to accept or resume, issue for a blocker, declined to stop, completed to publish results."`
 	Note      string `json:"note" jsonschema:"Progress, question, reason for declining or final result."`
+	// An automatic worker may spend minutes on the request before reporting
+	// an issue. A reply received in the meantime still needs to be processed.
+	observedReply *uint64
 }
 
 type Reply struct {

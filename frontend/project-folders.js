@@ -2,11 +2,12 @@ import { renderAgentConnections } from './agent-connections.js';
 import { call } from './desktop.js';
 import { locale, t } from './i18n.js';
 import { maxProjectFolders } from './project.js';
-import { bindIconAction, el } from './ui.js';
+import { bindIconAction, confirmSharingChange, el } from './ui.js';
 
 export function createProjectFolders({ perform, notice, update, openGit }) {
   const projectSettings = el('project-settings-dialog');
   let managedFoldersKey = '';
+  let activeFoldersKey = '';
 
   function openFolderButton(title, path, planned = false) {
     const open = el('open-folder-action').content.firstElementChild.cloneNode(true);
@@ -22,21 +23,31 @@ export function createProjectFolders({ perform, notice, update, openGit }) {
   }
 
   function render(state, projects) {
+    renderManaged(state, projects);
     const entry = state?.Entry;
     const folders = entry?.Project.Folders || [];
+    const key = JSON.stringify([locale(), entry?.ID, folders, entry?.GitFolders, entry?.PendingFolderAdds, state?.Sync.folders]);
+    if (key === activeFoldersKey) return;
+    activeFoldersKey = key;
+    const list = el('active-folders');
+    const focus = list.contains(document.activeElement) ? document.activeElement.id : '';
     const states = { idle: t('idle'), scanning: t('scanning'), syncing: t('syncing'), error: t('folderError') };
     el('empty-folders').hidden = folders.length > 0;
-    el('active-folders').replaceChildren(...folders.map((folder, i) => {
+    list.replaceChildren(...folders.map((folder, i) => {
       const disk = state?.Sync.folders?.[i];
       const git = entry.GitFolders?.[folder.ID];
       const details = disk ? [states[disk.State] || disk.State] : [];
+      if (entry.PendingFolderAdds?.includes(folder.ID)) details.push(t('shareOnStart'));
       if (disk?.Remaining > 0) details.push(t('remaining', { count: disk.Remaining }));
       if (git) details.push(`Git ${git.Remote}/${git.RemoteBranch}`);
       const item = el('active-folder-row').content.firstElementChild.cloneNode(true);
+      item.dataset.status = disk?.State || '';
       const name = item.querySelector('strong');
       name.textContent = folder.Name;
       if (folder.Path) {
-        name.after(openFolderButton(folder.Name, folder.Path));
+        const open = openFolderButton(folder.Name, folder.Path);
+        open.id = 'open-folder-' + folder.ID;
+        name.after(open);
         const path = item.querySelector('.folder-path');
         path.textContent = folder.Path;
         path.hidden = false;
@@ -46,7 +57,7 @@ export function createProjectFolders({ perform, notice, update, openGit }) {
       status.hidden = !status.textContent;
       return item;
     }));
-    renderManaged(state, projects);
+    if (focus) el(focus)?.focus({ preventScroll: true });
   }
 
   function renderManaged(state, projects) {
@@ -57,7 +68,8 @@ export function createProjectFolders({ perform, notice, update, openGit }) {
     el('folders-sync-status').hidden = running;
     el('folder-add-sync-hint').hidden = running;
     const connections = projects?.AgentConnections?.[projectID] || {};
-    const key = JSON.stringify([locale(), projectID, folders]);
+    const pendingAdds = state?.Entry?.PendingFolderAdds || [];
+    const key = JSON.stringify([locale(), projectID, folders, pendingAdds]);
     const list = el('managed-folders');
     const paintClients = (item, folder) => renderAgentConnections(
       item.querySelector('.agent-connections'), connections[folder.ID], projects?.AgentSetupUnavailable);
@@ -83,7 +95,11 @@ export function createProjectFolders({ perform, notice, update, openGit }) {
       control.dataset.folderId = folder.ID;
       control.setAttribute('aria-label', t('unshareNamedFolder', { name: folder.Name }));
       control.title = t('unshareFolder');
+      if (!pendingAdds.includes(folder.ID)) control.setAttribute('aria-haspopup', 'dialog');
       control.addEventListener('click', async () => {
+        if (!pendingAdds.includes(folder.ID) &&
+            !await confirmSharingChange(t('unshareFolder'), folder.Name, folder.Path, t('unshareEffect'))) return;
+        if (!control.isConnected || control.disabled) return;
         await perform(async () => update(await call('ChangeFolder', projectID, '', folder.ID)));
         if (projectSettings.open && document.activeElement === document.body) {
           (control.isConnected ? control : el('close-project-settings')).focus();

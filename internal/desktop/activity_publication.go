@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
@@ -38,8 +39,31 @@ type activityPublication struct {
 }
 
 func (j activityJournal) commit(p activityPublication) error {
+	if err := j.publish(p); err != nil {
+		return err
+	}
+	if err := manifest.Write(j.cursorPath, p.Next); err != nil {
+		return err
+	}
+	return os.Remove(j.pendingPath)
+}
+
+func (j activityJournal) publish(p activityPublication) error {
 	name := fmt.Sprintf("activity-%s-%020d.json", p.Batch.DeviceID, p.Start)
 	batch := activityBatch{ProjectContributor: p.Batch, deviceSignature: deviceSignature{p.Certificate, p.Signature}}
+	// An upgrade may resume a batch assembled under older privacy rules.
+	// Authenticate the original before filtering and re-signing any remainder.
+	if _, acceptable := batch.verify(j.projectID, name); !acceptable {
+		return errors.New("pending activity signature is invalid")
+	}
+	files := slices.DeleteFunc(batch.Files, func(file ActivityFile) bool { return !file.valid(j.projectID) })
+	if len(files) == 0 {
+		return nil
+	}
+	if len(files) != len(batch.Files) {
+		p.Batch.Files, batch.Files = files, files
+		batch.deviceSignature = deviceSignature{}
+	}
 	if batch.Signature == nil && batch.Certificate == nil {
 		if err := batch.sign(filepath.Dir(j.directory), j.projectID, name); err != nil {
 			return err
@@ -50,16 +74,8 @@ func (j activityJournal) commit(p activityPublication) error {
 		if err := manifest.Write(j.pendingPath, p); err != nil {
 			return err
 		}
-	} else if verified, _ := batch.verify(j.projectID, name); !verified {
-		return errors.New("pending activity signature is invalid")
 	}
-	if err := manifest.Write(filepath.Join(j.directory, name), batch); err != nil {
-		return err
-	}
-	if err := manifest.Write(j.cursorPath, p.Next); err != nil {
-		return err
-	}
-	return os.Remove(j.pendingPath)
+	return manifest.Write(filepath.Join(j.directory, name), batch)
 }
 
 func (j activityJournal) resume() (bool, error) {

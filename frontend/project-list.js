@@ -1,5 +1,4 @@
 import { t } from './i18n.js';
-import { projectConflicts, projectName } from './project.js';
 import { createSidebarOrder } from './sidebar-order.js';
 import { button, el } from './ui.js';
 
@@ -9,24 +8,14 @@ const sidebarOrder = createSidebarOrder(el('projects'), () => {
   pendingRender = null;
 });
 
-export function renderProjectList(result, selected, actions) {
+export function renderProjectList(result, items, selected, actions) {
   if (!result) return;
   // Keep the native drag source in the DOM while project status updates arrive.
   if (sidebarOrder.dragging) {
-    pendingRender = () => renderProjectList(result, selected, actions);
+    pendingRender = () => renderProjectList(result, items, selected, actions);
     return;
   }
-  const open = new Set(result.Open || []);
   const spaces = result.Spaces || [];
-  const items = (result.Projects || []).map((entry) => ({
-    id: entry.ID, spaceID: entry.SpaceID, name: projectName(entry),
-    status: open.has(entry.ID) ? 'running' : 'stopped',
-  }));
-  for (const id of result.Waiting || []) {
-    if (!items.some((item) => item.id === id)) {
-      items.push({ id, spaceID: result.WaitingSpaces?.[id], name: t('requestToJoin'), status: 'waitingApproval' });
-    }
-  }
   el('empty-projects').hidden = items.length > 0;
   const focused = document.activeElement;
   const restoreFocus = el('projects').contains(focused);
@@ -46,7 +35,7 @@ export function renderProjectList(result, selected, actions) {
     list.id = 'space-projects-' + space.ID;
     list.setAttribute('aria-labelledby', title.id);
     const rows = items.filter((item) => item.spaceID === space.ID)
-      .map((item) => projectTab(item, selected, projectConflicts(result, item.id).length, actions));
+      .map((item) => projectTab(item, selected, actions));
     sidebarOrder.replaceRows(list, rows);
     return group;
   });
@@ -65,7 +54,8 @@ export function renderProjectList(result, selected, actions) {
   }
 }
 
-function projectTab(item, selected, conflictCount, actions) {
+function projectTab(item, selected, actions) {
+  const conflictCount = item.conflicts;
   const line = document.createElement('li');
   line.className = 'project-row sidebar-row';
   line.dataset.orderId = item.id;
@@ -78,7 +68,8 @@ function projectTab(item, selected, conflictCount, actions) {
   control.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
   control.dataset.id = item.id;
   control.dataset.status = item.status;
-  control.title = item.name + ' · ' + t(item.status);
+  control.toggleAttribute('data-attention', item.issue || item.approval);
+  control.title = [item.name, t(item.status), item.issue && t('syncIssue'), item.approval && t('reviewJoin')].filter(Boolean).join(' · ');
   control.setAttribute('aria-label', control.title);
   if (selected === item.id) control.setAttribute('aria-current', 'page');
   control.append(name);

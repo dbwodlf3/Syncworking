@@ -27,20 +27,23 @@ func (d *Desktop) lookup(id string) *App {
 	return d.sessions[id]
 }
 
-// A saved project can be edited while stopped. Keep session creation blocked
-// during that edit, or lock the existing session before touching its state.
+// Keep session creation blocked during an offline edit. The edit can wait
+// for the OS folder lock, whose owner may need d.mu to look up a session.
+// Never hold either desktop lock while waiting for an existing session.
 func (d *Desktop) lockProject(id string) (*App, func()) {
-	d.mu.Lock()
-	ws := d.sessions[id]
+	d.sessionMu.Lock()
+	ws := d.lookup(id)
 	if ws == nil {
-		return &App{store: d.registry()}, d.mu.Unlock
+		return &App{store: d.registry()}, d.sessionMu.Unlock
 	}
-	d.mu.Unlock()
+	d.sessionMu.Unlock()
 	ws.mu.Lock()
 	return ws, ws.mu.Unlock
 }
 
 func (d *Desktop) session(id string) (*App, error) {
+	d.sessionMu.Lock()
+	defer d.sessionMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	select {
@@ -196,24 +199,42 @@ func (d *Desktop) monitor() {
 			return
 		case <-ticker.C:
 			for id, ws := range d.snapshot() {
-				if err := ws.refresh(); err != nil {
-					d.mu.Lock()
-					d.failures[id] = err.Error()
-					d.mu.Unlock()
-					d.releaseSession(id, ws, false)
-				} else {
-					ws.mu.Lock()
-					active := ws.active != nil || ws.waiting != nil
-					ws.mu.Unlock()
-					if active {
-						d.mu.Lock()
-						delete(d.failures, id)
-						d.mu.Unlock()
-					}
-				}
+				d.refreshSession(id, ws)
 			}
 		}
 	}
+}
+
+// Publish the outcome before releasing the session lock, so a concurrent
+// stop or retry cannot be overwritten by a previous refresh.
+func (d *Desktop) refreshSession(id string, ws *App) {
+	ws.mu.Lock()
+	if ws.active == nil && ws.waiting == nil {
+		ws.mu.Unlock()
+		return
+	}
+	err := ws.refreshLocked()
+	d.setSessionFailure(id, ws, err)
+	ws.mu.Unlock()
+	if err != nil {
+		d.releaseSession(id, ws, false)
+	}
+}
+
+func (d *Desktop) setSessionFailure(id string, ws *App, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sessions[id] != ws {
+		return
+	}
+	if err == nil {
+		delete(d.failures, id)
+		return
+	}
+	if d.failures == nil {
+		d.failures = make(map[string]string)
+	}
+	d.failures[id] = err.Error()
 }
 
 func (d *Desktop) shutdown() {

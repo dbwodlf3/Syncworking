@@ -10,6 +10,8 @@ Connect both computers to the same IPv4 LAN and open Syncworking on each. On the
 
 A code accepts a request from one device and expires after 10 minutes. The code verifies the temporary HTTPS server's certificate. The joining device receives the folder list and starts syncing files only after approval. Syncthing authenticates sync connections using the approved device certificate. Joining requires no separate user account or password.
 
+If the Manager is temporarily unreachable while approval is pending, Syncworking keeps checking until the request closes. If pairing or saving the approved folders fails, Syncworking stops that session to avoid syncing unregistered paths. Check the error, resolve it and request another invitation.
+
 Approved PCs trust each other for shared project work. A chat on either PC can use the other's available background services. Windows SSH sign-in needs approval for the receiving account, and desktop sharing needs Moonlight/Sunshine pairing. [SSH pairing](installation.md#connect-to-a-peer-over-ssh) · [Desktop sharing](agent-handoffs.md#work-in-another-pcs-desktop)
 
 ## Invite a nearby device directly
@@ -32,7 +34,7 @@ The nearby device ID comes from a signing key in the local app settings. Syncwor
 
 ## Manage project access
 
-Approval grants two-way editing access to one project. Each computer stores its approval records locally. To share another project with the same device, invite and approve it for that project too. The Manager can end future sync with a device by selecting **Revoke access** under **Project devices**. The device keeps the files it has already received.
+Approval grants two-way editing access to one project. Each computer stores its approval records locally. To share another project with the same device, invite and approve it for that project too. The Manager can end future sync with a device by selecting **Revoke access** under **Project devices**. Check the device name and ID before confirming. The device keeps the files it has already received.
 
 ## LAN ports
 

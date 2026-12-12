@@ -69,45 +69,52 @@ func (engine *syncEngine) publishRename(entry projects.Entry) error {
 	if found || err != nil {
 		return err
 	}
-	_, revision, err := session.mergeProject(entry.Project)
+	merged, err := session.mergeProject(entry.Project)
 	if err != nil {
 		return err
 	}
-	return session.publishChange(pending.ID, projectChange{Name: pending.Name, Revision: revision + 1})
+	return session.publishChange(pending.ID, projectChange{Name: pending.Name, Revision: merged.revision + 1})
 }
 
-func (engine *syncEngine) mergedProject(current projects.Project) (projects.Project, error) {
+// A partial manifest can omit an addition temporarily. Only a removal
+// record confirms that a local path or checkout binding can be discarded.
+type projectMerge struct {
+	project  projects.Project
+	revision uint64
+	removed  map[string]bool
+}
+
+func (engine *syncEngine) mergedProject(current projects.Project) (projectMerge, error) {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	if engine.active == nil {
-		return current.ForSharing(), nil
+		return projectMerge{project: current.ForSharing()}, nil
 	}
-	merged, _, err := engine.active.mergeProject(current)
-	return merged, err
+	return engine.active.mergeProject(current)
 }
 
-func (session *syncSession) mergeProject(current projects.Project) (projects.Project, uint64, error) {
+func (session *syncSession) mergeProject(current projects.Project) (projectMerge, error) {
 	var base projects.Project
 	found, err := manifest.Read(filepath.Join(session.manifestDir, "baseline.json"), &base)
 	if err == nil && !found && session.role == "guest" {
 		found, err = manifest.Read(filepath.Join(session.manifestDir, "project.json"), &base)
 	}
 	if err != nil {
-		return projects.Project{}, 0, err
+		return projectMerge{}, err
 	}
 	if !found {
 		base = current.ForSharing()
 	}
 	if base.ID != current.ID || base.Name != current.Name {
-		return projects.Project{}, 0, errors.New("동기화된 프로젝트 정보가 일치하지 않습니다")
+		return projectMerge{}, errors.New("동기화된 프로젝트 정보가 일치하지 않습니다")
 	}
 	if err := base.Validate(); err != nil {
-		return projects.Project{}, 0, err
+		return projectMerge{}, err
 	}
 	base = base.ForSharing()
 	files, err := os.ReadDir(session.manifestDir)
 	if err != nil {
-		return projects.Project{}, 0, err
+		return projectMerge{}, err
 	}
 	folders := base.Folders
 	removed := make(map[string]bool)
@@ -122,7 +129,7 @@ func (session *syncSession) mergeProject(current projects.Project) (projects.Pro
 		var change projectChange
 		present, err := manifest.Read(session.changePath(id), &change)
 		if err != nil {
-			return projects.Project{}, 0, err
+			return projectMerge{}, err
 		}
 		if !present {
 			continue
@@ -132,7 +139,9 @@ func (session *syncSession) mergeProject(current projects.Project) (projects.Pro
 			change.Folder.ID == base.ID+"-"+id:
 			folders = append(folders, projects.Folder{ID: change.Folder.ID, Name: change.Folder.Name})
 		case change.RemoveID != "":
-			removed[change.RemoveID] = true
+			if projects.ValidFolderID(base.ID, change.RemoveID) {
+				removed[change.RemoveID] = true
+			}
 		case change.Revision > 0 && change.Revision < ^uint64(0) &&
 			change.Revision >= revision && projects.ValidLabel(change.Name):
 			revision = change.Revision
@@ -151,5 +160,5 @@ func (session *syncSession) mergeProject(current projects.Project) (projects.Pro
 			break
 		}
 	}
-	return base, revision, nil
+	return projectMerge{project: base, revision: revision, removed: removed}, nil
 }

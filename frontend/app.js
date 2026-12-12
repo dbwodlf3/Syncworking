@@ -2,7 +2,7 @@ import { call } from './desktop.js';
 import { createAddFolderDialog } from './add-folder.js';
 import { renderFileConflicts, showFileConflicts } from './file-conflicts.js';
 import { createGitFolderDialog } from './git-folders.js';
-import { locale, setLocale, t, translatePage } from './i18n.js';
+import { locale, setLocale, t, translateError, translatePage } from './i18n.js';
 import { createProjectForm } from './create-project.js';
 import { createInvitations } from './invitations.js';
 import { createNearbyView } from './nearby.js';
@@ -10,8 +10,9 @@ import { createNotices } from './notices.js';
 import { createProjectFolders } from './project-folders.js';
 import { showProjectActivity } from './project-activity.js';
 import { renderProjectList } from './project-list.js';
+import { createProjectHome, renderSyncSummary } from './project-home.js';
 import { createProjectMembers } from './project-members.js';
-import { projectName } from './project.js';
+import { projectItems, projectName } from './project.js';
 import { createProjectRemoval } from './project-removal.js';
 import { createRemoteScreen } from './remote-screen.js';
 import { createPeerShell } from './peer-shell.js';
@@ -29,6 +30,12 @@ let busy = false;
 let projects = null;
 let projectListRequest = 0;
 let projectStatusRequest = 0;
+let catalogError = '';
+let statusError = '';
+const paintHome = createProjectHome({
+  openProject: openListedProject,
+  openConflicts: id => showFileConflicts(id, projects),
+});
 const { show: notice, render: paintNotice } = createNotices(() => workspace.settingsOpen ? 'settings' : view);
 try { el('binary').value = localStorage.getItem('syncthing-binary') || ''; } catch { /* Use the bundled executable. */ }
 
@@ -58,6 +65,7 @@ function show(next, id = '') {
   view = next;
   selected = id;
   state = null;
+  statusError = '';
   invitations.reset();
   notice();
   paint();
@@ -71,8 +79,20 @@ function show(next, id = '') {
 
 async function loadProjects() {
   const request = ++projectListRequest;
-  const result = await call('Projects');
+  let result;
+  try {
+    result = await call('Projects');
+  } catch (error) {
+    if (request !== projectListRequest) return;
+    catalogError = error?.message || String(error);
+    paintReadStatus();
+    return;
+  }
   if (request !== projectListRequest) return;
+  if (catalogError) {
+    catalogError = '';
+    paintReadStatus();
+  }
   if (JSON.stringify(result) === JSON.stringify(projects)) return;
   projects = result;
   workspace.paintSettings();
@@ -86,25 +106,29 @@ async function loadProjects() {
   renderFileConflicts(projects, selected);
 }
 
-async function openListedProject(id, withSettings = false) {
+async function openListedProject(id, panel = '') {
   if (busy) return;
-  if (!withSettings || state?.Entry?.ID !== id) {
+  if (!panel || state?.Entry?.ID !== id) {
     await perform(async () => {
       show('project', id);
       await loadSelected();
     });
   }
-  if (withSettings && state?.Entry?.ID === id) {
+  if (panel && state?.Entry?.ID === id) {
     el('sidebar-settings-' + id)?.focus({ preventScroll: true });
-    openProjectSettings();
+    if (panel === 'approval' && state.Pending) reviewJoin();
+    else openProjectSettings();
   }
 }
 
 function paintProjects() {
   el('clean-local-copy').hidden = !projects?.LocalCleanup;
-  renderProjectList(projects, selected, {
+  if (!projects) return;
+  const items = projectItems(projects, t('requestToJoin'));
+  paintHome(items);
+  renderProjectList(projects, items, selected, {
     openProject: openListedProject,
-    editProject: (id) => openListedProject(id, true),
+    editProject: (id) => openListedProject(id, 'settings'),
     editSpace: (space) => rename.open('space', space.Name, (name) => call('SaveProjectSpace', space.ID, name)),
     openConflicts: (id) => showFileConflicts(id, projects),
     refreshControls: controls,
@@ -128,17 +152,47 @@ async function loadSelected() {
   try {
     result = await call('Status', id);
   } catch (error) {
-    if (request === projectStatusRequest) throw error;
+    if (request !== projectStatusRequest) return;
+    statusError = error?.message || String(error);
+    paintReadStatus();
     return;
   }
   if (request !== projectStatusRequest) return;
-  const changed = JSON.stringify(result) !== JSON.stringify(state);
+  const changed = statusError || JSON.stringify(result) !== JSON.stringify(state);
+  statusError = '';
   state = result;
   if (changed || invitations.expired(id)) paint();
-  if (result.Sync.error) notice(null, { message: result.Sync.error, error: true });
 }
 
+function paintReadStatus() {
+  function warning(id, message) {
+    const box = el(id);
+    const text = box.querySelector('span');
+    if (text.textContent !== message) text.textContent = message;
+    box.hidden = !message;
+  }
+  warning('catalog-error', catalogError ? t('catalogError', { error: translateError(catalogError) }) : '');
+  let message = '';
+  if (selected) {
+    if (statusError) message = t('statusError', { error: translateError(statusError) });
+    else if (state?.Sync.error) message = translateError(state.Sync.error);
+    else if (state && !state.Entry && !state.WaitingID) message = t('missingProject');
+  }
+  warning('project-error', message);
+  const retry = el('project-error').querySelector('button');
+  retry.hidden = !statusError && Boolean(state?.Entry || state?.WaitingID);
+  retry.textContent = t(statusError ? 'retryRead' : 'backToProjects');
+  el('project-loading').hidden = !selected || Boolean(state || statusError);
+}
+
+el('catalog-error').querySelector('button').addEventListener('click', () => perform(loadProjects));
+el('project-error').querySelector('button').addEventListener('click', () => {
+  if (statusError) perform(loadSelected);
+  else show('welcome');
+});
+
 function paint() {
+  paintReadStatus();
   const entry = state?.Entry;
   const running = Boolean(state?.Sync.running);
   const waiting = Boolean(state?.WaitingID);
@@ -156,6 +210,7 @@ function paint() {
   renderFileConflicts(projects, selected);
   el('sync-toggle').toggleAttribute('data-running', running);
   el('sync-toggle-label').textContent = t(running ? 'stopSync' : 'startSync');
+  renderSyncSummary(state);
 
   folderView.render(state, projects);
   members.render(state, projects?.CanOpenPeerDesktop, projects?.CanOpenPeerShell);
@@ -166,6 +221,7 @@ function paint() {
 
 async function update(next) {
   projectStatusRequest++;
+  statusError = '';
   state = next;
   paint();
   await loadProjects();
@@ -174,6 +230,7 @@ async function update(next) {
 async function perform(action) {
   if (busy) return;
   projectStatusRequest++;
+  projectListRequest++;
   busy = true;
   controls();
   notice();
@@ -252,6 +309,12 @@ function openProjectSettings() {
   paintNotice();
 }
 el('show-project-settings').addEventListener('click', openProjectSettings);
+function reviewJoin() {
+  openProjectSettings();
+  el('pending').scrollIntoView({ block: 'nearest' });
+  if (state.Pending?.RequiresCode) el('host-approval-code').focus();
+}
+el('review-join').addEventListener('click', reviewJoin);
 projectSettings.addEventListener('close', paintNotice);
 el('edit-project-name').addEventListener('click', () => {
   const entry = state.Entry;
@@ -314,10 +377,7 @@ function respondToInvite(id, accept) {
 async function poll() {
   void refreshProjectTasks();
   try {
-    if (!busy) {
-      if (selected) await loadSelected();
-      if (!busy) await loadProjects();
-    }
+    if (!busy) await Promise.all([loadSelected(), loadProjects()]);
   } catch (error) { if (!busy) showError(error); }
   finally { setTimeout(poll, 1800); }
 }
@@ -406,10 +466,15 @@ languageSelect.addEventListener('change', () => {
 });
 paintLanguage();
 perform(async () => {
-  const restored = await call('RestoreStartupProjects');
-  if (restored.Entry) {
-    show('project', restored.Entry.ID);
-    await update(restored);
+  try {
+    const restored = await call('RestoreStartupProjects');
+    if (restored.Entry) {
+      show('project', restored.Entry.ID);
+      state = restored;
+      paint();
+    }
+  } finally {
+    await loadProjects();
   }
 }).then(async () => {
   const tools = await call('TakeRemoteInstallSelection');
