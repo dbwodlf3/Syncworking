@@ -74,6 +74,7 @@ func (c *connection) runProjectServer(ctx context.Context, version string) error
 		CanManage       *bool `json:"can_manage_projects"`
 		OpenPeerDesktop bool  `json:"can_open_peer_desktop"`
 		PairPeerSSH     bool  `json:"can_pair_peer_ssh"`
+		SendPeerSecret  bool  `json:"can_send_peer_secret"`
 	}
 	if err := c.do(ctx, "GET", "/projects", nil, "", nil, &caps); err != nil {
 		return err
@@ -81,10 +82,10 @@ func (c *connection) runProjectServer(ctx context.Context, version string) error
 	if caps.CanManage == nil {
 		return errors.New("update the running Syncworking instance to a version with the project API")
 	}
-	return c.projectServer(version, *caps.CanManage, caps.OpenPeerDesktop, caps.PairPeerSSH).Run(ctx, &mcp.StdioTransport{})
+	return c.projectServer(version, *caps.CanManage, caps.OpenPeerDesktop, caps.PairPeerSSH, caps.SendPeerSecret).Run(ctx, &mcp.StdioTransport{})
 }
 
-func (c *connection) projectServer(version string, canManage, canOpenPeerDesktop, canPairPeerSSH bool) *mcp.Server {
+func (c *connection) projectServer(version string, canManage, canOpenPeerDesktop, canPairPeerSSH, canSendPeerSecret bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "syncworking-projects", Version: version}, &mcp.ServerOptions{
 		Instructions: projectInstructions(canManage, canOpenPeerDesktop, canPairPeerSSH),
 	})
@@ -120,6 +121,12 @@ func (c *connection) projectServer(version string, canManage, canOpenPeerDesktop
 			projectTarget
 			agentapi.PeerSSH
 		}](s, c, "check_peer_ssh", "Check a named direct LAN device's SSH banner and login. Only login=authenticated supplies native ssh_argv and paired remote project folder paths.", "POST", project+"/ssh/check", true)
+		if canSendPeerSecret {
+			addProjectTool[struct {
+				projectTarget
+				agentapi.PeerSecret
+			}](s, c, "send_peer_secret", sendSecretDescription, "POST", project+"/secrets/send", false)
+		}
 		if canPairPeerSSH {
 			addProjectTool[struct {
 				projectTarget

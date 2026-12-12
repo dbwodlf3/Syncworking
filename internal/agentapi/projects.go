@@ -31,6 +31,16 @@ type PeerSSH struct {
 	DeviceID string `json:"device_id" jsonschema:"ID of the intended direct LAN device from get_project or list_peer_desktops."`
 }
 
+type PeerSecret struct {
+	DeviceID string `json:"device_id" jsonschema:"Direct LAN device ID from get_project or list_peer_desktops."`
+	Name     string `json:"name" jsonschema:"Environment variable name only. Never supply the secret value."`
+	FolderID string `json:"folder_id,omitempty" jsonschema:"Required for project tools. Omit for the bound folder connector."`
+}
+
+type SecretReceipt struct {
+	Status string `json:"status"`
+}
+
 type PeerSSHStatus struct {
 	Address           string            `json:"address"`
 	Port              uint16            `json:"port"`

@@ -148,7 +148,8 @@ func (d *Desktop) agentProjects(w http.ResponseWriter, r *http.Request) {
 		projectSpaces = append(projectSpaces, agentProjectSpace(space))
 	}
 	manage := d.supervisedGuest == nil && r.Context().Value(managementAccess{}) == true
-	writeAgentJSON(w, http.StatusOK, map[string]any{"projects": projects, "project_spaces": projectSpaces, "can_manage_projects": manage, "can_open_peer_desktop": manage && d.peerViewer != nil, "can_pair_peer_ssh": manage && d.supportsPeerSSH()})
+	writeAgentJSON(w, http.StatusOK, map[string]any{"projects": projects, "project_spaces": projectSpaces, "can_manage_projects": manage, "can_open_peer_desktop": manage && d.peerViewer != nil, "can_pair_peer_ssh": manage && d.supportsPeerSSH(),
+		"can_send_peer_secret": manage && d.supportsPeerSecrets()})
 }
 
 func describeAgentProject(entry projects.Entry) agentProject {

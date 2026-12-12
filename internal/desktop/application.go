@@ -60,7 +60,7 @@ func NewApplication(root string, frontend fs.FS, icon []byte, ignoreTemplate, ve
 		log.Printf("nearby discovery: %v", err)
 		service.nearbyError = "주변 기기 검색을 시작할 수 없습니다."
 	} else {
-		service.nearby.direct, err = startDirectInbox(service.nearby)
+		service.nearby.direct, err = startDirectInbox(service.nearby, service)
 		if err != nil {
 			log.Printf("direct invitations: %v", err)
 		}
