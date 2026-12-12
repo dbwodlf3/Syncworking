@@ -54,6 +54,8 @@ From the sending agent's folder MCP connection, call `list_workers` and choose a
 
 The receiver verifies the input bytes, copies them under their declared base names into a private working directory, and runs the registered arguments there. The request text describes the work. The receiving PC controls the executable and arguments. It rechecks the current profile and shared folders before starting the program. Withdrawing the profile or sharing its executable or staging directory prevents a queued run from starting. A profile declares up to 16 inputs and 1–16 outputs with distinct file names. Use an empty input array for a self-contained job. One registered program runs at a time per installation. An interactive agent on the receiving computer is optional.
 
+If a queued request arrives after a program or app profile changes, the receiver can decline it and release the device for other work. It keeps up to 128 service names and profile hashes per folder in its private project profile to identify earlier offers after a restart. Requests for offers missing from this history, including profiles withdrawn before the upgrade, may remain pending.
+
 Read the assigned `output_paths` from the returned job. In this example the PNG arrives at `handoffs/<job-id>/frame0001.png` in the shared folder. Call `get_handoff` with the job ID and `verify="outputs"`. Once `verification.all_ready` is true, the local files match the worker's SHA-256 hashes. An interrupted run with an uncertain outcome is reported as declined after restart. Use a fresh request key when you decide to run it again.
 
 ## Keep an app session open

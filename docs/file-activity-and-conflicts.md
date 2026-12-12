@@ -10,13 +10,15 @@ The count is the number of distinct files a device added or modified in the sele
 
 When a project starts, Syncworking enables Syncthing's audit log in that computer's local project profile. After the initial folder scan, it shares the relative paths of added or modified files, their detection times, and the device name and ID with project participants. Activity recorded while disconnected reaches the other devices when they reconnect. Older unsigned entries are marked as unverified. If a file has both signed and unsigned records for a device in the selected period, the list uses its latest verified record. Select the file to see individual edits.
 
+Syncworking skips conflict copies and [reserved names](../internal/projects/private_files.go) such as `.git`, `.codex`, `.env` and `*.pem` when recording activity or reading reports from peers. It checks every part of the path regardless of capitalization. This filter leaves earlier reports and saved versions on disk. Keep [folder ignore rules](projects.md#files-excluded-from-sync) in place to control which working files sync.
+
 ## See what changed in a file
 
 Select a filename and choose a detection time to see that device's edit. Removed lines have a **−** and added lines have a **+**. The comparison uses the saved versions from that scan, even after the working file changes again. Git setup is optional.
 
 While sync runs, each device builds a private baseline for the text files Syncthing indexes. When it detects a local edit, it shares the verified text versions with the approved project devices. A first recorded version opens as a text preview. Later edits show the lines that changed when both versions are available. The project reuses previously saved versions. Recorded text stays in the project history after further edits or removal of the working file. If the activity entry arrives before its text, select **Refresh** after sync catches up.
 
-The first observed text can serve as the baseline for the next change. Older activity entries contain paths and times only. Saves made between scans can appear as one edit. Line comparison supports text up to 512 KiB and 4,000 lines per version. Binary and oversized files still appear in the list with their detection times.
+The first observed text can serve as the baseline for the next change. Older activity entries contain paths and times only. Saves made between scans can appear as one edit. Line comparison supports UTF-8 and UTF-16 (which requires a byte order mark), up to 512 KiB and 4,000 lines per version. A final newline counts as part of the last line. Binary files, malformed text and oversized files still appear in the list with their detection times.
 
 ## Compare conflicting files
 

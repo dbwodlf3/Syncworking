@@ -214,6 +214,7 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, serv
 		return nil, err
 	}
 	prefix := ws.entry.ID + "/" + ws.folder.ID + "/"
+	planWithdrawal := session.PlanWithdrawals(r.secret, r.state)
 	var work []incomingWork
 	for _, job := range jobs.Handoffs {
 		switch p, ours := local[job.WorkerID]; {
@@ -225,6 +226,13 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, serv
 				lane = checkLane
 			}
 			work = append(work, incomingWork{id: prefix + job.ID, lane: lane, run: func(ctx context.Context) error { return session.Receive(ctx, r.secret, p, job.ID) }})
+		case !ours:
+			decline, err := planWithdrawal(job)
+			if err != nil {
+				log.Printf("compute offer history: %v", err)
+			} else if decline != nil {
+				work = append(work, incomingWork{id: prefix + job.ID, lane: checkLane, run: decline})
+			}
 		}
 	}
 	inbox, err := r.desktop.listTaskQuestions(ws.entry, ws.folder.ID, agentapi.QuestionFilter{Inbox: true})

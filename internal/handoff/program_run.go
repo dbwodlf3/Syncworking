@@ -26,7 +26,7 @@ type programReceipt struct {
 
 func (s *Session) receiveProgram(ctx context.Context, key string, service LocalService, d Detail) error {
 	p, job := service.Program, d.Request
-	progress := Progress{ID: job.ID, WorkerKey: key, Status: d.Report.Status, Revision: d.Report.Revision}
+	progress := Progress{ID: job.ID, WorkerKey: key, Status: d.Report.Status, Revision: d.Report.Revision, observedReply: &job.ReplyRevision}
 	report := func(status, note string) error {
 		progress.Status, progress.Note = status, note
 		result, err := s.Report(ctx, progress)

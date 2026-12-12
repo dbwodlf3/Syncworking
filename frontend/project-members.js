@@ -1,5 +1,5 @@
 import { locale, t } from './i18n.js';
-import { bindIconAction, button, el, row } from './ui.js';
+import { bindIconAction, button, confirmSharingChange, el, row } from './ui.js';
 
 function peerName(peer) {
   return peer.displayName || peer.name || peer.id.slice(0, 7);
@@ -63,7 +63,10 @@ export function createProjectMembers({ revokeAccess, openDesktop, openShell, rev
     managedPeersKey = key;
     el('managed-peers').replaceChildren(...peers.map((peer) => {
       const revoke = el('revoke-peer-action').content.firstElementChild.cloneNode(true);
+      revoke.setAttribute('aria-haspopup', 'dialog');
       bindIconAction(revoke, t('revokeAccess'), peerName(peer), async () => {
+        if (!await confirmSharingChange(t('revokeAccess'), peerName(peer), peer.id, t('revokeEffect'))) return;
+        if (!revoke.isConnected || revoke.disabled) return;
         await revokeAccess(projectID, peer.id);
         if (settings.open && document.activeElement === document.body) {
           (revoke.isConnected ? revoke : el('close-project-settings')).focus();

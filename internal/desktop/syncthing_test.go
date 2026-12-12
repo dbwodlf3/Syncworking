@@ -1,11 +1,14 @@
 package desktop
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,10 +92,16 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	if !ok {
 		t.Fatal("missing project rules marker")
 	}
-	for _, name := range []string{agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "receiver-secret", "task-hooks", "control-key", "nearby-key", ".codex", ".claude"} {
+	for _, name := range []string{
+		agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "receiver-secret", "task-hooks", "control-key", "nearby-key",
+		".codex", ".claude", ".npmrc", ".pypirc", ".docker", ".kube", "*.ppk",
+	} {
 		if !strings.Contains(required, "\n"+name+"{,~*}\n") {
 			t.Fatalf("missing credential exclusion for %s", name)
 		}
+	}
+	if !strings.Contains(required, "\n*.local.*\n") {
+		t.Fatal("missing local overrides exclusion")
 	}
 	legacy := strings.TrimRight(strings.ReplaceAll(legacyIgnoreTemplate, "\r\n", "\n"), "\n")
 	custom := "// Project-owned rules.\n/private-work\n!keep.tmp\n*~"
@@ -142,7 +151,11 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	if got, err := os.ReadFile(file); err != nil || string(got) != edited {
 		t.Fatal("overwrote the folder's own rules", err)
 	}
-	for _, unrecognized := range []string{custom, strings.Replace(template, "\n.env{,~*}\n", "\n!.env\n", 1)} {
+	for _, unrecognized := range []string{
+		custom,
+		strings.Replace(template, "\n.env{,~*}\n", "\n!.env\n", 1),
+		strings.Replace(template, "\n.npmrc{,~*}\n", "\n!.npmrc\n", 1),
+	} {
 		if err := os.WriteFile(file, []byte(unrecognized), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -152,6 +165,41 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 		if got, err := os.ReadFile(file); err != nil || string(got) != unrecognized {
 			t.Fatal("overwrote an unrecognized custom file", err)
 		}
+	}
+}
+
+func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
+	template := strings.ReplaceAll(testIgnoreTemplate(t), "\r\n", "\n")
+	required, defaults, ok := strings.Cut(template, projectRulesMarker+"\n")
+	previous, _, found := strings.Cut(required, credentialRulesMarker+"\n")
+	if !ok || !found || !strings.HasSuffix(previous, "secrets{,~*}\n\n") {
+		t.Fatal("missing boundary after the previous protected rules")
+	}
+	for _, tc := range []struct{ name, bom, newline, tail string }{
+		{"original defaults", "", "\n", "\n\n" + projectRulesMarker + "\n" + defaults},
+		{"edited defaults", "\uFEFF", "\r\n", "\r\n\r\n" + projectRulesMarker + "\r\n!keep.tmp\n*.tmp\r\n"},
+		{"no marker", "", "\n", "\n!important.txt\r\n!.npmrc"},
+		{"no final newline", "\uFEFF", "\r\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, ".stignore")
+			content := func(prefix string) string {
+				return tc.bom + strings.ReplaceAll(strings.TrimRight(prefix, "\n"), "\n", tc.newline) + tc.tail
+			}
+			if err := os.WriteFile(file, []byte(content(previous)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := prepareIgnores(dir, template); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(file)
+				if err != nil || string(got) != content(required) {
+					t.Fatal("expected one credential block and an unchanged user suffix", err)
+				}
+			}
+		})
 	}
 }
 
@@ -176,6 +224,70 @@ func TestStaleSyncFolderStartup(t *testing.T) {
 	configuration(t.TempDir())
 	if paused, err := staleSyncFolders(profile, project, allowed); err != nil || !paused {
 		t.Fatal("stale folder was allowed to start", err)
+	}
+}
+
+func TestPausedStartupProtectsFormerFolderMarkers(t *testing.T) {
+	profile, current, former := t.TempDir(), t.TempDir(), t.TempDir()
+	manifest := filepath.Join(profile, "manifest")
+	expected := expectedSyncFolders("project", manifest, []projects.Folder{{ID: "shared", Path: current}})
+	for _, tc := range []struct {
+		name, id, path string
+		fresh, reset   bool
+	}{
+		{"removed before last shutdown", "removed", former, false, true},
+		{"moved to another path", "shared", former, false, true},
+		{"unchanged", "shared", current, false, false},
+		{"reused after rejoining", "shared", current, true, true},
+		{"unchanged manifest", "project-manifest", manifest, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var patched, deleted atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/rest/config/folders/"+tc.id {
+					t.Errorf("unexpected path %q", r.URL.Path)
+				}
+				switch r.Method {
+				case http.MethodPatch:
+					var settings struct {
+						Paused           bool
+						Path, MarkerName string
+					}
+					if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+						t.Error(err)
+					}
+					files, err := os.ReadDir(settings.Path)
+					if !settings.Paused || settings.MarkerName != ".stfolder" || filepath.Dir(settings.Path) != profile ||
+						settings.Path == manifest || err != nil || len(files) != 0 {
+						t.Errorf("expected a paused folder in a private empty directory, got %+v, %v", settings, err)
+					}
+					patched.Store(true)
+				case http.MethodDelete:
+					if !patched.Load() {
+						t.Error("the old path was still configured when its index was dropped")
+					}
+					deleted.Store(true)
+				default:
+					t.Errorf("unexpected request %s", r.Method)
+				}
+			}))
+			defer server.Close()
+			session := &syncSession{
+				url: server.URL, client: server.Client(), projectID: "project",
+				manifestDir: manifest, pausedStartup: true,
+			}
+			path, _ := json.Marshal(tc.path)
+			folders := map[string]syncConfigRecord{tc.id: {"path": path}}
+			if err := session.removeObsoleteFolders(folders, expected, tc.fresh); err != nil {
+				t.Fatal(err)
+			}
+			if patched.Load() != tc.reset || deleted.Load() != tc.reset {
+				t.Fatalf("patch = %t, delete = %t, want reset = %t", patched.Load(), deleted.Load(), tc.reset)
+			}
+			if files, err := os.ReadDir(profile); err != nil || len(files) != 0 {
+				t.Fatalf("reset directory was left behind: %v, %v", files, err)
+			}
+		})
 	}
 }
 

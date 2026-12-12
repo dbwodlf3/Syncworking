@@ -19,7 +19,10 @@ import (
 //go:embed legacy_stignore.txt
 var legacyIgnoreTemplate string
 
-const projectRulesMarker = "// Add project rules here, before the optional defaults below."
+const (
+	credentialRulesMarker = "// Package credentials, container profiles and local overrides."
+	projectRulesMarker    = "// Add project rules here, before the optional defaults below."
+)
 
 func prepareIgnores(folder, ignoreTemplate string) error {
 	file := filepath.Join(folder, ".stignore")
@@ -39,13 +42,28 @@ func prepareIgnores(folder, ignoreTemplate string) error {
 	if _, ok := cutIgnoreRules(existing, required); ok {
 		return nil
 	}
-	custom, recognized := legacyProjectRules(existing)
-	if !marked || !recognized {
-		return errors.New("stignore.template을 기준으로 .stignore를 구성하고 표시된 위치에 프로젝트 규칙을 넣은 뒤 다시 시작하세요")
-	}
 	newline := "\n"
 	if first, _, _ := strings.Cut(existing, "\n"); strings.HasSuffix(first, "\r") {
 		newline = "\r\n"
+	}
+	// The previous managed prefix ended before the credential block. Everything
+	// after its last rule belongs to the user, including any edited defaults.
+	if previous, _, ok := strings.Cut(required, "\n"+credentialRulesMarker+"\n"); marked && ok {
+		tail, matched := cutIgnoreRules(existing, previous)
+		if matched && !strings.HasPrefix(strings.TrimLeft(tail, "\r\n"), credentialRulesMarker) {
+			prefix := string(data[:len(data)-len(tail)])
+			added := strings.TrimRight(strings.TrimPrefix(required, previous), "\n")
+			if strings.HasSuffix(prefix, "\n") {
+				added += "\n"
+			} else {
+				added = "\n" + added
+			}
+			return atomicfile.Replace(file, folder, []byte(prefix+strings.ReplaceAll(added, "\n", newline)+tail))
+		}
+	}
+	custom, recognized := legacyProjectRules(existing)
+	if !marked || !recognized {
+		return errors.New("stignore.template을 기준으로 .stignore를 구성하고 표시된 위치에 프로젝트 규칙을 넣은 뒤 다시 시작하세요")
 	}
 	leading := strings.ReplaceAll(required+projectRulesMarker+"\n", "\n", newline)
 	if bom {
@@ -129,6 +147,22 @@ type profileFolder struct {
 	Path string `xml:"path,attr"`
 }
 
+// Use the same ID and resolved path checks on startup, repair and admission.
+type syncFolderPaths map[string]string
+
+func expectedSyncFolders(projectID, manifestDir string, folders []projects.Folder) syncFolderPaths {
+	paths := syncFolderPaths{projectID + "-manifest": manifestDir}
+	for _, folder := range folders {
+		paths[folder.ID] = folder.Path
+	}
+	return paths
+}
+
+func (paths syncFolderPaths) matches(id, path string) bool {
+	want, ok := paths[id]
+	return ok && filepath.IsAbs(path) && filepath.Clean(path) == filepath.Clean(want)
+}
+
 func readProfileFolders(profile string) ([]profileFolder, error) {
 	file, err := os.Open(filepath.Join(profile, "config.xml"))
 	if err != nil {
@@ -151,20 +185,58 @@ func staleSyncFolders(profile, projectID string, allowed []projects.Folder) (boo
 	if err != nil {
 		return false, err
 	}
-	paths := make(map[string]string, len(allowed)+1)
-	if allowed != nil {
-		paths[projectID+"-manifest"] = filepath.Join(profile, "manifest")
+	if allowed == nil {
+		// A guest awaiting approval cannot reuse even its old manifest.
+		return len(folders) != 0, nil
 	}
-	for _, folder := range allowed {
-		paths[folder.ID] = folder.Path
-	}
+	paths := expectedSyncFolders(projectID, filepath.Join(profile, "manifest"), allowed)
 	for _, folder := range folders {
-		want, ok := paths[folder.ID]
-		if !ok || !filepath.IsAbs(folder.Path) || filepath.Clean(folder.Path) != filepath.Clean(want) {
+		if !paths.matches(folder.ID, folder.Path) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (session *syncSession) removeObsoleteFolders(folders map[string]syncConfigRecord, wanted syncFolderPaths, newRegistration bool) error {
+	var resetDir string
+	for id, record := range folders {
+		if _, keep := wanted[id]; keep {
+			if !session.pausedStartup {
+				continue
+			}
+			var path string
+			if err := json.Unmarshal(record["path"], &path); err != nil {
+				return err
+			}
+			// After a fresh registration, even a reused path needs a new index.
+			if wanted.matches(id, path) && (!newRegistration || id == session.projectID+"-manifest") {
+				continue
+			}
+		}
+		endpoint := "config/folders/" + id
+		if session.pausedStartup {
+			// Syncthing removes the folder marker when it drops an index. An
+			// interrupted edit or a rejoin can leave a path now owned elsewhere.
+			// Redirect the paused record to an empty private directory first.
+			if resetDir == "" {
+				var err error
+				resetDir, err = os.MkdirTemp(filepath.Dir(session.manifestDir), "reset-folders-")
+				if err != nil {
+					return err
+				}
+				defer os.Remove(resetDir)
+			}
+			settings := map[string]any{"paused": true, "path": resetDir, "markerName": ".stfolder"}
+			if err := session.api(http.MethodPatch, endpoint, settings, nil); err != nil {
+				return err
+			}
+		}
+		if err := session.api(http.MethodDelete, endpoint, nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (engine *syncEngine) configureFolders(project projects.Project, newRegistration bool) error {
@@ -203,13 +275,15 @@ func (engine *syncEngine) configureFolders(project projects.Project, newRegistra
 	if err := os.MkdirAll(control.Path, 0700); err != nil {
 		return err
 	}
-	wanted := make(map[string]bool, len(project.Folders)+1)
-	updates := make([]map[string]json.RawMessage, 0, len(project.Folders)+1)
+	wanted := expectedSyncFolders(project.ID, control.Path, project.Folders)
+	if err := session.removeObsoleteFolders(folders, wanted, newRegistration); err != nil {
+		return err
+	}
+	updates := make([]syncConfigRecord, 0, len(wanted))
 	for _, folder := range append(append([]projects.Folder(nil), project.Folders...), control) {
-		wanted[folder.ID] = true
 		record := folders[folder.ID]
 		if record == nil {
-			record = make(map[string]json.RawMessage, len(defaults))
+			record = make(syncConfigRecord, len(defaults))
 			for key, value := range defaults {
 				record[key] = value
 			}
@@ -229,33 +303,6 @@ func (engine *syncEngine) configureFolders(project projects.Project, newRegistra
 			record["paused"] = json.RawMessage("false")
 		}
 		updates = append(updates, record)
-	}
-	var resetDir string
-	if newRegistration && session.pausedStartup {
-		// Removing a Syncthing folder drops its index and removes its marker.
-		// The previous path may now belong to another project. Point paused
-		// folders at an empty private directory before forgetting their index.
-		resetDir, err = os.MkdirTemp(filepath.Dir(session.manifestDir), "reset-folders-")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(resetDir)
-	}
-	for id := range folders {
-		reset := resetDir != "" && id != control.ID
-		if wanted[id] && !reset {
-			continue
-		}
-		endpoint := "config/folders/" + id
-		if reset {
-			settings := map[string]any{"paused": true, "path": resetDir, "markerName": ".stfolder"}
-			if err := session.api(http.MethodPatch, endpoint, settings, nil); err != nil {
-				return err
-			}
-		}
-		if err := session.api(http.MethodDelete, endpoint, nil, nil); err != nil {
-			return err
-		}
 	}
 	if err := session.api(http.MethodPut, "config/folders", updates, nil); err != nil {
 		return err
@@ -289,12 +336,12 @@ func (engine *syncEngine) renameProject(project projects.Project) error {
 	return nil
 }
 
-func (session *syncSession) readFolders() (map[string]map[string]json.RawMessage, error) {
-	var records []map[string]json.RawMessage
+func (session *syncSession) readFolders() (map[string]syncConfigRecord, error) {
+	var records []syncConfigRecord
 	if err := session.api(http.MethodGet, "config/folders", nil, &records); err != nil {
 		return nil, err
 	}
-	folders := make(map[string]map[string]json.RawMessage, len(records))
+	folders := make(map[string]syncConfigRecord, len(records))
 	for _, record := range records {
 		var id string
 		if err := json.Unmarshal(record["id"], &id); err != nil {

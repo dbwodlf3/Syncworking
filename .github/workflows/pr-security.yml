@@ -31,6 +31,18 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/test-invitations.ps1
 
+      - name: Check project navigation and interface translations
+        run: node --test tests/frontend.test.mjs
+
+      - name: Check catalog integrity and conflict previews
+        run: go test -mod=readonly -count=1 ./internal/projects ./internal/diff
+
+      - name: Check session recovery, admission and activity privacy
+        run: >-
+          go test -mod=readonly -count=1
+          -run '^Test(AdmissionRetries|FailedAdmission|FailedFolderRollback|OfflineEdit|PairCommits|PausedStartup|ProjectSurvives|ProjectListShows|ReceiveRetry|ReceivedRename|ActivityResume|ActivityIndexMatches|ReceiverDeclines|UndoQueuedFolder|LateRemoval|FolderRemovalRollback|TildeDirectorySync)'
+          ./internal/desktop
+
       - name: Test local credentials, signed activity and failed reservations
         run: go test -mod=readonly -count=1 -run 'Test(APITokenLifecycle|ClientTrustsOnlyItsLocalIdentity|SharedFolderIgnoreUpgrade|StaleSyncFolderStartup|ProjectFolderOwnership|DesktopProjectsAreIndependent|ProjectAPIManagementBoundaries|PendingActivityPreservesRecordedVersions|ActivityIndexBudgetAndLegacyTrust|ReleaseUnregisteredProjectPorts|MCPManageProjectLifecycle|MCPDirectInvitation)$' ./internal/agentapi ./internal/projects ./internal/desktop
 

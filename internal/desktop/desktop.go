@@ -40,6 +40,7 @@ type Desktop struct {
 	root, joinRoot, library string
 	ignoreTemplate          string
 	releaseVersion          string
+	sessionMu               sync.Mutex // Serializes session creation with edits to unopened projects.
 	mu                      sync.Mutex
 	sessions                map[string]*App
 	failures                map[string]string
@@ -66,6 +67,8 @@ type ProjectList struct {
 	Projects              []projects.Entry
 	Open                  []string
 	Waiting               []string
+	Issues                []string                  `json:",omitempty"`
+	Approvals             []string                  `json:",omitempty"`
 	WaitingSpaces         map[string]string         `json:",omitempty"`
 	FileConflicts         map[string][]FileConflict `json:",omitempty"`
 }
@@ -95,6 +98,9 @@ func (d *Desktop) Projects() (ProjectList, error) {
 	d.mu.Lock()
 	result.AgentConnections = d.agentConnections
 	for _, entry := range entries {
+		if d.failures[entry.ID] != "" {
+			result.Issues = append(result.Issues, entry.ID)
+		}
 		if conflicts := d.fileConflicts[entry.ID].Files; len(conflicts) > 0 {
 			if result.FileConflicts == nil {
 				result.FileConflicts = make(map[string][]FileConflict)
@@ -107,6 +113,9 @@ func (d *Desktop) Projects() (ProjectList, error) {
 		ws.mu.Lock()
 		if ws.active != nil {
 			result.Open = append(result.Open, id)
+			if ws.invite.pending() != nil {
+				result.Approvals = append(result.Approvals, id)
+			}
 		}
 		if ws.waiting != nil {
 			result.Waiting = append(result.Waiting, id)
@@ -118,6 +127,7 @@ func (d *Desktop) Projects() (ProjectList, error) {
 		ws.mu.Unlock()
 	}
 	sort.Strings(result.Open)
+	sort.Strings(result.Approvals)
 	sort.Strings(result.Waiting)
 	return result, nil
 }
@@ -180,6 +190,7 @@ func (d *Desktop) OpenProject(id, binary string) (DesktopState, error) {
 	}
 	state, err := ws.open(entry, binary)
 	if err == nil && state.Entry != nil && state.Sync.Running {
+		d.setSessionFailure(id, ws, nil)
 		d.rememberLastProject(state.Entry.ID, binary)
 	}
 	return state, err
@@ -205,31 +216,40 @@ func (d *Desktop) JoinInSpace(spaceID, input, binary string) (string, error) {
 }
 
 func (d *Desktop) Status(id string) (DesktopState, error) {
+	var state DesktopState
 	if ws := d.lookup(id); ws != nil {
-		state, err := ws.Status()
+		ws.mu.Lock()
+		wasWaiting := ws.waiting != nil
+		var err error
+		state, err = ws.state()
+		if state.Sync.Error != "" {
+			d.setSessionFailure(id, ws, errSyncExited)
+		}
+		ws.mu.Unlock()
 		if err != nil {
 			return state, err
 		}
-		d.mu.Lock()
-		message := d.failures[id]
-		d.mu.Unlock()
-		if message != "" {
-			state.Sync.Error = message
-		}
-		if state.Entry != nil || state.WaitingID != "" || state.Sync.Error != "" {
-			return state, nil
+		if wasWaiting && state.Sync.Error != "" {
+			d.releaseSession(id, ws, false)
 		}
 	}
+	d.mu.Lock()
+	state.Sync.Error = d.failures[id]
+	d.mu.Unlock()
+	if state.Entry != nil || state.WaitingID != "" {
+		return state, nil
+	}
+	// A failed engine still has a local project. Keep the folders, settings
+	// and restart action available alongside the failure.
 	entry, err := d.registry().Read(id)
+	if os.IsNotExist(err) {
+		return state, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			return DesktopState{Sync: SyncStatus{Error: d.failures[id]}}, nil
-		}
 		return DesktopState{}, err
 	}
-	return DesktopState{Entry: &entry}, nil
+	state.Entry = &entry
+	return state, nil
 }
 
 func (d *Desktop) StopProject(id string) {
@@ -248,12 +268,16 @@ func (d *Desktop) StopProject(id string) {
 func (d *Desktop) RemoveProject(id string) error {
 	d.remoteSetupMu.Lock()
 	defer d.remoteSetupMu.Unlock()
+	d.sessionMu.Lock()
 	ws := d.lookup(id)
 	if ws != nil {
+		d.sessionMu.Unlock()
 		defer d.releaseSession(id, ws, false)
 		ws.mu.Lock()
 		defer ws.mu.Unlock()
 		ws.stopLocked()
+	} else {
+		defer d.sessionMu.Unlock()
 	}
 	if err := d.disconnectRegistration(id, ws == nil); err != nil {
 		return err

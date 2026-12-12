@@ -122,7 +122,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 			if state.WaitingID != "" {
 				var next DesktopState
 				next, err = app.CheckJoin()
-				if errors.Is(err, errAdmissionClosed) {
+				if errors.Is(err, errAdmissionClosed) || (err != nil && session.exited()) {
 					return err
 				}
 				if err == nil {

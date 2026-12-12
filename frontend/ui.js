@@ -42,3 +42,17 @@ export function setMessage(id, message = '') {
   node.textContent = message;
   node.hidden = !message;
 }
+
+export function confirmSharingChange(action, name, identifier, effect) {
+  const dialog = el('sharing-confirm');
+  el('sharing-title').textContent = action;
+  el('sharing-name').textContent = name;
+  el('sharing-id').textContent = identifier;
+  el('sharing-effect').textContent = effect;
+  dialog.querySelector('.danger').textContent = action;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+  });
+}

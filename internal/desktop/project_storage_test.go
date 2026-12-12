@@ -1,12 +1,105 @@
 package desktop
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
+
+func TestFailedFolderRollbackStopsEngine(t *testing.T) {
+	entry := makeSpaceTestEntry("a", projects.DefaultSpaceID, "Example")
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/rest/system/shutdown" {
+			close(done)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	session := &syncSession{projectID: entry.ID, url: server.URL, client: server.Client(), done: done}
+	ws := &App{active: &entry, engine: &syncEngine{active: session}}
+	cause := errors.New("catalog save failed")
+	err := ws.rollbackFolders(cause, entry.Project)
+	if !errors.Is(err, cause) || err == cause || ws.active != nil || ws.engine.active != nil || !session.exited() {
+		t.Fatalf("expected both errors and a stopped session, got %v", err)
+	}
+}
+
+func TestReceiveRetryReusesOnlyDirectoriesCreatedByThisSession(t *testing.T) {
+	app := &App{store: projects.Store{Directory: t.TempDir(), FolderRoot: t.TempDir()}}
+	incoming := makeSpaceTestEntry("a", projects.DefaultSpaceID, "Studio")
+	incoming.Project.Folders = []projects.Folder{{ID: incoming.ID + "-01", Name: "Docs"}}
+	assign := func() string {
+		t.Helper()
+		entry := incoming
+		if err := app.pendingStorage.Assign(app.store, &entry, nil); err != nil {
+			t.Fatal(err)
+		}
+		return entry.Project.Folders[0].Path
+	}
+	first := assign()
+	if got := assign(); got != first {
+		t.Fatalf("retry made a second folder: %q, first %q", got, first)
+	}
+	if err := os.Rename(first, first+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(first, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := assign(); got != first+" (2)" {
+		t.Fatalf("retry selected %q after the original directory changed", got)
+	}
+	projectDir := filepath.Dir(first)
+	if err := os.Rename(projectDir, projectDir+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(projectDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := assign(); filepath.Dir(got) != projectDir+" (2)" {
+		t.Fatalf("retry adopted a replacement project directory: %q", got)
+	}
+}
+
+func TestReceivedRenameRollsBackOnCatalogFailure(t *testing.T) {
+	store := projects.Store{Directory: t.TempDir(), FolderRoot: t.TempDir()}
+	entry := makeSpaceTestEntry("a", projects.DefaultSpaceID, "Before")
+	if err := store.Save(entry); err != nil {
+		t.Fatal(err)
+	}
+	session := &syncSession{manifestDir: t.TempDir(), role: "guest", project: entry.Project}
+	app := &App{store: store, active: &entry, engine: &syncEngine{active: session}}
+	if err := session.publishChange("0123456789abcdef01234567", projectChange{Name: "After", Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// The library is still lockable, but the target space no longer exists.
+	if err := os.WriteFile(filepath.Join(store.Directory, "spaces.json"), []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.refreshProject(); !errors.Is(err, projects.ErrSpaceMissing) {
+		t.Fatalf("expected save failure, got %v", err)
+	}
+	if app.active.Label() != "Before" || session.project.Label() != "Before" {
+		t.Fatalf("unsaved rename became active: %q, %q", app.active.Label(), session.project.Label())
+	}
+	if err := os.Remove(filepath.Join(store.Directory, "spaces.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.refreshProject(); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Read(entry.ID)
+	if err != nil || stored.Label() != "After" || app.active.Label() != "After" || session.project.Label() != "After" {
+		t.Fatalf("retry failed to persist rename: %+v, %v", stored, err)
+	}
+}
 
 func TestDraftFolderLocationsBeforeCreation(t *testing.T) {
 	base := t.TempDir()

@@ -135,14 +135,24 @@ func TestActivityCaptureBindsHistoryToIndexedVersions(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/rest/db/browse" {
+			if r.URL.Query().Get("prefix") != "" {
+				t.Error("seed visited a private directory")
+				http.NotFound(w, r)
+				return
+			}
 			if browseAttempts.Add(1) == 1 {
 				http.Error(w, "index starting", http.StatusServiceUnavailable)
 				return
 			}
-			json.NewEncoder(w).Encode([]map[string]any{{"name": name, "type": "FILE_INFO_TYPE_FILE", "size": len("first")}})
+			json.NewEncoder(w).Encode([]map[string]any{
+				{"name": ".Git", "type": "FILE_INFO_TYPE_DIRECTORY"},
+				{"name": "local.pem", "type": "FILE_INFO_TYPE_FILE", "size": 5},
+				{"name": name, "type": "FILE_INFO_TYPE_FILE", "size": len("first")},
+			})
 			return
 		}
 		if r.URL.Path != "/rest/db/file" || r.URL.Query().Get("file") != name {
+			t.Errorf("unexpected index lookup: %s", r.URL.Path)
 			http.NotFound(w, r)
 			return
 		}
@@ -232,13 +242,8 @@ func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
 	}
 }
 
-func TestPendingActivityPreservesRecordedVersions(t *testing.T) {
-	profile := t.TempDir()
-	directory := filepath.Join(profile, "manifest")
-	if err := os.Mkdir(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
-	projectID := strings.Repeat("a", 32)
+func activityTestDevice(t *testing.T, profile string) string {
+	t.Helper()
 	identity, _, err := createCertificate(time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +254,17 @@ func TestPendingActivityPreservesRecordedVersions(t *testing.T) {
 	}
 	putFixture(t, filepath.Join(profile, "key.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})))
 	putFixture(t, filepath.Join(profile, "cert.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.Certificate[0]})))
-	device := activityDeviceID(identity.Certificate[0])
+	return activityDeviceID(identity.Certificate[0])
+}
+
+func TestPendingActivityPreservesRecordedVersions(t *testing.T) {
+	profile := t.TempDir()
+	directory := filepath.Join(profile, "manifest")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	projectID := strings.Repeat("a", 32)
+	device := activityTestDevice(t, profile)
 	seen := ActivityFile{FolderID: projectID + "-01", Folder: "Shared", Path: "notes.txt", Time: time.Now().UTC(),
 		Comparison: "text", Before: activityHash([]byte("old"), activityBlockSize), After: activityHash([]byte("new"), activityBlockSize)}
 	s := &syncSession{projectID: projectID, deviceID: device, manifestDir: directory}
@@ -284,5 +299,54 @@ func TestPendingActivityPreservesRecordedVersions(t *testing.T) {
 	batch.Name = "changed"
 	if _, ok := batch.verify(projectID, name); ok {
 		t.Fatal("modified authorship accepted")
+	}
+}
+
+func TestActivityResumeRechecksReservedPaths(t *testing.T) {
+	profile := t.TempDir()
+	directory := filepath.Join(profile, "manifest")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := strings.Repeat("a", 32)
+	journal := newActivityJournal(directory, project)
+	device := activityTestDevice(t, profile)
+	name := "activity-" + device + "-00000000000000000000.json"
+	file := ActivityFile{FolderID: project + "-01", Folder: "Shared", Path: "Samples~/guide.md", Time: time.Now().UTC()}
+	private := file
+	private.Path = "nested/.Env.local"
+	batch := activityBatch{ProjectContributor: ProjectContributor{DeviceID: device, Files: []ActivityFile{private, file}}}
+	if err := batch.sign(profile, project, name); err != nil {
+		t.Fatal(err)
+	}
+	pending := activityPublication{Next: activityCursor{Offset: 10}, Batch: batch.ProjectContributor,
+		Certificate: batch.Certificate, Signature: batch.Signature}
+	if err := manifest.Write(journal.pendingPath, pending); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, err := journal.resume(); err != nil || !resumed {
+		t.Fatalf("resuming older signed batch: %v", err)
+	}
+	var published activityBatch
+	if found, err := manifest.Read(filepath.Join(directory, name), &published); err != nil || !found {
+		t.Fatalf("read published batch: %v", err)
+	}
+	if verified, _ := published.verify(project, name); !verified || len(published.Files) != 1 || published.Files[0] != file {
+		t.Fatalf("expected only the re-signed public edit: %+v", published.Files)
+	}
+	pending = activityPublication{Start: 10, Next: activityCursor{Offset: 20},
+		Batch: ProjectContributor{DeviceID: device, Files: []ActivityFile{private}}}
+	if err := manifest.Write(journal.pendingPath, pending); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, err := journal.resume(); err != nil || !resumed {
+		t.Fatalf("resuming private batch: %v", err)
+	}
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected publication: %v, %v", entries, err)
+	}
+	var cursor activityCursor
+	if _, err := manifest.Read(journal.cursorPath, &cursor); err != nil || cursor.Offset != 20 {
+		t.Fatalf("private batch stalled the audit log: %+v, %v", cursor, err)
 	}
 }

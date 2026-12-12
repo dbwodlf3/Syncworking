@@ -117,15 +117,17 @@ CREATE TABLE IF NOT EXISTS events(
 	verified INTEGER, latest INTEGER DEFAULT 0, body BLOB, PRIMARY KEY(batch,seq));
 CREATE INDEX IF NOT EXISTS history ON events(device,folder,path,at DESC,batch,seq);
 CREATE INDEX IF NOT EXISTS preferred ON events(device,folder,path,verified DESC,at DESC,batch,seq);
-CREATE INDEX IF NOT EXISTS recent ON events(at DESC,device,folder,path) WHERE latest=1;
-CREATE UNIQUE INDEX IF NOT EXISTS latest_file ON events(device,folder,path) WHERE latest=1;
+CREATE INDEX IF NOT EXISTS recent ON events(at DESC,device,folder,path,verified) WHERE latest=1;
+CREATE UNIQUE INDEX IF NOT EXISTS latest_file ON events(device,folder,path,verified) WHERE latest=1;
 CREATE TABLE IF NOT EXISTS dirty(device TEXT,folder TEXT,path TEXT,PRIMARY KEY(device,folder,path));`
 
 func (idx *activityIndex) openDB(ctx context.Context, directory string) error {
 	if idx.db != nil {
 		return nil
 	}
-	name := filepath.ToSlash(filepath.Join(filepath.Dir(directory), "activity-index-v1.sqlite"))
+	// Rebuild from the signed batches. Older caches include paths that are
+	// now reserved and keep a single preferred event across all time ranges.
+	name := filepath.ToSlash(filepath.Join(filepath.Dir(directory), "activity-index-v2.sqlite"))
 	if !strings.HasPrefix(name, "/") {
 		name = "/" + name
 	}
@@ -151,7 +153,12 @@ func activityTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:
 
 func (idx *activityIndex) page(ctx context.Context, since time.Time, page activityPage) ([]json.RawMessage, int, error) {
 	from := activityTime(since)
-	where, order := "latest=1 AND at>=?", "at DESC,device,folder,path"
+	// Compare at most two candidates per file. A verified edit outside the
+	// requested period must not hide a newer legacy edit inside the period.
+	where := `latest=1 AND at>=?1 AND (verified=1 OR NOT EXISTS (
+		SELECT 1 FROM events v WHERE v.device=events.device AND v.folder=events.folder
+			AND v.path=events.path AND v.latest=1 AND v.verified=1 AND v.at>=?1))`
+	order := "at DESC,device,folder,path"
 	args := []any{from}
 	if file := page.history; file != nil {
 		where, order = "device=? AND folder=? AND path=? AND at>=?", "at DESC,batch,seq"
@@ -328,7 +335,8 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 		UPDATE events SET latest=0 WHERE latest=1 AND (device,folder,path) IN (SELECT * FROM dirty);
 		UPDATE events SET latest=1 WHERE rowid IN (
 			SELECT (SELECT rowid FROM events e WHERE e.device=d.device AND e.folder=d.folder AND e.path=d.path
-				ORDER BY verified DESC,at DESC,batch,seq LIMIT 1) FROM dirty d);
+				AND e.verified=v.verified ORDER BY at DESC,batch,seq LIMIT 1)
+			FROM dirty d CROSS JOIN (SELECT 0 AS verified UNION ALL SELECT 1) v);
 		DELETE FROM dirty;`); err != nil {
 		return false, err
 	}

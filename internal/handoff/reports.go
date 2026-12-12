@@ -42,7 +42,10 @@ func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
 		return d, "", false, err
 	}
 	old := d.Report
-	if old.Status == in.Status && old.Note == in.Note {
+	// A new clarification can leave the worker blocked on the same issue.
+	// Acknowledge that reply once, even if the issue text is identical.
+	if old.Status == in.Status && old.Note == in.Note &&
+		(in.observedReply == nil || (old.ObservedReplyRevision != nil && *old.ObservedReplyRevision >= *in.observedReply)) {
 		return d, owner, true, nil
 	}
 	if terminalReport(old.Status) || old.Revision != in.Revision {
@@ -60,6 +63,9 @@ func (s *Session) Report(ctx context.Context, in Progress) (Report, error) {
 
 func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence, expected []File) (Report, error) {
 	var report Report
+	if in.Status != "issue" {
+		in.observedReply = nil
+	}
 	if !projects.ValidID(in.WorkerKey) || !textWithin(in.Note, 2048) || !workerStatus(in.Status) {
 		return report, invalid("provide your private worker key, a valid report status and a note (up to 2048 bytes)")
 	}
@@ -100,6 +106,7 @@ func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence, e
 	if err != nil || retry {
 		return d.Report, err
 	}
-	report = Report{Status: in.Status, Note: in.Note, Revision: in.Revision + 1, UpdatedAt: time.Now().UTC(), Outputs: outputs, Evidence: evidence}
+	report = Report{Status: in.Status, Note: in.Note, Revision: in.Revision + 1, UpdatedAt: time.Now().UTC(),
+		Outputs: outputs, Evidence: evidence, ObservedReplyRevision: in.observedReply}
 	return report, saveRecord(s, "report", in.ID, storedRecord[Report]{Owner: owner, Value: report})
 }

@@ -21,5 +21,6 @@
 
 ## Development
 
+- [Project state and recovery](recovery.md) covers folder ownership, partial failures, session locks and restart behavior.
 - [Local agent API](agent-api.md) covers credentials, folder and project scope, HTTP routes and MCP tools.
 - [Build and release](build-and-release.md) covers the module layout, test commands, Windows installer and Linux agent archives.

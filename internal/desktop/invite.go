@@ -337,7 +337,7 @@ func (active *invitation) decide(id string, approve bool, supplied string) error
 				return errors.New("승인 코드가 일치하지 않습니다. 상대 PC 화면을 확인하세요")
 			}
 		}
-		if _, err := active.engine.pairFor(active.session, id, active.request.Address); err != nil {
+		if err := active.engine.pairFor(active.session, id, active.request.Address); err != nil {
 			return err
 		}
 		active.decision = "approved"

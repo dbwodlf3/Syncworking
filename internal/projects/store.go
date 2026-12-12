@@ -58,6 +58,22 @@ func ValidEntryID(id string) bool {
 	return entryIDPattern.MatchString(id)
 }
 
+// Keep the catalog readable after every save. The optional entry ID suffix
+// identifies a guest's host, while the prefix always identifies the project.
+func (entry Entry) validate() error {
+	projectID, _, _ := strings.Cut(entry.ID, "-")
+	if !ValidEntryID(entry.ID) || projectID != entry.Project.ID {
+		return errors.New("저장된 프로젝트 ID가 올바르지 않습니다")
+	}
+	if (entry.Role != "host" && entry.Role != "guest") || (entry.LocalName != "" && !ValidLabel(entry.LocalName)) {
+		return errors.New("저장된 프로젝트를 읽을 수 없습니다")
+	}
+	if entry.StorageDirectory != "" && !validStorageDirectory(entry.StorageDirectory) {
+		return errStoragePath
+	}
+	return entry.Project.Validate()
+}
+
 func (s Store) Remove(id string) error {
 	if !ValidEntryID(id) {
 		return errors.New("프로젝트 ID가 올바르지 않습니다")
@@ -79,10 +95,10 @@ func (s Store) readStoredEntry(id string) (Entry, error) {
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return entry, err
 	}
-	if entry.ID != id || (entry.Role != "host" && entry.Role != "guest") {
+	if entry.ID != id {
 		return entry, errors.New("저장된 프로젝트를 읽을 수 없습니다")
 	}
-	return entry, entry.Project.Validate()
+	return entry, entry.validate()
 }
 
 func projectNameTaken(entries []Entry, entry Entry, name string) bool {
@@ -193,6 +209,9 @@ func (s Store) writeEntryLocked(entry Entry) error {
 }
 
 func (s Store) prepareEntryLocked(entry *Entry, allowSuffix bool) error {
+	if err := entry.validate(); err != nil {
+		return err
+	}
 	if entry.SpaceID == "" {
 		entry.SpaceID = DefaultSpaceID
 	}
@@ -235,5 +254,10 @@ func (s Store) Save(entry Entry) error {
 }
 
 func (s Store) SaveReceived(entry *Entry) error {
-	return s.storeEntry(entry, true)
+	updated := *entry
+	if err := s.storeEntry(&updated, true); err != nil {
+		return err
+	}
+	*entry = updated
+	return nil
 }

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
-	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -142,7 +141,7 @@ func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, sca
 	file.Comparison = "unavailable"
 	relative, err := filepath.Localize(file.Path)
 	folder, _ := s.project.FolderByID(file.FolderID)
-	if err != nil || relative == "." || !filepath.IsAbs(folder.Path) {
+	if err != nil || !validActivityPath(file.Path) || !filepath.IsAbs(folder.Path) {
 		return nil
 	}
 	local, ok := s.indexedFile(file.FolderID, file.Path)
@@ -247,7 +246,7 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 			return // Retry a temporary index outage on the next pass.
 		}
 		for _, entry := range entries {
-			if !fs.ValidPath(entry.Name) || entry.Name == "." || strings.Contains(entry.Name, "/") || conflicts.IsCopyName(entry.Name) {
+			if strings.Contains(entry.Name, "/") || !validActivityPath(entry.Name) {
 				continue
 			}
 			dir := entry.Type == "FILE_INFO_TYPE_DIRECTORY"
@@ -263,7 +262,7 @@ type fileHistoryTarget struct {
 }
 
 func (target fileHistoryTarget) validFor(projectID string) bool {
-	return deviceIDPattern.MatchString(target.deviceID) && projects.ValidFolderID(projectID, target.folderID) && fs.ValidPath(target.path)
+	return deviceIDPattern.MatchString(target.deviceID) && projects.ValidFolderID(projectID, target.folderID) && validActivityPath(target.path)
 }
 
 func (d *Desktop) ProjectFileHistory(id, deviceID, folderID, name string, days int) ([]ActivityFile, error) {

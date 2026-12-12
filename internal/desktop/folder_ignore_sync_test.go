@@ -28,6 +28,8 @@ func TestTildeDirectorySync(t *testing.T) {
 	ignored := []string{
 		pkg + "notes.txt~", pkg + "Dependencies~/lib/.env", pkg + "Dependencies~/lib/signing.key~",
 		pkg + "Samples~/.git/config", pkg + "Samples~/project-only.txt",
+		pkg + "Samples~/.npmrc", pkg + "Samples~/.pypirc~", pkg + "Samples~/.kube/config",
+		pkg + "Samples~/.docker/config.json", pkg + "Samples~/auth.ppk", pkg + "Samples~/settings.local.toml",
 	}
 	write := func(root, name, value string) {
 		t.Helper()

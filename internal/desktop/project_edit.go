@@ -111,17 +111,63 @@ func (ws *App) changeFolder(id string, edit folderEdit, profileRoot string) (Des
 		return ws.savePendingFolderChange(entry, change, profileRoot)
 	}
 	if err := ws.engine.configure(entry.Project); err != nil {
-		return DesktopState{}, errors.Join(err, ws.engine.configure(previous.Project))
+		return DesktopState{}, ws.rollbackFolders(err, previous.Project)
 	}
 	if err := ws.store.Save(entry); err != nil {
-		return DesktopState{}, errors.Join(err, ws.engine.configure(previous.Project))
+		return DesktopState{}, ws.rollbackFolders(err, previous.Project)
 	}
 	if err := ws.engine.publishChange(changeID, change); err != nil {
-		return DesktopState{}, errors.Join(err, ws.store.Save(previous), ws.engine.configure(previous.Project))
+		if restoreErr := ws.store.Save(previous); restoreErr != nil {
+			ws.stopLocked()
+			return DesktopState{}, errors.Join(err, restoreErr)
+		}
+		return DesktopState{}, ws.rollbackFolders(err, previous.Project)
 	}
 	ws.active = &entry
 	ws.updateInvitation(entry.Project)
 	return ws.state()
+}
+
+// Called while holding the folder ownership lock. A failed configuration
+// can have reached Syncthing even when its response never reached us.
+// Do not release that lock with unregistered folders still syncing.
+func (ws *App) rollbackFolders(cause error, previous projects.Project) error {
+	if err := ws.engine.configure(previous); err != nil {
+		ws.stopLocked()
+		return errors.Join(cause, err)
+	}
+	return cause
+}
+
+// The previous entry stays live until both configuration and publication
+// succeed. Clone only the collections affected by a confirmed removal.
+func dropFolderBindings(entry *projects.Entry, removed map[string]bool) bool {
+	if len(removed) == 0 {
+		return false
+	}
+	var local, git bool
+	entry.LocalFolders, local = withoutRemovedFolders(entry.LocalFolders, removed)
+	entry.GitFolders, git = withoutRemovedFolders(entry.GitFolders, removed)
+	isRemoved := func(id string) bool { return removed[id] }
+	if slices.ContainsFunc(entry.PendingFolderAdds, isRemoved) {
+		entry.PendingFolderAdds = slices.DeleteFunc(slices.Clone(entry.PendingFolderAdds), isRemoved)
+		return true
+	}
+	return local || git
+}
+
+func withoutRemovedFolders[T any](bindings map[string]T, removed map[string]bool) (map[string]T, bool) {
+	changed := false
+	for id := range bindings {
+		if removed[id] {
+			if !changed {
+				bindings = maps.Clone(bindings)
+				changed = true
+			}
+			delete(bindings, id)
+		}
+	}
+	return bindings, changed
 }
 
 func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit, changeID string) (projectChange, error) {
@@ -131,6 +177,7 @@ func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit, changeI
 			return projectChange{}, errors.New("제외할 폴더가 프로젝트에 없습니다")
 		}
 		entry.Project.Folders = slices.Delete(entry.Project.Folders, index, index+1)
+		dropFolderBindings(entry, map[string]bool{edit.removeID: true})
 		return projectChange{RemoveID: edit.removeID}, nil
 	}
 	if edit.name == "" && strings.TrimSpace(edit.path) == "" {
@@ -164,9 +211,6 @@ func (ws *App) savePendingFolderChange(entry projects.Entry, change projectChang
 			return DesktopState{}, err
 		}
 		entry.PendingFolderAdds = append(entry.PendingFolderAdds, change.Folder.ID)
-	} else {
-		entry.PendingFolderAdds = slices.DeleteFunc(entry.PendingFolderAdds, func(id string) bool { return id == change.RemoveID })
-		delete(entry.LocalFolders, change.RemoveID)
 	}
 	if err := ws.store.Save(entry); err != nil {
 		return DesktopState{}, err

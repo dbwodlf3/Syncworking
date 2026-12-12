@@ -10,6 +10,9 @@ export function createInvitations({ getProject, perform, submitAction, notice, u
 
   function render(selected, state) {
     const canInvite = state?.Entry?.Role === 'host' && Boolean(state?.Sync.running);
+    // A code belongs to the running invitation server, including when the
+    // engine exits without the user pressing Stop.
+    if (state && !canInvite) codes.delete(selected);
     el('toggle-invite').hidden = !canInvite;
     if (!canInvite) showInviteOptions(false);
     el('guest-approval').hidden = !state?.ApprovalCode;
