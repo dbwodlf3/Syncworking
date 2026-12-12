@@ -11,6 +11,10 @@ import (
 
 func (d *Desktop) registerPeerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/projects/{id}/ssh/check", d.agentCheckPeerSSH)
+	if d.supportsPeerSecrets() {
+		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/secrets/send_peer_secret", d.agentSendSecret)
+		mux.HandleFunc("POST /api/v1/projects/{id}/secrets/send", d.agentSendSecret)
+	}
 	if d.supportsPeerSSH() {
 		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/ssh/request_peer_ssh", d.agentRequestPeerSSH)
 		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/ssh/get_peer_git_status", d.agentPeerGitStatus)

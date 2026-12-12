@@ -34,6 +34,7 @@ type Desktop struct {
 	supervisedGuest         *App // The single session owned by the headless Linux supervisor.
 	agentMu                 sync.Mutex
 	sshPairMu               sync.Mutex
+	secretMu                sync.Mutex
 	remoteSetupMu           sync.Mutex
 	prepareSSHClient        func() (bool, error)
 	activityIndexes         activityIndexes
@@ -75,6 +76,10 @@ type ProjectList struct {
 
 func (d *Desktop) supportsPeerSSH() bool {
 	return runtime.GOOS == "windows" && d.supervisedGuest == nil
+}
+
+func (d *Desktop) supportsPeerSecrets() bool {
+	return runtime.GOOS == "windows" && d.supervisedGuest == nil && d.nearby != nil && d.nearby.direct != nil
 }
 
 func (d *Desktop) registry() projects.Store {

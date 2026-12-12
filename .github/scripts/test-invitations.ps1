@@ -2,6 +2,10 @@ $ErrorActionPreference = 'Stop'
 
 $tests = @(
     'TestInvitationServerCertificates'
+    'TestSecretTransfer'
+    'TestSecretStorage'
+    'TestSecretMCP'
+    'TestSecretAPIRejectsRawValues'
     'TestDirectInviteDeliversOnlyToDiscoveredIdentity'
     'TestDirectOfferFitsReleasedInboxDeadline'
     'TestDirectInviteChecksCurrentProjectMembership'

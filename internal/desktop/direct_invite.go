@@ -47,11 +47,11 @@ type directInbox struct {
 	offers    []DirectInvitation
 }
 
-func startDirectInbox(discovery *nearbyDiscovery) (*directInbox, error) {
-	return listenDirectInbox(discovery, net.JoinHostPort("0.0.0.0", strconv.Itoa(directInvitePort)))
+func startDirectInbox(discovery *nearbyDiscovery, d *Desktop) (*directInbox, error) {
+	return listenDirectInbox(discovery, net.JoinHostPort("0.0.0.0", strconv.Itoa(directInvitePort)), d.registerSecretInbox)
 }
 
-func listenDirectInbox(discovery *nearbyDiscovery, address string) (*directInbox, error) {
+func listenDirectInbox(discovery *nearbyDiscovery, address string, register ...func(*http.ServeMux)) (*directInbox, error) {
 	cert, _, err := issueCertificate(discovery.key, time.Now().AddDate(10, 0, 0),
 		x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)
 	if err != nil {
@@ -64,6 +64,9 @@ func listenDirectInbox(discovery *nearbyDiscovery, address string) (*directInbox
 	inbox := &directInbox{discovery: discovery, cert: cert}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /invite", inbox.receive)
+	for _, add := range register {
+		add(mux)
+	}
 	inbox.server = &http.Server{
 		Addr:    listener.Addr().String(),
 		Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,

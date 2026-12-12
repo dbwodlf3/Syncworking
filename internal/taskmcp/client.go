@@ -29,6 +29,7 @@ type connection struct {
 	folderConflicts     bool
 	folderPeerDesktop   bool
 	folderPeerSSH       bool
+	folderPeerSecret    bool
 	clientName, contact string
 }
 
@@ -58,6 +59,7 @@ func (c *connection) bind(ctx context.Context) error {
 		FolderConflicts   bool   `json:"folder_conflicts"`
 		FolderPeerDesktop bool   `json:"folder_peer_desktop"`
 		FolderPeerSSH     bool   `json:"folder_peer_ssh"`
+		FolderPeerSecret  bool   `json:"folder_peer_secret"`
 	}
 	if err := c.request(ctx, "GET", "/workspace", "", "", nil, &target); err != nil {
 		return err
@@ -73,6 +75,7 @@ func (c *connection) bind(ctx context.Context) error {
 	c.folderConflicts = target.FolderConflicts
 	c.folderPeerDesktop = target.FolderPeerDesktop
 	c.folderPeerSSH = target.FolderPeerSSH
+	c.folderPeerSecret = target.FolderPeerSecret
 	return nil
 }
 
