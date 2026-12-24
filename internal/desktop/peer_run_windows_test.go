@@ -1801,8 +1801,9 @@ func TestPeerRunArguments(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(pcs.lent.path, "assets", "한글 폴더"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	in := command("cd")
-	in.Directory = "../assets/한글 폴더"
+	// cmd can print only the letters that are in the code page of the PC.
+	in := command("$PWD.Path")
+	in.Shell, in.Directory = peerrun.PowerShell, "../assets/한글 폴더"
 	want, _ := filepath.EvalSymlinks(filepath.Join(pcs.lent.path, "assets", "한글 폴더"))
 	if run := pcs.run(t, in, 50); !strings.EqualFold(strings.TrimSpace(run.Output), want) || run.Directory != "assets/한글 폴더" {
 		t.Errorf("%+v, want %s", run, want)

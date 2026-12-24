@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -188,6 +189,15 @@ func TestAdministratorKeyCommand(t *testing.T) {
 	path := filepath.Join(data, "ssh", "administrators_authorized_keys")
 	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
+	}
+	// The file gets its rights from the folder, as in that of OpenSSH. Not every
+	// temporary folder has some to pass on.
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("icacls.exe", filepath.Dir(path), "/grant", "*"+account.Uid+":(OI)(CI)F").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 	owner := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(testSSHSigner(t).PublicKey()))) + " owner"
 	putFixture(t, path, owner) // Without a final line break.

@@ -31,7 +31,9 @@ func TestShells(t *testing.T) {
 	t.Setenv("SYNCWORKING_TEST_PARENT", "inherited")
 	for _, tc := range []struct{ name, shell, line, want string }{
 		{"powershell", PowerShell, "Write-Output \"한글 \"\"$(1+1)\"\"\"\ncmd /c 'exit 7' # last", `한글 "2"`},
-		{"cmd", Cmd, `echo 한글 "2"& exit 7`, `한글 "2"`},
+		// Its programs get UTF-8. cmd itself keeps the code page that it has started
+		// with, and not every PC has one with these letters.
+		{"cmd", Cmd, `powershell -NoProfile -Command "[Console]::Write('한글')"& echo  "2"& exit 7`, `한글 "2"`},
 		{"bash", Bash, "x='한글 \"'\necho \"$x$((1+1))\\\"\"; ls *.nothing 2>/dev/null; exit 7 # last", `한글 "2"`},
 		{"errors", PowerShell, "Get-Item missing-file -ErrorAction SilentlyContinue; [Console]::Error.WriteLine('problem'); cmd /c 'exit 7'", "problem"},
 		{"environment", PowerShell, "\"[$env:SYNCWORKING_TEST_PARENT] [$env:SYNCWORKING_COMMAND] $($env:USERNAME -ne $null)\"; $LASTEXITCODE = 7", "[] [] True"},

@@ -58,4 +58,5 @@ A command gets no keyboard input. When it ends, everything that it has started e
 | The other PC does not allow it | On that PC, open the project, select **Manage** beside the device and choose **Allow commands**. |
 | Nobody has answered | Answer the window on that PC, or allow the device there in advance. Syncworking asks again after ten minutes at the earliest. |
 | Files do not arrive | Check that both PCs show the folder as up to date. The report names files that a program on the receiving PC keeps open. They arrive soon after you have closed it there. If you have changed only the upper and lower case of a directory's name, rename or delete the old one there. |
+| Letters in the output are missing or wrong | `cmd` writes the text of its own commands, such as `echo` and `dir`, in the code page of that PC. Use PowerShell, the default, or bash. |
 | A program is not found | Install it on the other PC, or name its full path. |
