@@ -17,15 +17,17 @@ func TestFailedSSHTerminalStaysOpen(t *testing.T) {
 		t.Skip("Windows OpenSSH Client unavailable")
 	}
 	for _, tc := range []struct {
-		args   []string
-		output string
-		failed bool
+		args     []string
+		keepOpen bool
+		output   string
+		stays    bool
 	}{
-		{[]string{"-V"}, "OpenSSH", false},
-		{[]string{"-o", "Unknown Option=1", "192.0.2.10"}, "option", true},
+		{[]string{"-V"}, false, "OpenSSH", false},
+		{[]string{"-V"}, true, "OpenSSH", true},
+		{[]string{"-o", "Unknown Option=1", "192.0.2.10"}, false, "option", true},
 	} {
 		cmd := exec.Command("powershell.exe")
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CmdLine: "powershell.exe " + terminalCommand(tc.args)}
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CmdLine: "powershell.exe " + terminalCommand(tc.args, tc.keepOpen)}
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -43,7 +45,7 @@ func TestFailedSSHTerminalStaysOpen(t *testing.T) {
 		}
 		ended := make(chan error, 1)
 		go func() { ended <- cmd.Wait() }()
-		if tc.failed {
+		if tc.stays {
 			select {
 			case <-ended:
 				t.Fatal("the message disappeared with the window")

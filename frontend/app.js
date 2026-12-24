@@ -342,7 +342,7 @@ el('choose-binary').addEventListener('click', ({ currentTarget }) => perform(cur
   saveBinary();
 }));
 
-const setupTools = createSetupTools({ perform });
+const setupTools = createSetupTools({ perform, notice });
 const modelReview = createModelReview({ perform });
 const remoteScreen = createRemoteScreen({ perform, notice, install: setupTools.install });
 const peerShell = createPeerShell({ perform, notice, report });
@@ -353,7 +353,7 @@ const nearby = createNearby({
 });
 const conflicts = createFileConflicts({ attempt, report });
 const gitFolders = createGitFolderDialog({ attempt, perform, notice });
-const createForm = createProjectForm({ perform, notice, binary, openResult });
+const createForm = createProjectForm({ attempt, perform, notice, binary, openResult });
 const addFolder = createAddFolderDialog({ attempt, perform, createForm });
 const spaceDialog = createSpaceDialog({
   perform,
@@ -364,7 +364,7 @@ const spaceDialog = createSpaceDialog({
 });
 const removal = createProjectRemoval({ perform, paintControls, notice, leave: leaveProject });
 const projectSettings = createProjectSettings({ attempt, perform, notice, removal });
-const tasks = createProjectTasks({ perform });
+const tasks = createProjectTasks({ perform, notice });
 const activity = createProjectActivity({ attempt, notice });
 const now = createProjectNow({ getProject, onChange: paint, getRunning: () => items.filter(isSyncing).map(({ id }) => id) });
 const renderChanges = createRecentChanges({ showHistory: activity.showHistory });

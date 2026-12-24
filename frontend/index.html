@@ -262,7 +262,10 @@
                   <div class="record-title"><strong dir="auto"></strong><small data-i18n="plannedFolder"></small></div>
                   <small class="path"></small>
                 </div>
-                <button type="button" class="text-action" data-i18n="removeFromList"></button>
+                <div class="record-actions">
+                  <button type="button" class="secondary" data-action="open" data-i18n="openFolder"></button>
+                  <button type="button" class="text-action" data-action="remove" data-i18n="removeFromList"></button>
+                </div>
               </div>
             </li>
           </template>
@@ -997,7 +1000,7 @@
     <form id="task-completion-form" class="dialog-body">
       <p id="task-completion-effect" data-i18n="completeTaskEffect"></p>
       <label for="task-completion-note" data-i18n="taskCompletionNote"></label>
-      <textarea id="task-completion-note" rows="4" maxlength="682" required autofocus></textarea>
+      <textarea id="task-completion-note" rows="4" required autofocus></textarea>
       <p class="notice" role="alert" hidden></p>
     </form>
     <footer class="dialog-footer">
@@ -1137,7 +1140,7 @@
         <textarea id="ssh-authorize-command" class="path" rows="6" readonly spellcheck="false"></textarea>
         <button id="copy-ssh-authorize" type="button" class="secondary" data-i18n="copy"></button>
       </div>
-      <p class="hint"><span data-i18n="sshKeyFingerprint"></span> <code id="ssh-approval-key" class="device-id"></code></p>
+      <p class="hint"><span id="ssh-approval-key-label"></span> <code id="ssh-approval-key" class="device-id"></code></p>
       <p class="notice" aria-live="polite" hidden></p>
     </div>
     <footer class="dialog-footer">

@@ -202,6 +202,25 @@ func TestRenewedSSHRequestKeepsChosenKey(t *testing.T) {
 	}
 }
 
+func TestDamagedSSHProfileIsReplaced(t *testing.T) {
+	client := testSSHPair(t)
+	client.peer = testSSHPair(t).self
+	request := func(renew bool) {
+		t.Helper()
+		if err := client.request("", renew, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request(false)
+	for _, renew := range []bool{false, true} {
+		putFixture(t, filepath.Join(client.localDir(), "profile.json"), "\x00\x00")
+		request(renew)
+		if profile, err := client.profile(); err != nil || profile == nil {
+			t.Fatal("the damaged profile is still there", err)
+		}
+	}
+}
+
 func TestAnsweredSSHRequestIsRenewed(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("USERPROFILE", home)

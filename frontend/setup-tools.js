@@ -10,9 +10,10 @@ const tools = {
   OpenSSH: { control: 'setup-ssh-server', status: 'ssh-server-status', action: 'setupSSH', help: 'sshHostHelp', busy: 'sshSettingUp', done: 'sshServerReady' },
 };
 
-export function createSetupTools({ perform }) {
+export function createSetupTools({ perform, notice }) {
   const running = new Map();
   const results = new Map();
+  const joined = new Set(); // A dialog waits for these and tells of a failure itself.
 
   function render() {
     for (const [tool, { key, port, error }] of results) {
@@ -21,6 +22,7 @@ export function createSetupTools({ perform }) {
   }
 
   async function run(tool) {
+    joined.delete(tool);
     results.set(tool, { key: tools[tool].busy });
     render();
     try {
@@ -36,14 +38,27 @@ export function createSetupTools({ perform }) {
     }
   }
 
-  // A dialog that needs a program joins an installation that already runs.
   function install(tool) {
     if (!running.has(tool)) running.set(tool, run(tool));
     return running.get(tool);
   }
 
-  function start(tool) {
-    return perform(el(tools[tool].control), () => install(tool).catch(() => { /* Shown beside the button. */ }));
+  // A dialog that needs a program joins an installation that already runs.
+  function join(tool) {
+    const result = install(tool);
+    joined.add(tool);
+    return result;
+  }
+
+  // The result stands beside the button. Somebody who has gone on to something
+  // else hears of a failure there.
+  function tell(tool) {
+    if (joined.has(tool) || el(tools[tool].status).checkVisibility()) return;
+    notice('', { message: results.get(tool).error, prefix: tool, error: true });
+  }
+
+  function start(tool, before = Promise.resolve()) {
+    return perform(el(tools[tool].control), () => before.then(() => install(tool)).catch(() => tell(tool)));
   }
 
   // The installer passes what was selected in it, but any program on this PC can
@@ -54,10 +69,13 @@ export function createSetupTools({ perform }) {
       const { action, help } = tools[tool];
       if (await confirmChange({ action: t(action), name: t('thisPC'), effect: [t(help), t('setupSelected')].join('\n\n') })) wanted.push(tool);
     }
-    for (const tool of wanted) await start(tool);
+    // All are started at once and take turns, because a start clears the messages.
+    let last;
+    for (const tool of wanted) last = start(tool, last);
+    await last;
   }
 
   for (const tool of Object.keys(tools)) el(tools[tool].control).addEventListener('click', () => start(tool));
 
-  return { install, offer, render };
+  return { install: join, offer, render };
 }

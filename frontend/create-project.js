@@ -1,9 +1,9 @@
 import { call, errorText } from './desktop.js';
 import { t, translateError } from './i18n.js';
 import { baseName } from './project.js';
-import { el, setLabel, setProblem, setText, updateRows } from './ui.js';
+import { el, nameActions, setProblem, setText, updateRows } from './ui.js';
 
-export function createProjectForm({ perform, notice, binary, openResult }) {
+export function createProjectForm({ attempt, perform, notice, binary, openResult }) {
   const form = el('host');
   const nameField = el('name');
   const spaceField = el('create-space');
@@ -22,19 +22,20 @@ export function createProjectForm({ perform, notice, binary, openResult }) {
   }
 
   function setupRow(row) {
-    row.querySelector('button').addEventListener('click', () => {
+    row.querySelector('[data-action="open"]').addEventListener('click', () => attempt(() => call('OpenFolder', row.item.path, false)));
+    row.querySelector('[data-action="remove"]').addEventListener('click', () => {
       draft = draft.filter((folder) => folder !== row.item);
       render();
     });
   }
 
   function paintRow(row, { name, path }) {
-    const remove = row.querySelector('button');
     setText(row.querySelector('strong'), name);
     row.querySelector('.record-title small').hidden = Boolean(path);
     setText(row.querySelector('.path'), path || preview?.Paths?.[name] ||
       (preview?.Directory && t('storageBaseFolder', { path: preview.Directory })));
-    setLabel(remove, t('removeFromList'), name);
+    row.querySelector('[data-action="open"]').hidden = !path;
+    nameActions(row, name);
   }
 
   function render() {

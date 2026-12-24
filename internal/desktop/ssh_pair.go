@@ -151,16 +151,18 @@ func (p sshPair) profile() (*sshPairProfile, error) {
 }
 
 func (p sshPair) request(identity string, renew bool, candidates map[string]string) error {
-	profile, err := p.profile()
+	dir := p.localDir()
+	// A damaged profile counts as missing, because only a new request replaces it.
+	stored, found, err := manifest.ReadIntact[sshPairProfile](filepath.Join(dir, "profile.json"))
 	if err != nil {
 		return err
 	}
-	if profile == nil || renew {
-		dir := p.localDir()
+	profile := &stored
+	if !found || renew {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
-		if identity == "" && profile != nil {
+		if identity == "" && found {
 			if _, err := sshIdentityFile(profile.Identity+".pub", nil); err == nil {
 				identity = profile.Identity // The person chose this key and still has it.
 			}

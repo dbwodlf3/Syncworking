@@ -168,6 +168,9 @@ test('work needs attention where somebody can do something about it', () => {
   assert.deepEqual(check({ ...own, questions: [{ ...asked, task_revision: 1 }] }), ['work-working', 'working', 'working']);
   const answer = { answer: { outcome: 'working' } };
   assert.deepEqual(check({ ...own, questions: [{ ...asked, ...answer }], completion_review: answer.answer }), ['taskOwnerWorking', 'working', 'working']);
+  // A review that found too little is over, although the owner can still answer.
+  const review = { ...asked, automatic: true, answer: { outcome: 'unknown', source: 'claude' } };
+  assert.deepEqual(check({ ...own, questions: [review], completion_review: review.answer }), ['taskEvidencePending', 'waiting', 'working']);
   // An agent between two turns is nothing unusual. One that is silent for a day is.
   assert.deepEqual(check({ ...own, needs_confirmation: true, awaiting_report: true }), ['taskAwaitingReport', 'waiting', 'working']);
   assert.deepEqual(check({ ...own, needs_confirmation: true, updated_at: hoursAgo(25) }), ['duty-silent', 'help-silent', 'issue']);

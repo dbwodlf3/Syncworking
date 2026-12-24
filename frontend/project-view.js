@@ -126,7 +126,7 @@ export function createProjectView({ perform, notice, isRunning, leave, binary, o
     el('guest-approval').hidden = Boolean(JoinChecking);
     setText(el('guest-approval-code'), ApprovalCode || WaitingID.slice(0, 7));
     setText(el('guest-approval-help'), t(ApprovalCode ? 'giveApprovalCode' : 'giveDeviceId'));
-    el('waiting-device').hidden = Boolean(JoinChecking || ApprovalCode);
+    el('waiting-device').hidden = Boolean(JoinChecking);
     setText(el('waiting-id'), WaitingID);
     el('approval-opens').hidden = Boolean(Entry);
     el('reconnect-choice').hidden = !JoinDeletions;

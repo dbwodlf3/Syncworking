@@ -26,6 +26,7 @@ type PeerShellOptions struct {
 	Port       int    `json:"port"`
 	PowerShell bool   `json:"powershell"`
 	Paired     bool   `json:"paired"`
+	KeepOpen   bool   `json:"keep_open"` // The terminal stays after the session, so that its message can be read.
 }
 
 var shellLoginPattern = regexp.MustCompile(`^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.@\\ $-]*$`)

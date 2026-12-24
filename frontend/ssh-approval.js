@@ -67,6 +67,7 @@ export function createSSHApproval({ attempt, perform, notice, install }) {
       setText(el('ssh-approval-device'), deviceID);
       setText(el('ssh-approval-check'), t('sshCheckDevice', { project }));
       setText(el('ssh-approval-details'), t(administrator ? 'sshGrantAdministrator' : 'sshGrant', { name, account: approval.account }));
+      setText(el('ssh-approval-key-label'), t(administrator ? 'sshKeyFingerprint' : 'sshKeyAllowed'));
       setText(el('ssh-approval-key'), approval.fingerprint);
       command.value = approval.authorize_command ?? '';
       showStep();

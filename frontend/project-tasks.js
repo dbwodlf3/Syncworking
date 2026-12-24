@@ -68,7 +68,7 @@ function fieldsOf(work, folder) {
   ].filter(([, text]) => text);
 }
 
-export function createProjectTasks({ perform }) {
+export function createProjectTasks({ perform, notice }) {
   const dialog = el('project-tasks-dialog');
   const filters = el('project-task-filters');
   const results = el('project-tasks-results');
@@ -203,9 +203,17 @@ export function createProjectTasks({ perform }) {
   el('task-completion-form').addEventListener('submit', (event) => {
     event.preventDefault();
     const { id, revision } = completing;
+    const result = note.value.trim();
+    // The service takes 2,048 bytes.
+    const surplus = result.length - new TextEncoder().encodeInto(result, new Uint8Array(2048)).read;
+    if (surplus) {
+      notice('taskResultTooLong', { values: { count: surplus.toLocaleString(locale()) }, error: true });
+      note.focus();
+      return;
+    }
     perform(el('task-completion-submit'), async () => {
       const close = closeAfter(completion);
-      await call('CompleteProjectTask', view.id, id, revision, note.value.trim());
+      await call('CompleteProjectTask', view.id, id, revision, result);
       close();
       await load();
     });

@@ -28,9 +28,10 @@ function reportState(task, now) {
   const unanswered = openQuestions(task);
   const asked = unanswered.some(({ automatic }) => !automatic);
   let label = 'work-working';
-  if (unanswered.some(({ kind }) => kind === 'completion')) label = 'taskCheckingOwner';
+  // A review that lacked evidence is over, although the owner can still answer.
+  if (verdict === 'unknown') label = 'taskEvidencePending';
+  else if (unanswered.some(({ kind }) => kind === 'completion')) label = 'taskCheckingOwner';
   else if (asked) label = 'taskAnswerPending';
-  else if (verdict === 'unknown') label = 'taskEvidencePending';
   else if (task.awaiting_report) label = 'taskAwaitingReport';
   else if (task.needs_confirmation) label = 'taskUnconfirmed';
   else if (verdict === 'working') label = 'taskOwnerWorking';

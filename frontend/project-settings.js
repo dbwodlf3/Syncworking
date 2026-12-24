@@ -49,8 +49,11 @@ export function createProjectSettings({ attempt, perform, notice, removal }) {
     });
   });
   el('edit-project-name').addEventListener('click', () => rename.open(entry));
-  el('open-storage').addEventListener('click', () =>
-    attempt(() => call('OpenFolder', el('settings-storage-path').textContent, true)));
+  el('open-storage').addEventListener('click', () => attempt(async () => {
+    const path = el('settings-storage-path').textContent;
+    const opened = await call('OpenFolder', path, true);
+    if (opened !== path) notice('openedParentFolder', { values: { path: opened } });
+  }));
   el('remove-project').addEventListener('click', () => attempt(async () => {
     const close = closeAfter(dialog);
     const copy = await call('ProjectLocalCopy', entry.ID);
