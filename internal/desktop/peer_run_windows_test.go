@@ -123,6 +123,9 @@ func testRunPCs(t *testing.T) *runPCs {
 		return dialDirectInbox(pcs.address, peer.nearbyID, cert)
 	}
 	pcs.address = pcs.lender.nearby.direct.Load().server.Addr
+	// An answer can come in after the test has what it needs. From here on nobody
+	// saves it, because its folder is being removed.
+	t.Cleanup(func() { await(t, "end of saving an answer", pcs.lender.lent.decisions.TryLock) })
 	return pcs
 }
 
