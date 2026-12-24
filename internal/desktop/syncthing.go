@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -12,10 +14,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -91,20 +96,72 @@ func (engine *syncEngine) prepareProfile(profile string, guiPort int) (string, e
 	if err != nil {
 		return "", err
 	}
-	config := filepath.Join(profile, "config.xml")
-	if _, err := os.Stat(config); os.IsNotExist(err) {
-		contents := fmt.Sprintf(xmlConfig, guiPort, escapeXML(key), engine.syncPort)
-		if err := atomicfile.Replace(config, profile, []byte(contents)); err != nil {
-			return "", err
-		}
-	} else if err != nil {
+	// Nobody gets this password. The app itself sends the control key.
+	password, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.MinCost)
+	if err != nil {
 		return "", err
 	}
-	return key, nil
+	control := fmt.Appendf(nil, controlConfig, guiPort, password, escapeXML(key))
+	file := filepath.Join(profile, "config.xml")
+	saved, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		return key, atomicfile.Replace(file, profile, fmt.Appendf(nil, xmlConfig, control, engine.syncPort))
+	}
+	if err != nil {
+		return "", err
+	}
+	config, err := withLogin(saved, control)
+	if err != nil || bytes.Equal(config, saved) {
+		return key, err
+	}
+	return key, atomicfile.Replace(file, profile, config)
 }
 
+// withLogin adds the login to settings that an earlier version has created. A
+// login that somebody has set up stays.
+func withLogin(config, control []byte) ([]byte, error) {
+	decoder := xml.NewDecoder(bytes.NewReader(config))
+	for {
+		start := decoder.InputOffset()
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		end := start
+		switch element := token.(type) {
+		case xml.StartElement:
+			if element.Name.Local == "configuration" {
+				continue
+			}
+			if element.Name.Local != "gui" {
+				if err := decoder.Skip(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			var current struct {
+				User     string `xml:"user"`
+				Password string `xml:"password"`
+			}
+			if err := decoder.DecodeElement(&current, &element); err != nil {
+				return nil, err
+			}
+			if current.User != "" && current.Password != "" {
+				return config, nil
+			}
+			end = decoder.InputOffset()
+		case xml.EndElement: // There is no such section.
+		default:
+			continue
+		}
+		return slices.Concat(config[:start], control, config[end:]), nil
+	}
+}
+
+const controlConfig = `<gui enabled="true" tls="true"><address>127.0.0.1:%d</address><user>syncworking</user><password>%s</password><apikey>%s</apikey></gui>`
+
 const xmlConfig = `<configuration version="37">
-	<gui enabled="true" tls="true"><address>127.0.0.1:%d</address><apikey>%s</apikey></gui>
+	%s
 	<options>
 		<listenAddress>tcp://0.0.0.0:%d</listenAddress>
 		<globalAnnounceEnabled>false</globalAnnounceEnabled>

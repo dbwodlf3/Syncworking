@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,7 +97,7 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	}
 	for _, name := range []string{
 		agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "receiver-secret", "task-hooks", "control-key", "nearby-key",
-		".codex", ".claude", ".npmrc", ".pypirc", ".docker", ".kube", "*.ppk",
+		".codex", ".claude", ".mcp.json", ".npmrc", ".pypirc", ".docker", ".kube", "*.ppk",
 	} {
 		if !strings.Contains(required, "\n"+name+"{,~*}\n") {
 			t.Fatalf("missing credential exclusion for %s", name)
@@ -188,8 +189,16 @@ func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
 	if !ok || !found || !strings.HasSuffix(first, "secrets{,~*}\n\n") {
 		t.Fatal("missing boundary after the previous protected rules")
 	}
+	// The releases 1.0.12 to 1.0.14 look for these 58 lines at the start of the
+	// file. New rules follow them, and prepareIgnores has to know both blocks.
+	lines := strings.SplitAfter(complete, "\n")
+	released := strings.Join(lines[:min(58, len(lines))], "")
+	if hash := fmt.Sprintf("%x", sha256.Sum256([]byte(released))); hash != "b66b59221d88dda5cbcd6abd9303b577e2c2b0181ae3135b3b0f9dd52605e200" {
+		t.Fatal("changed the protected rules of the earlier releases")
+	}
 	linux := ignoreTemplateFor("linux", template)
 	anyCaseRules, _, _ := strings.Cut(linux, projectRulesMarker+"\n")
+	releasedAnyCase, _, _ := strings.Cut(ignoreTemplateFor("linux", released+projectRulesMarker), projectRulesMarker)
 	for _, rule := range []string{"(?i)secrets{,~*}", "(?i)*.pem{,~*}", "(?i)*.local.*", credentialRulesMarker} {
 		if !strings.Contains(anyCaseRules, "\n"+rule+"\n") {
 			t.Fatal("on Linux, names in capitals escape", rule)
@@ -206,6 +215,9 @@ func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
 		"credentials":          {template, first, complete},
 		"any case":             {linux, complete, anyCaseRules},
 		"credentials any case": {linux, first, anyCaseRules},
+		"1.0.14":               {template, released, complete},
+		"1.0.14 any case":      {linux, releasedAnyCase, anyCaseRules},
+		"1.0.13 any case":      {linux, released, anyCaseRules},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testIgnoreUpgrade(t, upgrade.template, upgrade.previous, upgrade.required, defaults)

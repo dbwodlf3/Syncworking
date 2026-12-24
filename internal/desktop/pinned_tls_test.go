@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"encoding/pem"
+	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
@@ -67,6 +70,96 @@ func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
 	}
 }
 
+// The engine takes the control key and nothing else.
+func TestControlAsksForALogin(t *testing.T) {
+	const before = `<configuration version="52">
+    <folder id="gui" path="C:\Projects\Team &amp; more"><user>not this one</user></folder>
+    <!-- <gui></gui> -->
+    `
+	const after = `
+    <ldap></ldap>
+    <options><listenAddress>tcp://0.0.0.0:22007</listenAddress></options>
+</configuration>
+`
+	const released = `<gui enabled="true" tls="true" sendBasicAuthPrompt="false">
+        <address>127.0.0.1:50123</address>
+        <metricsWithoutAuth>false</metricsWithoutAuth>
+        <apikey>earlier-key</apikey>
+        <theme>default</theme>
+    </gui>`
+	const own = `<gui enabled="true" tls="true"><user>somebody</user><password>$2a$10$own</password></gui>`
+	engine := &syncEngine{syncPort: 22001}
+	for _, tc := range []struct {
+		name, saved string
+		changes     bool
+	}{
+		{name: "new profile", changes: true},
+		{"earlier version", before + released + after, true},
+		{"only a name", before + strings.Replace(own, "$2a$10$own", "", 1) + after, true},
+		{"no section", before + after, true},
+		{"own login", before + own + after, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := t.TempDir()
+			file := filepath.Join(profile, "config.xml")
+			if tc.saved != "" {
+				putFixture(t, file, tc.saved)
+			}
+			key, err := engine.prepareProfile(profile, 50456)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.changes {
+				if string(prepared) != tc.saved {
+					t.Fatalf("changed a profile that asks for a login:\n%s", prepared)
+				}
+				return
+			}
+			var config struct {
+				GUI []struct {
+					TLS      bool   `xml:"tls,attr"`
+					Address  string `xml:"address"`
+					User     string `xml:"user"`
+					Password string `xml:"password"`
+					Key      string `xml:"apikey"`
+				} `xml:"gui"`
+				Listen string `xml:"options>listenAddress"`
+			}
+			if err := xml.Unmarshal(prepared, &config); err != nil || len(config.GUI) != 1 || config.Listen == "" {
+				t.Fatalf("%v:\n%s", err, prepared)
+			}
+			control := config.GUI[0]
+			if _, err := bcrypt.Cost([]byte(control.Password)); err != nil || control.User == "" || control.Key != key || !control.TLS || control.Address != "127.0.0.1:50456" {
+				t.Errorf("%+v, %v", control, err)
+			}
+			others, section, _ := strings.Cut(string(prepared), "<gui enabled")
+			_, rest, _ := strings.Cut(section, "</gui>")
+			if tc.saved != "" && others+rest != before+after {
+				t.Errorf("changed other settings:\n%s", prepared)
+			}
+			if again, err := engine.prepareProfile(profile, 50789); err != nil || again != key {
+				t.Fatal(again, err)
+			}
+			if later, err := os.ReadFile(file); err != nil || string(later) != string(prepared) {
+				t.Errorf("changed the login at the next start: %v\n%s", err, later)
+			}
+		})
+	}
+	profile := t.TempDir()
+	file := filepath.Join(profile, "config.xml")
+	putFixture(t, file, before)
+	if _, err := engine.prepareProfile(profile, 50456); err == nil {
+		t.Error("started an engine whose settings it cannot read")
+	}
+	if kept, err := os.ReadFile(file); err != nil || string(kept) != before {
+		t.Errorf("overwrote damaged settings: %v\n%s", err, kept)
+	}
+}
+
 func TestLegacySyncthingControl(t *testing.T) {
 	binary := os.Getenv("SYNCWORKING_TEST_SYNCTHING")
 	if binary == "" {
@@ -84,22 +177,64 @@ func TestLegacySyncthingControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(profile, "config.xml")
-	data, err := os.ReadFile(config)
-	if err != nil {
-		t.Fatal(err)
+	for _, writer := range []string{"the app", "the engine"} { // The engine has saved the settings after its first start.
+		data, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy := strings.Replace(string(data), `tls="true"`, `tls="false"`, 1)
+		before, login, found := strings.Cut(legacy, "<user>")
+		_, after, _ := strings.Cut(login, "</password>")
+		if !found || after == "" {
+			t.Fatalf("no login in the settings by %s", writer)
+		}
+		putFixture(t, config, before+after)
+		putFixture(t, filepath.Join(profile, "control-key"), key) // The first version wrote no line end.
+		status, err := app.startEngine(id, id, "host", binary, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := app.engine.active
+		if !status.Running || !strings.HasPrefix(session.url, "https://") || session.key != key {
+			t.Fatalf("settings by %s: failed to reconnect with the original key over HTTPS", writer)
+		}
+		if err := session.api(http.MethodGet, "system/ping", nil, nil); err != nil {
+			t.Errorf("settings by %s: %v", writer, err)
+		}
+		checkStranger(t, session)
+		app.engine.stop()
 	}
-	legacy := strings.Replace(string(data), `tls="true"`, `tls="false"`, 1)
-	if err := os.WriteFile(config, []byte(legacy), 0600); err != nil {
-		t.Fatal(err)
+}
+
+// checkStranger expects that the engine refuses whoever does not have the key.
+func checkStranger(t *testing.T, session *syncSession) {
+	t.Helper()
+	send := func(method, path, body string, cookies []*http.Cookie) *http.Response {
+		request, err := http.NewRequest(method, session.url+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cookie := range cookies {
+			request.AddCookie(cookie)
+			request.Header.Set("X-"+cookie.Name, cookie.Value)
+		}
+		response, err := session.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response
 	}
-	if err := os.WriteFile(filepath.Join(profile, "control-key"), []byte(key), 0600); err != nil {
-		t.Fatal(err)
+	page := send(http.MethodGet, "/", "", nil)
+	if page.StatusCode != http.StatusOK || len(page.Cookies()) == 0 {
+		t.Fatalf("the page of the engine: %s, %v", page.Status, page.Cookies())
 	}
-	status, err := app.startEngine(id, id, "host", binary, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !status.Running || !strings.HasPrefix(app.engine.active.url, "https://") || app.engine.active.key != key {
-		t.Fatal("existing profile failed to reconnect with its original key over HTTPS")
+	for _, request := range [][3]string{
+		{http.MethodGet, "/rest/config"}, {http.MethodGet, "/rest/system/status"}, {http.MethodPost, "/rest/system/shutdown"},
+		{http.MethodPost, "/rest/noauth/auth/password", `{"username":"syncworking","password":"syncworking"}`},
+	} {
+		if response := send(request[0], request[1], request[2], page.Cookies()); response.StatusCode != http.StatusForbidden {
+			t.Errorf("%s answers a stranger: %s", request[1], response.Status)
+		}
 	}
 }

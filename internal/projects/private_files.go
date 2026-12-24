@@ -28,7 +28,7 @@ func IsPrivateName(name string) bool {
 
 // The protected rules in stignore.template name the same files.
 var privateNames = []string{
-	".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json",
+	".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json", ".mcp.json",
 	".aws", ".ssh", ".gnupg", ".docker", ".kube", ".npmrc", ".pypirc",
 	"secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
 	"credentials.json", "export_credentials.cfg", "agent-api-token", "agent-api-management-token",
