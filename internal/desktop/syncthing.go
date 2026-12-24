@@ -90,9 +90,24 @@ func (engine *syncEngine) prepareProfile(profile string, guiPort int) (string, e
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return "", err
 	}
-	key, err := agentapi.LoadOrCreateToken(profile, "control-key")
+	file := filepath.Join(profile, "config.xml")
+	saved, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		saved = fmt.Appendf(nil, xmlConfig, engine.syncPort)
+	} else if err != nil {
+		return "", err
+	}
+	before, after, missing, err := cutLogin(saved)
 	if err != nil {
 		return "", err
+	}
+	load := agentapi.LoadOrCreateToken
+	if missing {
+		load = agentapi.RenewToken // The login comes with a key of its own.
+	}
+	key, err := load(profile, "control-key")
+	if err != nil || !missing {
+		return key, err
 	}
 	// Nobody gets this password. The app itself sends the control key.
 	password, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.MinCost)
@@ -100,30 +115,18 @@ func (engine *syncEngine) prepareProfile(profile string, guiPort int) (string, e
 		return "", err
 	}
 	control := fmt.Appendf(nil, controlConfig, guiPort, password, escapeXML(key))
-	file := filepath.Join(profile, "config.xml")
-	saved, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
-		return key, atomicfile.Replace(file, profile, fmt.Appendf(nil, xmlConfig, control, engine.syncPort))
-	}
-	if err != nil {
-		return "", err
-	}
-	config, err := withLogin(saved, control)
-	if err != nil || bytes.Equal(config, saved) {
-		return key, err
-	}
-	return key, atomicfile.Replace(file, profile, config)
+	return key, atomicfile.Replace(file, profile, slices.Concat(before, control, after))
 }
 
-// withLogin adds the login to settings that an earlier version has created. A
-// login that somebody has set up stays.
-func withLogin(config, control []byte) ([]byte, error) {
+// cutLogin finds the place for the login in settings that have none, as earlier
+// versions have created them. A login that somebody has set up stays.
+func cutLogin(config []byte) (before, after []byte, missing bool, err error) {
 	decoder := xml.NewDecoder(bytes.NewReader(config))
 	for {
 		start := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 		end := start
 		switch element := token.(type) {
@@ -133,33 +136,34 @@ func withLogin(config, control []byte) ([]byte, error) {
 			}
 			if element.Name.Local != "gui" {
 				if err := decoder.Skip(); err != nil {
-					return nil, err
+					return nil, nil, false, err
 				}
 				continue
 			}
 			var current struct {
+				Mode     string `xml:"authMode"`
 				User     string `xml:"user"`
 				Password string `xml:"password"`
 			}
 			if err := decoder.DecodeElement(&current, &element); err != nil {
-				return nil, err
+				return nil, nil, false, err
 			}
-			if current.User != "" && current.Password != "" {
-				return config, nil
+			// The engine needs no name and password for a login through LDAP.
+			if current.Mode == "ldap" || current.User != "" && current.Password != "" {
+				return nil, nil, false, nil
 			}
 			end = decoder.InputOffset()
 		case xml.EndElement: // There is no such section.
 		default:
 			continue
 		}
-		return slices.Concat(config[:start], control, config[end:]), nil
+		return config[:start], config[end:], true, nil
 	}
 }
 
 const controlConfig = `<gui enabled="true" tls="true"><address>127.0.0.1:%d</address><user>syncworking</user><password>%s</password><apikey>%s</apikey></gui>`
 
 const xmlConfig = `<configuration version="37">
-	%s
 	<options>
 		<listenAddress>tcp://0.0.0.0:%d</listenAddress>
 		<globalAnnounceEnabled>false</globalAnnounceEnabled>

@@ -88,6 +88,8 @@ func TestControlAsksForALogin(t *testing.T) {
         <theme>default</theme>
     </gui>`
 	const own = `<gui enabled="true" tls="true"><user>somebody</user><password>$2a$10$own</password></gui>`
+	const ldap = `<gui enabled="true" tls="true"><authMode>ldap</authMode></gui>`
+	earlier := strings.Repeat("ab", 32) // The first version wrote no line end.
 	engine := &syncEngine{syncPort: 22001}
 	for _, tc := range []struct {
 		name, saved string
@@ -98,16 +100,21 @@ func TestControlAsksForALogin(t *testing.T) {
 		{"only a name", before + strings.Replace(own, "$2a$10$own", "", 1) + after, true},
 		{"no section", before + after, true},
 		{"own login", before + own + after, false},
+		{"own login through LDAP", before + ldap + after, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := t.TempDir()
 			file := filepath.Join(profile, "config.xml")
 			if tc.saved != "" {
 				putFixture(t, file, tc.saved)
+				putFixture(t, filepath.Join(profile, "control-key"), earlier)
 			}
 			key, err := engine.prepareProfile(profile, 50456)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if (key != earlier) != tc.changes {
+				t.Errorf("the key %s does not follow the login", key)
 			}
 			prepared, err := os.ReadFile(file)
 			if err != nil {
@@ -189,31 +196,33 @@ func TestLegacySyncthingControl(t *testing.T) {
 			t.Fatalf("no login in the settings by %s", writer)
 		}
 		putFixture(t, config, before+after)
-		putFixture(t, filepath.Join(profile, "control-key"), key) // The first version wrote no line end.
 		status, err := app.startEngine(id, id, "host", binary, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		session := app.engine.active
-		if !status.Running || !strings.HasPrefix(session.url, "https://") || session.key != key {
-			t.Fatalf("settings by %s: failed to reconnect with the original key over HTTPS", writer)
+		if !status.Running || !strings.HasPrefix(session.url, "https://") || session.key == key {
+			t.Fatalf("settings by %s: failed to reconnect with a new key over HTTPS", writer)
 		}
 		if err := session.api(http.MethodGet, "system/ping", nil, nil); err != nil {
 			t.Errorf("settings by %s: %v", writer, err)
 		}
-		checkStranger(t, session)
+		checkStranger(t, session, "")
+		checkStranger(t, session, key)
 		app.engine.stop()
+		key = session.key
 	}
 }
 
-// checkStranger expects that the engine refuses whoever does not have the key.
-func checkStranger(t *testing.T, session *syncSession) {
+// checkStranger expects that the engine refuses whoever does not have its key.
+func checkStranger(t *testing.T, session *syncSession, key string) {
 	t.Helper()
 	send := func(method, path, body string, cookies []*http.Cookie) *http.Response {
 		request, err := http.NewRequest(method, session.url+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
+		request.Header.Set("X-API-Key", key)
 		for _, cookie := range cookies {
 			request.AddCookie(cookie)
 			request.Header.Set("X-"+cookie.Name, cookie.Value)

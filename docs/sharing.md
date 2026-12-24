@@ -83,7 +83,7 @@ If a local firewall blocks a feature, allow its traffic on the LAN.
 | [Remote shell](installation.md#connect-to-a-peer-over-ssh) | The port of Windows OpenSSH Server, normally TCP 22 |
 | [Desktop sharing](agent-handoffs.md#work-in-another-pcs-desktop) | The ports of Sunshine |
 
-The Syncthing management API listens on the local computer's loopback interface and accepts only the control key, which stays in the project's local Syncthing profile. Syncthing's own web page asks for a password that nobody has, so other accounts on the computer cannot use it either. Before sending the key, Syncworking authenticates the HTTPS connection with the certificate from that profile.
+The Syncthing management API listens on the local computer's loopback interface and accepts only the control key, which stays in the project's local Syncthing profile. Syncthing's own web page asks for a password that nobody has. Before sending the key, Syncworking authenticates the HTTPS connection with the certificate from that profile.
 
 ## Limit or turn off SSH sign-in
 
