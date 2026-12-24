@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,7 +39,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 	if err := os.MkdirAll(options.StateDir, 0700); err != nil {
 		return err
 	}
-	stateDir, err := filepath.EvalSymlinks(options.StateDir)
+	stateDir, err := realpath.Resolve(options.StateDir)
 	if err != nil {
 		return err
 	}
@@ -53,7 +54,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 	if err := os.MkdirAll(options.Workspace, 0700); err != nil {
 		return err
 	}
-	workspace, err := filepath.EvalSymlinks(options.Workspace)
+	workspace, err := realpath.Resolve(options.Workspace)
 	if err != nil {
 		return err
 	}
@@ -65,19 +66,21 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 		return err
 	}
 	profiles := filepath.Join(stateDir, "profiles")
+	ignoreTemplate = ignoreTemplateFor("linux", ignoreTemplate)
 	engine := &syncEngine{root: profiles, syncPort: options.SyncPort, ignoreTemplate: ignoreTemplate}
 	if options.Name != "" {
 		engine.deviceName = func() string { return options.Name }
 	}
 	app := &App{store: store, engine: engine}
 	defer app.Stop()
-	service := &Desktop{root: profiles, library: store.Directory, joinRoot: workspace, done: make(chan struct{}), supervisedGuest: app, ignoreTemplate: ignoreTemplate}
+	service := &Desktop{root: profiles, library: store.Directory, joinRoot: workspace, stateDir: stateDir, done: make(chan struct{}), supervisedGuest: app, ignoreTemplate: ignoreTemplate}
+	engine.activityIndexes = &service.activityIndexes
+	defer service.activityIndexes.close()
 	if options.APIPort != 0 {
 		server, err := startAgentAPI(service, stateDir, strconv.Itoa(max(0, options.APIPort)))
 		if err != nil {
 			return err
 		}
-		defer service.activityIndexes.close()
 		defer server.Close()
 		scannerDone := make(chan struct{})
 		go func() {
@@ -95,7 +98,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 		return err
 	}
 	defer stopReceiver()
-	state, err := openAgentProject(ctx, app, options, logger)
+	state, err := openAgentProject(ctx, app, &options, logger)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil
@@ -132,7 +135,7 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 					}
 				}
 			} else {
-				err = app.refresh()
+				err = errors.Join(app.refresh(), followInvitation(app, state.Entry, &options, logger), pollAgentReconnect(ctx, service, app, logger))
 			}
 			if err != nil {
 				if message := err.Error(); message != lastError {
@@ -146,11 +149,18 @@ func RunAgent(ctx context.Context, options AgentOptions, ignoreTemplate string, 
 	}
 }
 
-func openAgentProject(ctx context.Context, app *App, options AgentOptions, logger *log.Logger) (DesktopState, error) {
-	entries, err := app.store.Projects()
+// openAgentProject opens the registered project, or joins one with the
+// invitation file, which is then done with.
+func openAgentProject(ctx context.Context, app *App, options *AgentOptions, logger *log.Logger) (DesktopState, error) {
+	catalog, err := app.store.Catalog()
 	if err != nil {
 		return DesktopState{}, err
 	}
+	if len(catalog.Unreadable) != 0 {
+		project := catalog.Unreadable[0]
+		return DesktopState{}, fmt.Errorf("cannot read the saved project: %s. Restore %s, or delete it and join again with a new invitation", project.Reason, project.File)
+	}
+	entries := catalog.Projects
 	if len(entries) != 0 {
 		if len(entries) != 1 || entries[0].Role != "guest" {
 			return DesktopState{}, errors.New("state-dir must contain a single agent project")
@@ -166,7 +176,8 @@ func openAgentProject(ctx context.Context, app *App, options AgentOptions, logge
 	for {
 		code, err := readAgentInvitation(options.InviteFile)
 		if err == nil {
-			return app.joinInSpace(projects.DefaultSpaceID, code, options.Syncthing)
+			options.InviteFile = ""
+			return app.joinInSpace(projects.DefaultSpaceID, code, options.Syncthing, "")
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return DesktopState{}, err
@@ -177,6 +188,82 @@ func openAgentProject(ctx context.Context, app *App, options AgentOptions, logge
 		case <-ticker.C:
 		}
 	}
+}
+
+// A registered agent asks for admission again when its invitation file holds a
+// new code for the same project. That can be the code of another Manager, or of
+// the current one after it revoked this device. The file often still has the
+// code that the agent enrolled with. It has expired and leaves the project as
+// it is. Every start reads the file once, but a first scan can keep the engine
+// too busy to take the request yet.
+func followInvitation(app *App, entry *projects.Entry, options *AgentOptions, logger *log.Logger) error {
+	if options.InviteFile == "" {
+		return nil
+	}
+	code, err := readAgentInvitation(options.InviteFile)
+	if expires := time.Unix(code.Expires, 0); err == nil && followsInviter(*entry, code) && !time.Now().Before(expires) {
+		// The Manager would refuse it. This clock can also be ahead.
+		err = fmt.Errorf("the code of the current Manager expired at %s on this device's clock", expires.Format(time.DateTime))
+	}
+	if err == nil && code.ProjectID != entry.Project.ID {
+		err = errors.New("the code belongs to another project")
+	}
+	var request *pendingReconnect
+	if err == nil {
+		request, err = app.requestReconnect(code)
+	}
+	if engineBusy(err) {
+		return err
+	}
+	options.InviteFile = ""
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		logger.Printf("ignoring the invitation file: %v", err)
+	default:
+		logger.Printf("asking Manager %s to approve device %s", code.DeviceID, request.deviceID)
+	}
+	return nil
+}
+
+// A request to another Manager leaves the current registration syncing until it
+// is approved, and also if it is declined or expires.
+func pollAgentReconnect(ctx context.Context, service *Desktop, app *App, logger *log.Logger) error {
+	app.mu.Lock()
+	request := app.reconnect
+	app.mu.Unlock()
+	var err error
+	if request != nil {
+		// Checking large folders takes minutes. Stopping the engine ends it.
+		result := make(chan error, 1)
+		go func() { result <- service.pollReconnect(app) }()
+		select {
+		case <-ctx.Done():
+			return nil
+		case err = <-result:
+		}
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.reconnect != nil {
+		if !app.reconnect.needsAnswer() {
+			return err
+		}
+		// Nobody is here to agree that the other PCs lose these files too.
+		app.joinError = fmt.Sprintf("reconnecting would delete %d items on the other PCs that were deleted here", app.reconnect.deletions)
+		app.reconnect = nil
+	}
+	switch {
+	case app.joinError != "":
+		logger.Printf("the request for approval ended: %s", app.joinError)
+		app.joinError = ""
+	case request == nil || app.active == nil:
+	case request.approved:
+		logger.Printf("approved by Manager %s", request.code.DeviceID)
+	default:
+		logger.Printf("already connected to Manager %s", request.code.DeviceID)
+	}
+	return nil
 }
 
 func readAgentInvitation(path string) (connectionCode, error) {

@@ -39,8 +39,9 @@ func (session *syncSession) identifyPeers(peers []Peer, local []lan.Address) {
 			peer.SSHPort = session.configuredSSHPort(peer.ID)
 			if deviceIDPattern.MatchString(session.deviceID) && deviceIDPattern.MatchString(peer.ID) {
 				p := sshPair{session.projectID, session.deviceID, peer.ID, session.manifestDir}
-				request, _ := p.pendingRequest()
-				peer.SSHRequest = request != nil
+				if request, _ := p.pendingRequest(); request != nil {
+					peer.SSHRequest, peer.signIn = true, request.id()
+				}
 			}
 		}
 	}

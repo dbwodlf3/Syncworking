@@ -5,6 +5,7 @@
     "executable": "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe",
     "args": [
       "--background", "--factory-startup", "--disable-autoexec", "scene.blend",
+      "--python-expr", "import bpy; [setattr(s.render, 'use_freestyle', False) for s in bpy.data.scenes]",
       "-E", "CYCLES", "-F", "PNG", "-x", "1", "-o", "//frame####",
       "-f", "1", "--", "--cycles-device", "CPU"
     ],
@@ -19,6 +20,7 @@
     "executable": "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe",
     "args": [
       "--background", "--factory-startup", "--disable-autoexec", "scene.blend",
+      "--python-expr", "import bpy; [setattr(s.render, 'use_freestyle', False) for s in bpy.data.scenes]",
       "-E", "CYCLES", "-F", "PNG", "-x", "1", "-o", "//frame####",
       "-f", "1", "--", "--cycles-device", "CUDA"
     ],

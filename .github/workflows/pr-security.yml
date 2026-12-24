@@ -7,9 +7,10 @@ permissions:
 
 jobs:
   invitation-tests:
+    # Branch rules may refer to this name, although the job runs every test now.
     name: Invitation security tests
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,46 +21,19 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Build and scan Syncthing for admission and revocation tests
+      - name: Build and scan Syncthing for the tests between two PCs
         shell: bash
         run: |
           engine="$(cygpath -u "$RUNNER_TEMP")/engine"
           bash packaging/build-syncthing.sh windows amd64 "$engine"
           echo "SYNCWORKING_TEST_SYNCTHING=$(cygpath -w "$engine/syncthing.exe")" >> "$GITHUB_ENV"
 
-      - name: Run invitation security tests
+      - name: Run every Go test on Windows
         shell: pwsh
-        run: ./.github/scripts/test-invitations.ps1
+        run: ./.github/scripts/test-windows.ps1
 
       - name: Check project navigation and interface translations
-        run: node --test tests/frontend.test.mjs
-
-      - name: Check catalog integrity and conflict previews
-        run: go test -mod=readonly -count=1 ./internal/projects ./internal/diff
-
-      - name: Check session recovery, admission and activity privacy
-        run: >-
-          go test -mod=readonly -count=1
-          -run '^Test(AdmissionRetries|FailedAdmission|FailedFolderRollback|OfflineEdit|PairCommits|PausedStartup|ProjectSurvives|ProjectListShows|ReceiveRetry|ReceivedRename|ActivityResume|ActivityIndexMatches|ReceiverDeclines|UndoQueuedFolder|LateRemoval|FolderRemovalRollback|TildeDirectorySync)'
-          ./internal/desktop
-
-      - name: Test local credentials, signed activity and failed reservations
-        run: go test -mod=readonly -count=1 -run 'Test(APITokenLifecycle|ClientTrustsOnlyItsLocalIdentity|SharedFolderIgnoreUpgrade|StaleSyncFolderStartup|ProjectFolderOwnership|DesktopProjectsAreIndependent|ProjectAPIManagementBoundaries|PendingActivityPreservesRecordedVersions|ActivityIndexBudgetAndLegacyTrust|ReleaseUnregisteredProjectPorts|MCPManageProjectLifecycle|MCPDirectInvitation)$' ./internal/agentapi ./internal/projects ./internal/desktop
-
-      - name: Test registered workspace directories on Windows
-        run: go test -count=1 -mod=readonly -v -run '^TestRegisteredWorkspaceDirectories$' ./internal/desktop
-
-      - name: Test private settings, shared executables and agent review boundaries
-        run: go test -count=1 -mod=readonly -run 'Test(TrackedSettingsStayPrivate|PrivateArtifactPaths|EngineRejectsSharedExecutable|SetupFollowsLocalRegistrationAndLogin|ReviewRequiresIndexedFileVersion|RoutingPreservesTargetAcrossRetries)$' ./internal/agentsetup ./internal/handoff ./internal/desktop
-
-      - name: Test program permissions, session signatures and worker capacity
-        run: go test -count=1 -mod=readonly ./internal/handoff ./internal/hostload
-
-      - name: Test SSH setup, paired desktop access and execution between peers
-        run: go test -count=1 -mod=readonly -run '^Test(PeerShellConnection|SSHPairing|SSHNativeLogin|SSHAccountKeyPreservesPolicy|SSHExistingAccountPair|SSHGitStatusPowerShell|PeerCLIUsesBoundSSHFolder|SSHHostSetupFirewall|SSHSetupElevationBoundary|ConfiguredSSHPort|SSHIdentificationProbe|ProjectSSHProbeAccess|ScreenToolSetup|MCPPeerDesktop|PeerDesktopMoonlightCommand|SyncthingControlAuthenticatesProfile|LegacySyncthingControl|RegisteredProgramsAcrossPeers|AppSessionsAcrossPeers|PortableWorkAcrossPeers)$' ./internal/desktop ./internal/taskmcp
-
-      - name: Test in-app update and project restart on Windows
-        run: go test -count=1 -mod=readonly -v -run 'Test(WindowsReleaseSelection|UpdateDownloadBoundaries|PrepareVerifyAndDefer|DeferredUpdateCache|WindowsUpdateRestartsIntoVerifiedImage|UpdateRestoresOnlyOpenProjects)$' ./internal/update ./internal/desktop
+        run: node --test
 
   dependencies:
     name: Dependency scan

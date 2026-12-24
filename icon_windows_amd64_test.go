@@ -9,6 +9,6 @@ import (
 func TestWindowsTaskbarIcon(t *testing.T) {
 	// The Wails window loads icon group 3 from the running executable.
 	if w32.LoadIconWithResourceID(w32.GetModuleHandle(""), 3) == 0 {
-		t.Fatal("Windows could not load the embedded SyncWorking icon")
+		t.Fatal("Windows could not load the embedded Syncworking icon")
 	}
 }

@@ -3,10 +3,12 @@ package desktop
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,30 +153,67 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	if got, err := os.ReadFile(file); err != nil || string(got) != edited {
 		t.Fatal("overwrote the folder's own rules", err)
 	}
-	for _, unrecognized := range []string{
+	// Rules written for another tool, or an edited copy of the template, stay as
+	// they are below the protected block, where they cannot expose credentials.
+	for _, own := range []string{
 		custom,
+		"\uFEFF" + strings.ReplaceAll(custom, "\n", "\r\n") + "\r\n",
 		strings.Replace(template, "\n.env{,~*}\n", "\n!.env\n", 1),
 		strings.Replace(template, "\n.npmrc{,~*}\n", "\n!.npmrc\n", 1),
 	} {
-		if err := os.WriteFile(file, []byte(unrecognized), 0600); err != nil {
+		rules, marked := strings.CutPrefix(own, "\uFEFF")
+		want := required + projectRulesMarker + "\n"
+		if marked {
+			want = "\uFEFF" + strings.ReplaceAll(want, "\n", "\r\n")
+		}
+		want += rules
+		if err := os.WriteFile(file, []byte(own), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareIgnores(dir, template); err == nil {
-			t.Fatal("started with a custom file missing the required defaults")
-		}
-		if got, err := os.ReadFile(file); err != nil || string(got) != unrecognized {
-			t.Fatal("overwrote an unrecognized custom file", err)
+		for range 2 {
+			if err := prepareIgnores(dir, template); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != want {
+				t.Fatal("changed the folder's own rules or lost the protected block", err)
+			}
 		}
 	}
 }
 
 func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
 	template := strings.ReplaceAll(testIgnoreTemplate(t), "\r\n", "\n")
-	required, defaults, ok := strings.Cut(template, projectRulesMarker+"\n")
-	previous, _, found := strings.Cut(required, credentialRulesMarker+"\n")
-	if !ok || !found || !strings.HasSuffix(previous, "secrets{,~*}\n\n") {
+	complete, defaults, ok := strings.Cut(template, projectRulesMarker+"\n")
+	first, _, found := strings.Cut(complete, credentialRulesMarker+"\n")
+	if !ok || !found || !strings.HasSuffix(first, "secrets{,~*}\n\n") {
 		t.Fatal("missing boundary after the previous protected rules")
 	}
+	linux := ignoreTemplateFor("linux", template)
+	anyCaseRules, _, _ := strings.Cut(linux, projectRulesMarker+"\n")
+	for _, rule := range []string{"(?i)secrets{,~*}", "(?i)*.pem{,~*}", "(?i)*.local.*", credentialRulesMarker} {
+		if !strings.Contains(anyCaseRules, "\n"+rule+"\n") {
+			t.Fatal("on Linux, names in capitals escape", rule)
+		}
+	}
+	if ignoreTemplateFor("windows", template) != template || !strings.HasSuffix(linux, defaults) {
+		t.Fatal("changed rules that need no case")
+	}
+	// Releases up to 1.0.13 compare the start of the file with their own rules.
+	if _, accepted := cutIgnoreRules(linux, complete); !accepted {
+		t.Fatal("an earlier release could not open the folder any more")
+	}
+	for name, upgrade := range map[string]struct{ template, previous, required string }{
+		"credentials":          {template, first, complete},
+		"any case":             {linux, complete, anyCaseRules},
+		"credentials any case": {linux, first, anyCaseRules},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testIgnoreUpgrade(t, upgrade.template, upgrade.previous, upgrade.required, defaults)
+		})
+	}
+}
+
+func testIgnoreUpgrade(t *testing.T, template, previous, required, defaults string) {
 	for _, tc := range []struct{ name, bom, newline, tail string }{
 		{"original defaults", "", "\n", "\n\n" + projectRulesMarker + "\n" + defaults},
 		{"edited defaults", "\uFEFF", "\r\n", "\r\n\r\n" + projectRulesMarker + "\r\n!keep.tmp\n*.tmp\r\n"},
@@ -206,31 +245,53 @@ func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
 func TestStaleSyncFolderStartup(t *testing.T) {
 	profile, folder := t.TempDir(), t.TempDir()
 	project := strings.Repeat("a", 32)
-	allowed := []projects.Folder{{ID: project + "-01", Path: folder}}
-	configuration := func(path string) {
+	allowed := &sharedFolders{folders: []projects.Folder{{ID: project + "-01", Path: folder}}}
+	configuration := func(path string, paused bool) {
 		t.Helper()
-		data := `<configuration><folder id="` + allowed[0].ID + `" path="` + escapeXML(path) + `"/></configuration>`
+		data := fmt.Sprintf(`<configuration><folder id="%s" path="%s"><paused>%t</paused></folder></configuration>`,
+			allowed.folders[0].ID, escapeXML(path), paused)
 		if err := os.WriteFile(filepath.Join(profile, "config.xml"), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	configuration(folder)
-	if paused, err := staleSyncFolders(profile, project, allowed); err != nil || paused {
-		t.Fatal("known folder should resume normally", err)
+	stale := func(shared *sharedFolders) bool {
+		t.Helper()
+		config, err := readProfileConfig(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config.stale(project, filepath.Join(profile, "manifest"), shared)
 	}
-	if paused, err := staleSyncFolders(profile, project, nil); err != nil || !paused {
-		t.Fatal("pending guest started with old folders", err)
+	configuration(folder, false)
+	if stale(allowed) {
+		t.Fatal("known folder should resume normally")
 	}
-	configuration(t.TempDir())
-	if paused, err := staleSyncFolders(profile, project, allowed); err != nil || !paused {
-		t.Fatal("stale folder was allowed to start", err)
+	if !stale(nil) {
+		t.Fatal("pending guest started with old folders")
+	}
+	configuration(t.TempDir(), false)
+	if !stale(allowed) {
+		t.Fatal("stale folder was allowed to start")
+	}
+	// The engine must not touch a folder on a missing drive before it is paused.
+	allowed.unavailable = map[string]string{allowed.folders[0].ID: "missing"}
+	if !stale(allowed) {
+		t.Fatal("missing folder was allowed to start")
+	}
+	found := &sharedFolders{} // A start names only the folders that it has found.
+	if !stale(found) {
+		t.Fatal("missing folder was allowed to start")
+	}
+	configuration(t.TempDir(), true)
+	if stale(allowed) || stale(found) {
+		t.Fatal("a missing folder that is already paused held back the others")
 	}
 }
 
 func TestPausedStartupProtectsFormerFolderMarkers(t *testing.T) {
 	profile, current, former := t.TempDir(), t.TempDir(), t.TempDir()
 	manifest := filepath.Join(profile, "manifest")
-	expected := expectedSyncFolders("project", manifest, []projects.Folder{{ID: "shared", Path: current}})
+	expected := sharedFolders{folders: []projects.Folder{{ID: "shared", Path: current}}}.paths("project", manifest)
 	for _, tc := range []struct {
 		name, id, path string
 		fresh, reset   bool
@@ -278,7 +339,7 @@ func TestPausedStartupProtectsFormerFolderMarkers(t *testing.T) {
 			}
 			path, _ := json.Marshal(tc.path)
 			folders := map[string]syncConfigRecord{tc.id: {"path": path}}
-			if err := session.removeObsoleteFolders(folders, expected, tc.fresh); err != nil {
+			if err := session.removeObsoleteFolders(folders, expected, folderIdentities{}, tc.fresh); err != nil {
 				t.Fatal(err)
 			}
 			if patched.Load() != tc.reset || deleted.Load() != tc.reset {
@@ -291,11 +352,88 @@ func TestPausedStartupProtectsFormerFolderMarkers(t *testing.T) {
 	}
 }
 
-func TestJoinRechecksParsedCodeExpiry(t *testing.T) {
-	app := &App{}
-	code := connectionCode{Expires: time.Now().Add(-time.Second).Unix()}
-	if _, err := app.joinInSpace(projects.DefaultSpaceID, code, ""); !errors.Is(err, errCodeExpired) {
-		t.Fatalf("expired invitation reached project setup: %v", err)
+// An earlier session can have ended before it resumed a guarded start. A device
+// that is paused on its own still has to approve this PC.
+func TestOpeningProjectResumesPausedProfile(t *testing.T) {
+	d := testDesktop(t)
+	managerID, heldID := testDeviceID("B"), testDeviceID("C")
+	entry := joinedEntry(t, managerID)
+	app, engine := openMember(t, d, entry, testDeviceID("A"), managerID, heldID)
+	configure := func(wantHeld bool) {
+		t.Helper()
+		if err := app.engine.configure(entry.Project); err != nil {
+			t.Fatal(err)
+		}
+		if engine.paused(managerID) || engine.paused(heldID) != wantHeld || engine.pausedFolders() != 0 {
+			t.Fatalf("after opening: %+v", engine.config)
+		}
+	}
+	guardedStart := func() {
+		for _, kind := range []string{"devices", "folders"} {
+			for _, record := range engine.config[kind].([]any) {
+				record.(map[string]any)["paused"] = true
+			}
+		}
+	}
+	if err := app.engine.pause(heldID); err != nil {
+		t.Fatal(err)
+	}
+	configure(true)
+	guardedStart()
+	app.engine.active.pausedStartup, app.engine.active.held = true, map[string]bool{heldID: true}
+	// The update can take effect although its answer is lost.
+	engine.foldersSaved = http.StatusInternalServerError
+	if err := app.engine.configure(entry.Project); err == nil {
+		t.Fatal("ignored a failed update")
+	}
+	engine.foldersSaved = http.StatusOK
+	app.engine.active.pausedStartup = false // The app restarts.
+	configure(true)
+	guardedStart()
+	// It ended while it was replacing the control folder.
+	engine.config["folders"] = slices.DeleteFunc(engine.config["folders"].([]any), func(record any) bool {
+		return record.(map[string]any)["id"] == entry.Project.ID+"-manifest"
+	})
+	configure(true)
+	guardedStart()
+	app.engine.active.held = nil // An earlier version did not note which one it was.
+	configure(false)
+}
+
+// A guarded start pauses the other devices too, and can end before it resumes
+// them.
+func TestHeldDevicesOutlastGuardedStart(t *testing.T) {
+	profile, project := t.TempDir(), strings.Repeat("a", 32)
+	for _, step := range []struct {
+		name          string
+		control       string // The control folder in the profile.
+		first, second bool   // The devices that the profile lists as paused.
+		guarded, held bool   // The kind of the next start, and the first device after it.
+	}{
+		{"the first device waits for an invitation", "running", true, false, true, true},
+		{"the start was cut short", "paused", true, true, true, true},
+		{"so was the next one", "paused", true, true, false, true},
+		{"so was one that replaced the control folder", "missing", true, true, false, true},
+		{"the device was approved", "running", false, false, true, false},
+		{"that start was cut short", "paused", true, true, false, false},
+		{"so was one that replaced the control folder", "missing", true, true, false, false},
+	} {
+		folder := ""
+		if step.control != "missing" {
+			folder = fmt.Sprintf(`<folder id="%s-manifest" path="manifest"><device id="FIRST"/><paused>%t</paused></folder>`, project, step.control == "paused")
+		}
+		data := fmt.Sprintf(`<configuration>%s<device id="FIRST"><paused>%t</paused></device><device id="SECOND"><paused>%t</paused></device></configuration>`,
+			folder, step.first, step.second)
+		if err := os.WriteFile(filepath.Join(profile, "config.xml"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		config, err := readProfileConfig(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held, err := config.heldDevices(project, profile, step.guarded); err != nil || held["FIRST"] != step.held || held["SECOND"] {
+			t.Fatalf("%s: held %v, %v", step.name, held, err)
+		}
 	}
 }
 
@@ -353,7 +491,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 		}
 	}
 
-	hostState, err := host.CreateProject("Design", folders, binary)
+	hostState, err := createSessionProject(host, "Design", folders, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,16 +500,14 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 	}
 	setupInvite := func() InvitationResult {
 		t.Helper()
-		host.invite.close()
-		active, result, err := host.engine.invite("127.0.0.1", 0)
+		result, err := host.CreateCode("127.0.0.1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		host.invite = active
 		return result
 	}
 	first := setupInvite()
-	waiting, err := guest.Join(first.Code, binary)
+	waiting, err := joinSessionProject(guest, first.Code, binary)
 	if err != nil || waiting.WaitingID == "" {
 		t.Fatalf("expected pending admission: %v", err)
 	}
@@ -396,7 +532,7 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 	}
 
 	second := setupInvite()
-	waiting, err = guest.Join(second.Code, binary)
+	waiting, err = joinSessionProject(guest, second.Code, binary)
 	if err != nil || waiting.WaitingID == "" {
 		t.Fatalf("expected pending admission: %v", err)
 	}
@@ -526,6 +662,8 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 	hostActivity := &Desktop{root: host.engine.root, library: host.store.Directory, ignoreTemplate: host.engine.ignoreTemplate}
 	guestActivity := &Desktop{root: guest.engine.root, library: guest.store.Directory, ignoreTemplate: guest.engine.ignoreTemplate,
 		sessions: map[string]*App{joined.Entry.ID: guest}, lastProjectPath: filepath.Join(t.TempDir(), "last-project.json"), releaseVersion: "v1.2.2"}
+	t.Cleanup(hostActivity.activityIndexes.close)
+	t.Cleanup(guestActivity.activityIndexes.close)
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		for _, side := range []*App{host, guest} {
@@ -542,11 +680,11 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(report) != 2 {
+			if len(report.Contributors) != 2 {
 				ready = false
 				continue
 			}
-			for _, person := range report {
+			for _, person := range report.Contributors {
 				if person.DeviceID != hostState.Sync.DeviceID && person.DeviceID != joined.Sync.DeviceID {
 					t.Fatalf("unexpected device: %+v", person)
 				}

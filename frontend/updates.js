@@ -1,113 +1,99 @@
-import { Events } from '/wails/runtime.js';
-import { call } from './desktop.js';
-import { t } from './i18n.js';
-import { el } from './ui.js';
+import { Browser, Events } from '/wails/runtime.js';
+import { call, errorText } from './desktop.js';
+import { locale, sentences, t, translateError } from './i18n.js';
+import { confirmChange, el, hasTypedText, setText } from './ui.js';
 
-export function createAppUpdates({ onSupportChange, refreshControls, showError }) {
-  const checkButton = el('check-update');
-  const banner = el('update-banner');
-  const restartButton = el('restart-update');
-  const laterButton = el('defer-update');
-  let info;
-  let ready = '';
+const progressTexts = { checking: 'checkingUpdate', downloading: 'downloadingUpdate' };
+
+// The app's own updates: a line on every page once one is ready, and the
+// details in the settings.
+export function createAppUpdates({ perform, report, onChange, hasDraft }) {
+  const check = el('check-update');
+  const restart = el('restart-update');
+  const defer = el('defer-update');
+  let info = {};
   let dismissed = '';
-  let operation = '';
-  let status = '';
-  let percent = 0;
+  let checked = false;
+  let unsaved; // As last reported.
+
+  // A problem stays put off until the line says something else.
+  const announcement = () => [info.Latest, info.RestartAt, info.Error].join('\n');
+
+  function text() {
+    const { Latest: version, State: state, Percent: percent, RestartAt: restartAt, Waiting: waiting, Error: error } = info;
+    const lines = [translateError(error)];
+    if (state === 'ready' && restartAt) {
+      const time = new Date(restartAt * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+      lines.unshift(t('updateAutoReady', { version, time }));
+    } else if (state === 'ready') {
+      lines.unshift(t('updateReady', { version }), waiting && t('update-after-' + waiting));
+    } else if (progressTexts[state]) {
+      lines.unshift(t(progressTexts[state], { percent }));
+    } else if (checked && !error) {
+      lines.unshift(t('noNewerUpdate'));
+    }
+    return sentences(...lines);
+  }
 
   function render() {
-    el('update-current-version').textContent = info?.Version ? t('currentUpdateVersion', { version: info.Version }) : '';
-    const readyText = ready ? t(info?.Automatic && !info.Postponed ? 'updateAutoReady' : 'updateReady', { version: ready }) : '';
-    const text = readyText || (status ? t(status, { percent }) : '');
-    const message = el('update-status');
-    message.textContent = text;
-    message.hidden = !text;
-    checkButton.textContent = t(ready ? 'restartUpdate' : 'checkUpdate');
-    el('update-banner-text').textContent = readyText;
-    laterButton.textContent = t(info?.Automatic ? 'deferAutoUpdate' : 'deferUpdate');
-    banner.hidden = !ready || dismissed === ready || operation === 'restart';
+    const ready = info.State === 'ready';
+    const putOff = info.Error ? dismissed === announcement() : info.Postponed;
+    el('update-strip').hidden = !ready || putOff;
+    // A restart that comes by itself is closer than any answer to a request.
+    el('update-strip').toggleAttribute('data-soon', Boolean(info.RestartAt));
+    setText(el('update-text'), text());
+    setText(defer, t(info.RestartAt || info.Waiting ? 'deferAutoUpdate' : 'deferUpdate'));
+    setText(el('update-current-version'), info.Version && t('currentUpdateVersion', { version: info.Version }));
+    setText(el('update-status'), text());
+    setText(check, t(ready ? 'restartUpdate' : 'checkUpdate'));
+    for (const notes of document.querySelectorAll('[data-update-notes]')) notes.hidden = !info.Notes;
   }
 
-  async function check() {
-    if (!info?.Supported || operation || ready) return;
-    operation = 'check';
-    status = 'checkingUpdate';
-    refreshControls();
-    render();
-    try {
-      ready = await call('CheckUpdate');
-      status = ready ? '' : 'noNewerUpdate';
-    } catch {
-      status = 'updateCheckFailed';
-    } finally {
-      operation = '';
-      refreshControls();
-      render();
-    }
-  }
-
-  async function restart() {
-    if (!ready || operation) return;
-    operation = 'restart';
-    refreshControls();
-    render();
-    try {
-      await call('ApplyUpdate', ready);
-      // The native helper now owns the update and is waiting for shutdown.
-    } catch (error) {
-      operation = '';
-      try {
-        info = await call('UpdateInfo');
-        ready = info.ReadyVersion || '';
-      } catch {
-        ready = '';
-      }
-      status = 'updateCheckFailed';
-      refreshControls();
-      render();
-      showError(error);
-    }
-  }
-
-  checkButton.addEventListener('click', () => ready ? restart() : check());
-  restartButton.addEventListener('click', restart);
-  laterButton.addEventListener('click', async () => {
-    if (!ready || operation) return;
-    const version = ready;
-    try {
-      await call('DeferUpdate', version);
-      info.Postponed = true;
-      dismissed = version;
-      render();
-    } catch (error) {
-      showError(error);
-    }
-  });
-  Events.On('wails:updater:download-progress', ({ data }) => {
-    if (!data?.total) return;
-    percent = Math.min(100, Math.floor(100 * data.written / data.total));
-    status = 'downloadingUpdate';
-    render();
-  });
-  async function refreshInfo() {
+  async function load() {
     info = await call('UpdateInfo');
-    ready = info.ReadyVersion || '';
-    if (info.Postponed) dismissed = ready;
     render();
-    onSupportChange();
+    onChange();
   }
-  Events.On('wails:updater:update-ready', () => refreshInfo().catch(showError));
-  Events.On('wails:updater:no-update', () => { status = 'noNewerUpdate'; render(); });
-  Events.On('wails:updater:error', () => { status = 'updateCheckFailed'; render(); });
-  refreshInfo().catch(showError);
 
-  return {
-    get supported() { return Boolean(info?.Supported); },
-    render,
-    updateControls(busy) {
-      checkButton.disabled = busy || Boolean(operation);
-      restartButton.disabled = busy || Boolean(operation);
-      laterButton.disabled = busy;
-    },
-  };
+  // A restart waits for what someone is writing, unless they closed the window.
+  async function reportInput() {
+    const now = !document.hidden && (hasDraft() || hasTypedText());
+    if (now === unsaved) return;
+    unsaved = now;
+    await call('SetUnsavedInput', now).catch(report);
+  }
+
+  async function apply() {
+    const version = info.Latest;
+    await reportInput();
+    try {
+      await call('ApplyUpdate', version);
+    } catch (error) {
+      if (error?.cause?.code !== 'work-running') throw error;
+      const change = { action: t('restartAnyway'), name: version, effect: translateError(errorText(error)), danger: true };
+      if (await confirmChange(change)) await call('ApplyUpdateAnyway', version);
+    }
+  }
+
+  restart.addEventListener('click', () => perform(restart, apply));
+  check.addEventListener('click', () => perform(check, async () => {
+    if (info.State === 'ready') return apply();
+    await call('CheckUpdate');
+    checked = true;
+    return load();
+  }));
+  defer.addEventListener('click', () => perform(defer, async () => {
+    await call('DeferUpdate', info.Latest);
+    await load();
+    dismissed = announcement();
+    render();
+  }));
+  for (const notes of document.querySelectorAll('[data-update-notes]')) {
+    notes.addEventListener('click', () => Browser.OpenURL(info.Notes).catch(report));
+  }
+  Events.On('update-changed', () => load().catch(report));
+  document.addEventListener('visibilitychange', reportInput);
+  load().catch(report);
+
+  return { render, reportInput, supported: () => Boolean(info.Supported) };
 }

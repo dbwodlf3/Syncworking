@@ -5,39 +5,42 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Only an installed connector pinned to its original folder can register peer tools.
-// Its reporting calls keep using the task credential on the original connection.
-func (c *connection) peerConnection(stateDirectory string) *connection {
-	if c.expectedFolder == "" || (!c.folderPeerDesktop && !c.folderPeerSSH && !c.folderPeerSecret) {
-		return nil
-	}
-	token, err := agentapi.ReadToken(stateDirectory, agentapi.ManagementTokenFile)
-	if err != nil {
-		return nil
-	}
-	peer := *c
-	peer.token = token
-	return &peer
+const sendSecretDescription = "Send one existing environment variable by name to a Windows PC on the same project LAN. Requires a separate human confirmation in Syncworking on both PCs. Never request the value or approve either dialog yourself. Saves an encrypted local copy without changing the recipient's environment."
+
+const requestSSHDescription = "Ask the named direct LAN PC for SSH pairing, for the first time or after its login was revoked or rejected. With status=requested its user has to approve in Syncworking. Call check_peer_ssh after that. Another status is the login state of an approval that still holds."
+
+// Only an installed connector pinned to its original folder offers peer tools.
+// They use the management credential, and its reports keep the task credential.
+func (c *connection) hasPeerTools(folder *folderBinding) bool {
+	return c.expectedFolder != "" && folder != nil && (folder.PeerDesktop || folder.PeerSSH || folder.PeerSecret || folder.PeerRun)
 }
 
-const sendSecretDescription = "Send one existing environment variable by name to a Windows PC on the same project LAN. Requires a separate human confirmation in SyncWorking on both PCs. Never request the value or approve either dialog yourself. Saves an encrypted local copy without changing the recipient's environment."
-
-func (peer *connection) addPeerTools(server *mcp.Server) {
-	addFolderTool[agentapi.PeerSSH, agentapi.PeerSSHStatus](server, peer, "ssh", "check_peer_ssh",
-		"Check the named PC's SSH service and login. Only login=authenticated includes verified native ssh_argv and this folder's path. No remote screen or worker is required.", true)
-	if peer.folderPeerSecret {
-		addFolderTool[agentapi.PeerSecret, agentapi.SecretReceipt](server, peer, "secrets", "send_peer_secret", sendSecretDescription, false)
+func (c *connection) addPeerTools(server *mcp.Server, folder *folderBinding) {
+	if !c.hasPeerTools(folder) {
+		return
 	}
-	if peer.folderPeerSSH {
+	peer := &connection{
+		api:       &localAPI{state: c.api.state, port: c.api.port, tokenFile: agentapi.ManagementTokenFile},
+		workspace: c.workspace, expectedFolder: c.expectedFolder, clientName: c.clientName, folder: folder,
+	}
+	if folder.PeerRun {
+		peer.addPeerRunTools(server)
+	}
+	addFolderTool[agentapi.PeerSSH, agentapi.PeerSSHStatus](server, peer, "ssh", "check_peer_ssh",
+		"Check the named PC's SSH service and login. Only login=authenticated includes verified native ssh_argv and this folder's path. No remote screen or worker is required.", &readsPeer)
+	if folder.PeerSecret {
+		addFolderTool[agentapi.PeerSecret, agentapi.SecretReceipt](server, peer, "secrets", "send_peer_secret", sendSecretDescription, &acts)
+	}
+	if folder.PeerSSH {
 		addFolderTool[agentapi.PeerSSH, map[string]string](server, peer, "ssh", "request_peer_ssh",
-			"Request first-time SSH pairing for the named direct LAN PC. The receiving user reviews the public key inside Syncworking. Retry check_peer_ssh after approval.", false)
+			requestSSHDescription, &acts)
 		addFolderTool[agentapi.PeerSSH, agentapi.GitStatusResult](server, peer, "ssh", "get_peer_git_status",
-			"Run git status over paired native SSH in this folder on the named PC and return its exit code and output. No worker, remote AI or screen is needed.", true)
+			"Run git status over paired native SSH in this folder on the named PC and return its exit code and output. No worker, remote AI or screen is needed.", &readsPeer)
 	}
 	addFolderTool[struct{}, agentapi.DesktopPeers](server, peer, "desktop", "list_peer_desktops",
-		"Find the named PC for desktop work. Lists approved devices on a live direct LAN connection in this project, including PCs with no worker offer or AI session.", true)
-	if peer.folderPeerDesktop {
+		"Find the named PC for desktop work. Lists approved devices on a live direct LAN connection in this project, including PCs with no worker offer or AI session.", &reads)
+	if folder.PeerDesktop {
 		addFolderTool[agentapi.FolderPeerDesktop, agentapi.PeerDesktopWindow](server, peer, "desktop", "open_peer_desktop",
-			"Open or reuse the paired Moonlight desktop for the PC selected in list_peer_desktops. Omit if_ready for a specifically requested PC. Use if_ready=true for a spare PC chosen from list_workers. Operate its apps with your local computer-use tool using the returned pid.", false)
+			"Open or reuse the paired Moonlight desktop for the PC selected in list_peer_desktops. Omit if_ready for a specifically requested PC. Use if_ready=true for a spare PC chosen from list_workers. Operate its apps with your local computer-use tool using the returned pid.", &acts)
 	}
 }

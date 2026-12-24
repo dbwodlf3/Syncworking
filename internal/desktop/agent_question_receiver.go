@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/agentworker"
@@ -23,11 +22,7 @@ type answerAttempt struct {
 
 func (r *folderReceiver) answer(ctx context.Context, ws *taskWorkspace, q agentapi.TaskQuestion) error {
 	d := r.desktop
-	bound := func() bool {
-		current, problem := d.resolveTaskWorkspace(ws.workingDir)
-		return problem == nil && current.entry.ID == ws.entry.ID && current.folder.ID == ws.folder.ID && current.folder.Path == ws.folder.Path
-	}
-	if !bound() {
+	if d.stillShared(ws) != nil {
 		return nil
 	}
 	task, err := d.scopedTask(ws.entry, ws.folder.ID, q.TaskID)
@@ -47,40 +42,45 @@ func (r *folderReceiver) answer(ctx context.Context, ws *taskWorkspace, q agenta
 	if err != nil || current.Answer != nil {
 		return err
 	}
-	q = current
-	source := "Syncworking"
-	answer := fmt.Sprintf("Last report · %s · #%d · %s", task.Status, task.Revision, task.UpdatedAt.Format(time.RFC3339))
-	if task.AwaitingReport {
-		answer += "\nThe reporting turn ended. A result or progress update is pending."
-	} else if task.report(time.Now()).NeedsConfirmation {
-		answer += "\nNo recent progress report. Current activity is unconfirmed."
-	}
-	if task.Note != "" {
-		answer += "\n" + task.Note
-	}
-	if q.Kind != "status" {
-		source, answer, err = r.askLocalAgent(ctx, ws, q, task)
+	origin := answerOrigin{revision: task.Revision}
+	var answer string
+	if current.Kind == "status" {
+		origin.name, origin.report = "Syncworking", agentapi.StatusReport{Status: task.Status, UpdatedAt: task.UpdatedAt, Note: task.Note}
+		answer, origin.code = task.lastReport(time.Now())
+	} else {
+		origin.name, answer, err = r.askLocalAgent(ctx, ws, current, task)
 		if err != nil || answer == "" {
 			return err
 		}
 	}
-	if ctx.Err() != nil || !bound() {
+	if ctx.Err() != nil || d.stillShared(ws) != nil {
 		return ctx.Err()
 	}
 	// A status report may already contain a full-length progress note.
-	for len(answer) > 2048 {
-		_, n := utf8.DecodeLastRuneInString(answer)
-		answer = answer[:len(answer)-n]
-	}
-	_, err = d.recordAnswer(ws.entry, ws.folder.ID, agentapi.AnswerTask{QuestionID: q.ID, Answer: answer}, answerOrigin{name: source, revision: task.Revision})
+	reply := agentapi.AnswerTask{QuestionID: q.ID, Answer: agentworker.Shorten(answer)}
+	_, err = d.recordAnswer(ws.entry, ws.folder.ID, reply, origin)
 	return err
+}
+
+// lastReport describes a task for an agent. The code tells the window which
+// sentence to show in the person's language.
+func (task AgentTask) lastReport(now time.Time) (text, code string) {
+	text, code = fmt.Sprintf("Last report · %s · #%d · %s", task.Status, task.Revision, task.UpdatedAt.Format(time.RFC3339)), "last_report"
+	if task.AwaitingReport {
+		text, code = text+"\nThe reporting turn ended. A result or progress update is pending.", "report_awaited"
+	} else if task.report(now).NeedsConfirmation {
+		text, code = text+"\nNo recent progress report. Current activity is unconfirmed.", "report_unconfirmed"
+	}
+	if task.Note != "" {
+		text += "\n" + task.Note
+	}
+	return text, code
 }
 
 func (r *folderReceiver) askLocalAgent(ctx context.Context, ws *taskWorkspace, q agentapi.TaskQuestion, task AgentTask) (string, string, error) {
 	dir := filepath.Join(filepath.Dir(r.desktop.projectManifestDir(ws.entry)), "receiver", ws.folder.ID)
 	path := filepath.Join(dir, "question-"+q.ID+".json")
-	var attempt answerAttempt
-	found, err := manifest.Read(path, &attempt)
+	attempt, found, err := manifest.ReadIntact[answerAttempt](path)
 	if err != nil || (found && attempt.Revision == task.Revision && (attempt.RetryAt.IsZero() || time.Now().Before(attempt.RetryAt))) {
 		return "", "", err
 	}
@@ -89,14 +89,14 @@ func (r *folderReceiver) askLocalAgent(ctx context.Context, ws *taskWorkspace, q
 	packet := map[string]any{"question": q.Question, "title": task.Title, "status": task.Status, "paths": task.Scope, "latest_report": task.Note, "checkpoint": task.Checkpoint, "revision": task.Revision, "updated_at": task.UpdatedAt, "needs_confirmation": task.report(time.Now()).NeedsConfirmation}
 	attempt = answerAttempt{Revision: task.Revision, RetryAt: time.Now().Add(5 * time.Minute)}
 	for _, a := range agents {
-		reply, err := a.Run(ctx, "Answer the question using the original task's recorded evidence. If the record is insufficient, output exactly NEEDS_AGENT.", packet)
+		reply, err := a.Text(ctx, "Answer the question using the original task's recorded evidence. If the record is insufficient, output exactly NEEDS_AGENT.", packet)
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
 		}
-		if err != nil || !validTaskMessage(reply) {
+		if err != nil {
 			continue
 		}
-		if strings.TrimSpace(reply) != "NEEDS_AGENT" {
+		if !strings.Contains(reply, "NEEDS_AGENT") {
 			return a.Name, reply, nil
 		}
 		attempt.RetryAt = time.Time{}

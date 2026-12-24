@@ -4,16 +4,24 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
+
+	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 const (
@@ -33,12 +41,11 @@ type portableReport struct {
 	ExitCode        uint32 `json:"exit_code"`
 	Stderr          string `json:"stderr"`
 	StderrTruncated bool   `json:"stderr_truncated,omitempty"`
+	Trap            string `json:"trap,omitempty"`
 }
 
-var (
-	errPortableStorage = errors.New("The receiving PC could not read or write the portable job's staging files.")
-	errPortableInputs  = errors.New("The portable job requires a module up to 32 MiB and an input ZIP up to 64 MiB.")
-)
+// trapExitCode is what a shell reports for a program that called abort.
+const trapExitCode = 128 + 6
 
 func validPortableInputSize(name string, size int64) bool {
 	switch name {
@@ -51,96 +58,162 @@ func validPortableInputSize(name string, size int64) bool {
 	}
 }
 
-// The guest can only read the input ZIP. No host directory, network, process
-// launcher or environment is attached. The two result files stay in staging
-// until the existing handoff transaction publishes them.
+// The guest can only read the files of the input ZIP. No host directory,
+// network, process launcher or environment is attached. The two result files
+// stay in staging until the existing handoff transaction publishes them.
 func runPortable(ctx context.Context, work *os.Root) error {
 	for _, name := range []string{"task.wasm", "inputs.zip"} {
 		info, err := work.Stat(name)
-		if err != nil || !info.Mode().IsRegular() || !validPortableInputSize(name, info.Size()) {
-			return errPortableInputs
+		if err != nil {
+			return portableStorage
+		}
+		if !info.Mode().IsRegular() || !validPortableInputSize(name, info.Size()) {
+			return portableTooLarge
 		}
 	}
 	module, err := work.ReadFile("task.wasm")
 	if err != nil {
-		return errors.New("The receiving PC could not read the portable module.")
+		return portableStorage
 	}
-	input, err := work.Open("inputs.zip")
-	if err != nil {
-		return errors.New("The receiving PC could not open the input ZIP.")
-	}
-	defer input.Close()
-	info, err := input.Stat()
-	if err != nil {
-		return errPortableStorage
-	}
-	project, err := readPortableProject(input, info.Size())
+	project, err := extractPortableProject(work)
 	if err != nil {
 		return err
 	}
+	defer project.Close()
 	args, err := portableArgs(project)
 	if err != nil {
 		return err
 	}
-
 	output, err := work.OpenFile("result.bin", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return errPortableStorage
+		return portableStorage
 	}
 	defer output.Close()
 	stdout := portableWriter{dest: output, remaining: maxResultBytes}
 	var log bytes.Buffer
 	stderr := portableWriter{dest: &log, remaining: 16 << 10}
 	config := wazero.NewModuleConfig().WithArgs(append([]string{"task"}, args...)...).
-		WithFSConfig(wazero.NewFSConfig().WithFSMount(project, "/project")).
-		WithStdout(&stdout).WithStderr(&stderr)
+		WithFSConfig(wazero.NewFSConfig().WithFSMount(project.FS(), "/project")).
+		WithStdout(&stdout).WithStderr(&stderr).WithStartFunctions().
+		WithSysWalltime().WithSysNanotime().WithRandSource(rand.Reader).WithNanosleep(func(ns int64) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(ns)):
+		}
+	})
 	if f, err := project.Open("stdin.bin"); err == nil {
 		defer f.Close()
 		config = config.WithStdin(f)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return errors.New("Could not read stdin.bin from the input ZIP.")
+		return portableStorage
 	}
-	engine := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(4096).WithCloseOnContextDone(true))
+	code, release := compiledModules.open(module)
+	defer release()
+	engine := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(4096).WithCloseOnContextDone(true).WithCompilationCache(code))
 	defer engine.Close(context.Background())
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, engine); err != nil {
-		return errors.New("The receiving PC could not initialize WASI.")
+		return moduleRejected(err)
 	}
-	compiled, err := engine.CompileModule(ctx, module)
-	if err != nil || compiled.ExportedFunctions()["_start"] == nil {
-		return errors.New("Supply a valid WASI command module exporting _start.")
+	compiled, err := engine.CompileModule(compileWith(ctx), module)
+	if err == nil && compiled.ExportedFunctions()["_start"] == nil {
+		err = errors.New("it does not export _start")
 	}
-	_, err = engine.InstantiateModule(ctx, compiled, config)
+	var guest api.Module
+	if err == nil {
+		guest, err = engine.InstantiateModule(ctx, compiled, config)
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if err != nil {
+		return moduleRejected(err)
+	}
+	_, err = guest.ExportedFunction("_start").Call(ctx)
 	report := portableReport{Stderr: log.String(), StderrTruncated: stderr.truncated}
 	var exit *sys.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return context.Cause(ctx)
 	case stdout.err != nil:
-		return errPortableStorage
+		return portableStorage
 	case stdout.truncated:
-		return errors.New("The portable tool exceeded its 64 MiB result limit.")
+		return resultTooLarge
 	case errors.As(err, &exit):
 		report.ExitCode = exit.ExitCode()
 	case err != nil:
-		return errors.New("The portable tool trapped or requested an unavailable host function.")
+		report.ExitCode, report.Trap = trapExitCode, publicAppError(err)
 	}
 	data, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	if err := output.Sync(); err != nil {
-		return errPortableStorage
-	}
-	if err := work.WriteFile("run.json", data, 0600); err != nil {
-		return errPortableStorage
+	if output.Sync() != nil || work.WriteFile("run.json", data, 0600) != nil {
+		return portableStorage
 	}
 	return nil
+}
+
+// extractPortableProject gives the guest ordinary files, because document and
+// archive formats are read by seeking.
+func extractPortableProject(work *os.Root) (*os.Root, error) {
+	input, err := work.Open("inputs.zip")
+	if err != nil {
+		return nil, portableStorage
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return nil, portableStorage
+	}
+	archive, err := readPortableProject(input, info.Size())
+	if err != nil {
+		return nil, err
+	}
+	const directory = "project"
+	if work.Mkdir(directory, 0700) != nil {
+		return nil, portableStorage
+	}
+	project, err := work.OpenRoot(directory)
+	if err != nil {
+		return nil, portableStorage
+	}
+	for _, f := range archive.File {
+		if err := extractPortableFile(project, f); err != nil {
+			project.Close()
+			return nil, reason{"failed.extract", "The receiving PC could not extract " + strconv.Quote(f.Name) + " from the input ZIP.", map[string]string{"entry": f.Name}}
+		}
+	}
+	return project, nil
+}
+
+func extractPortableFile(project *os.Root, f *zip.File) error {
+	if f.Mode().IsDir() {
+		return project.MkdirAll(strings.TrimSuffix(f.Name, "/"), 0700)
+	}
+	if err := project.MkdirAll(path.Dir(f.Name), 0700); err != nil {
+		return err
+	}
+	source, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	target, err := project.OpenFile(f.Name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(target, source) // The reader stops at the size in the header.
+	return errors.Join(err, target.Close())
 }
 
 func readPortableProject(input io.ReaderAt, size int64) (*zip.Reader, error) {
 	project, err := zip.NewReader(input, size)
 	if err != nil || len(project.File) > 4096 {
-		return nil, errors.New("Supply a valid input ZIP with up to 4096 entries.")
+		return nil, zipInvalid
+	}
+	refused := func(rule, note, name string) error {
+		name = clip(name, 200)
+		return reason{"declined.zip-" + rule, "The input ZIP contains " + strconv.Quote(name) + ", " + note, map[string]string{"entry": name}}
 	}
 	var expanded uint64
 	seen := make(map[string]bool, len(project.File))
@@ -149,8 +222,17 @@ func readPortableProject(input io.ReaderAt, size int64) (*zip.Reader, error) {
 		key := strings.ToLower(name)
 		mode := f.Mode()
 		directory := mode.IsDir() && name != "args.json" && name != "stdin.bin"
-		if !artifactPath(name) || seen[key] || (!mode.IsRegular() && !directory) || f.UncompressedSize64 > maxProjectBytes-expanded {
-			return nil, errors.New("The input ZIP must contain distinct portable project paths and up to 128 MiB of file data.")
+		switch {
+		case slices.ContainsFunc(strings.Split(key, "/"), projects.IsPrivateName):
+			return nil, refused("private", "a name reserved for local or private files. Leave this entry out.", f.Name)
+		case !artifactPath(name):
+			return nil, refused("name", "a path that is not valid on every system. Rename this entry.", f.Name)
+		case seen[key]:
+			return nil, refused("duplicate", "which differs from another entry only in letter case. Rename one of them.", f.Name)
+		case !mode.IsRegular() && !directory:
+			return nil, refused("type", "which is not an ordinary file or directory.", f.Name)
+		case f.UncompressedSize64 > maxProjectBytes-expanded:
+			return nil, zipTooLarge
 		}
 		expanded += f.UncompressedSize64
 		seen[key] = true
@@ -158,20 +240,17 @@ func readPortableProject(input io.ReaderAt, size int64) (*zip.Reader, error) {
 	return project, nil
 }
 
-func portableArgs(project fs.FS) ([]string, error) {
-	f, err := project.Open("args.json")
+func portableArgs(project *os.Root) ([]string, error) {
+	data, err := project.ReadFile("args.json")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errors.New("Could not read args.json from the input ZIP.")
+		return nil, portableStorage
 	}
-	defer f.Close()
-	const limit = 8 << 10
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	var args []string
-	if err != nil || len(data) > limit || json.Unmarshal(data, &args) != nil || args == nil || len(args) > 64 {
-		return nil, errors.New("args.json must contain up to 64 argument strings within 8 KiB.")
+	if len(data) > 8<<10 || json.Unmarshal(data, &args) != nil || args == nil || len(args) > 64 {
+		return nil, argsInvalid
 	}
 	return args, nil
 }

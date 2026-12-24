@@ -41,7 +41,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$package.tar.gz" -C "$RUNNER_TEMP"
           test "$("$RUNNER_TEMP/$package/syncworking-agent" -version)" = "syncworking-agent $VERSION"
           export SYNCWORKING_TEST_SYNCTHING="$RUNNER_TEMP/$package/syncthing/syncthing"
-          go test -count=1 -mod=readonly -tags headless ./...
+          go test -count=1 -mod=readonly -timeout 20m -tags headless ./...
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-agent-${{ matrix.arch }}

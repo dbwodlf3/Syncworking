@@ -30,6 +30,7 @@ func TestTildeDirectorySync(t *testing.T) {
 		pkg + "Samples~/.git/config", pkg + "Samples~/project-only.txt",
 		pkg + "Samples~/.npmrc", pkg + "Samples~/.pypirc~", pkg + "Samples~/.kube/config",
 		pkg + "Samples~/.docker/config.json", pkg + "Samples~/auth.ppk", pkg + "Samples~/settings.local.toml",
+		pkg + "Samples~/Server.PEM",
 	}
 	write := func(root, name, value string) {
 		t.Helper()
@@ -50,16 +51,15 @@ func TestTildeDirectorySync(t *testing.T) {
 		write(source, name, "local fixture")
 	}
 	write(source, "keep.tmp", "project exception")
-	state, err := host.CreateProject("Package files", []string{source}, binary)
+	state, err := createSessionProject(host, "Package files", []string{source}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, invitation, err := host.engine.invite("127.0.0.1", 0)
+	invitation, err := host.CreateCode("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.invite = active
-	waiting, err := guest.Join(invitation.Code, binary)
+	waiting, err := joinSessionProject(guest, invitation.Code, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +90,12 @@ func TestTildeDirectorySync(t *testing.T) {
 	}
 	guest.Stop()
 	host.Stop()
-	for _, app := range []*App{host, guest} {
-		app.engine.ignoreTemplate = testIgnoreTemplate(t)
-	}
+	// On Linux the old rules match only names in lower case.
+	const capitalized = "Secrets/token.txt"
+	write(source, capitalized, "local fixture")
+	ignored = append(ignored, capitalized)
+	host.engine.ignoreTemplate = ignoreTemplateFor("linux", testIgnoreTemplate(t))
+	guest.engine.ignoreTemplate = testIgnoreTemplate(t)
 	if _, err := host.OpenProject(state.Entry.ID, binary); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +119,11 @@ func TestTildeDirectorySync(t *testing.T) {
 	}
 	write(received, shared[0], "updated on receiver")
 	waitFor(source, shared[0], "updated on receiver")
-	const added = pkg + "Additional.Data~/new.txt"
+	const added, lock = pkg + "Additional.Data~/new.txt", "~$plan.xlsx"
+	write(received, lock, "open in another program")
 	write(received, added, "added after upgrade")
 	waitFor(source, added, "added after upgrade")
+	if _, err := os.Stat(filepath.Join(source, lock)); !os.IsNotExist(err) {
+		t.Fatal("shared the lock file of an open document", err)
+	}
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
@@ -26,7 +25,7 @@ func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	client := syncthingClient(dir, time.Second)
+	client := syncthingClient(dir)
 	defer client.CloseIdleConnections()
 	s := &syncSession{key: key, url: server.URL, client: client}
 	pin := func(der []byte) {
@@ -46,7 +45,7 @@ func TestSyncthingControlAuthenticatesProfile(t *testing.T) {
 	s.url = strings.Replace(server.URL, "https:", "http:", 1)
 	checkRejected()
 	s.url = server.URL
-	other, _, err := createCertificate(time.Now().Add(time.Hour))
+	other, _, err := createCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +75,11 @@ func TestLegacySyncthingControl(t *testing.T) {
 	app := testApp(t, "host", &Desktop{library: t.TempDir()})
 	const id = "abababababababababababababababab"
 	profile := projectProfilePath(app.engine.root, "host", id)
-	key, err := app.engine.prepareProfile(profile)
+	port, err := freePort("127.0.0.1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := app.engine.prepareProfile(profile, port)
 	if err != nil {
 		t.Fatal(err)
 	}

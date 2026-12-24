@@ -31,8 +31,8 @@ func TestInvitationServerCertificates(t *testing.T) {
 		wantAccepted bool
 	}{
 		{"valid without a hostname", -time.Hour, time.Hour, x509.ExtKeyUsageServerAuth, false, true},
-		{"expired", -2 * time.Hour, -time.Hour, x509.ExtKeyUsageServerAuth, false, false},
-		{"not yet valid", time.Hour, 2 * time.Hour, x509.ExtKeyUsageServerAuth, false, false},
+		{"expired on this clock", -2 * time.Hour, -time.Hour, x509.ExtKeyUsageServerAuth, false, true},
+		{"not yet valid on this clock", time.Hour, 2 * time.Hour, x509.ExtKeyUsageServerAuth, false, true},
 		{"client use only", -time.Hour, time.Hour, x509.ExtKeyUsageClientAuth, false, false},
 		{"unknown critical extension", -time.Hour, time.Hour, x509.ExtKeyUsageServerAuth, true, false},
 	} {

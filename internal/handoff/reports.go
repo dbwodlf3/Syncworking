@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -19,8 +20,15 @@ func workerStatus(status string) bool {
 
 func terminalReport(status string) bool { return status == "completed" || status == "declined" }
 
+// because fills in the next report of an automatic service.
+func (in Progress) because(why reason) Progress {
+	in.Status, in.Note, in.code, in.params = why.status(), why.note, why.code, why.params
+	return in
+}
+
 var errInputsPending = conflict("inputs do not match yet; verify inputs and report an issue or wait for sync")
 var errPublishedResult = conflict("the published result no longer matches the program output")
+var errResultUnreadable = errors.New("the published result cannot be read right now")
 
 // prepareReport checks the intended worker and revision under the writer lock.
 func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
@@ -42,9 +50,13 @@ func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
 		return d, "", false, err
 	}
 	old := d.Report
+	if d.Request.CancelledAt != nil && !terminalReport(old.Status) && in.code != cancelledByRequester.code {
+		return d, "", false, conflict("the requester cancelled this handoff; stop working on it")
+	}
 	// A new clarification can leave the worker blocked on the same issue.
-	// Acknowledge that reply once, even if the issue text is identical.
-	if old.Status == in.Status && old.Note == in.Note &&
+	// Acknowledge that reply once, even if the issue text is identical. Another
+	// failed copy of the inputs counts too, because it lengthens the next pause.
+	if old.Status == in.Status && old.Note == in.Note && in.code != storageProblem.code &&
 		(in.observedReply == nil || (old.ObservedReplyRevision != nil && *old.ObservedReplyRevision >= *in.observedReply)) {
 		return d, owner, true, nil
 	}
@@ -77,11 +89,16 @@ func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence, e
 	}
 	var outputs []File
 	if in.Status == "working" && d.Report.Status != "working" {
-		verification, err := s.verifyFiles(ctx, d.Request.Inputs)
+		inputs := d.Request.Inputs
+		if d.Report.Status == "issue" {
+			// The worker can have begun to change a file that is also a result.
+			inputs = slices.DeleteFunc(slices.Clone(inputs), func(f File) bool { return slices.Contains(d.Request.OutputPaths, f.Path) })
+		}
+		arrived, err := s.arrived(ctx, in.ID, inputs)
 		if err != nil {
 			return report, err
 		}
-		if !verification.AllReady {
+		if !arrived {
 			return report, errInputsPending
 		}
 	}
@@ -89,12 +106,10 @@ func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence, e
 		if d.Request.Service != "" && evidence == nil {
 			return report, conflict("the receiving service must record its input evidence")
 		}
-		outputs, err = s.snapshotFiles(ctx, d.Request.OutputPaths)
-		if ctx.Err() != nil {
-			return report, ctx.Err()
-		}
-		if expected != nil && (err != nil || !slices.Equal(outputs, expected)) {
-			return report, errPublishedResult
+		if outputs = expected; expected != nil {
+			err = s.stillPublished(ctx, expected)
+		} else {
+			outputs, err = s.snapshotFiles(ctx, d.Request.OutputPaths)
 		}
 		if err != nil {
 			return report, err
@@ -106,7 +121,12 @@ func (s *Session) report(ctx context.Context, in Progress, evidence *Evidence, e
 	if err != nil || retry {
 		return d.Report, err
 	}
-	report = Report{Status: in.Status, Note: in.Note, Revision: in.Revision + 1, UpdatedAt: time.Now().UTC(),
+	if in.Status == "issue" && in.observedReply == nil {
+		// Only the receiving service says which reply it has seen. An agent asks
+		// after every reply that is here by now. The clocks need no comparison then.
+		in.observedReply = &d.Request.ReplyRevision
+	}
+	report = Report{Status: in.Status, Note: in.Note, Code: in.code, Params: in.params, Revision: in.Revision + 1, UpdatedAt: time.Now().UTC(),
 		Outputs: outputs, Evidence: evidence, ObservedReplyRevision: in.observedReply}
 	return report, saveRecord(s, "report", in.ID, storedRecord[Report]{Owner: owner, Value: report})
 }

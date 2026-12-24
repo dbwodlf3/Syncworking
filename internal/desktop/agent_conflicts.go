@@ -46,7 +46,7 @@ func (scan workspaceConflictScan) inScope(planned []string, offset int) *agentap
 				continue
 			}
 			if result.Total >= offset && len(result.Pairs) < conflictPairsPerPage {
-				result.Pairs = append(result.Pairs, agentapi.ConflictPair{Original: original, Copy: copyName})
+				result.Pairs = append(result.Pairs, agentapi.ConflictPair{Original: original, Copy: copyName, OriginalMissing: file.Missing})
 			}
 			result.Total++
 		}

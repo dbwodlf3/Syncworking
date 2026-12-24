@@ -5,14 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"log"
+	"maps"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -31,24 +35,26 @@ type NearbyDevice struct {
 	Name, ID     string
 	CanInvite    bool
 	LegacyDirect bool
+	NameConflict bool // Another device uses or used this name and nobody has confirmed this one.
 }
 
 type NearbyState struct {
 	Self        NearbyDevice
 	Devices     []NearbyDevice
-	Conflicts   []string
 	Listening   bool
 	Error       string
 	DirectReady bool
 	Invitations []DirectInvitation
 }
 
+// nearbyPresence orders the announcements of each kind by the sender's clock.
+// This PC's clock decides how long they count.
 type nearbyPresence struct {
-	name, address string
-	expires       time.Time
-	directAddress string
-	directExpires time.Time
-	legacyExpires time.Time
+	name, address             string
+	sent, expires             time.Time
+	inbox                     string // The address and port that accept direct invitations.
+	directSent, directExpires time.Time
+	legacySent, legacyExpires time.Time
 }
 
 func (peer nearbyPresence) device(id string, now time.Time) NearbyDevice {
@@ -59,15 +65,17 @@ func (peer nearbyPresence) device(id string, now time.Time) NearbyDevice {
 type nearbyDiscovery struct {
 	key         ed25519.PrivateKey
 	self        NearbyDevice
-	path        string
 	namePath    string
 	defaultName string
+	historyPath string
+	saving      sync.Mutex // Keeps the versions of the history in order.
 	mu          sync.Mutex
-	known       map[string]map[string]string
+	known       map[string]knownDevice
+	unsaved     bool
+	saveErr     error
 	online      map[string]nearbyPresence
 	count       int
-	saveErr     error
-	direct      *directInbox
+	direct      atomic.Pointer[directInbox] // Set as soon as its port is free.
 }
 
 func newNearbyDiscovery(root string) (*nearbyDiscovery, error) {
@@ -92,7 +100,7 @@ func newNearbyDiscovery(root string) (*nearbyDiscovery, error) {
 	key := ed25519.NewKeyFromSeed(seed)
 	defaultName, _ := os.Hostname()
 	if !validNearbyName(defaultName) {
-		defaultName = "SyncWorking"
+		defaultName = "Syncworking"
 	}
 	namePath := filepath.Join(root, "nearby-name")
 	name := defaultName
@@ -106,21 +114,12 @@ func newNearbyDiscovery(root string) (*nearbyDiscovery, error) {
 	d := &nearbyDiscovery{
 		key: key, self: NearbyDevice{Name: name, ID: nearbyID(key.Public().(ed25519.PublicKey))},
 		namePath: namePath, defaultName: defaultName,
-		path:  filepath.Join(root, "nearby-history.json"),
-		known: make(map[string]map[string]string), online: make(map[string]nearbyPresence),
+		historyPath: filepath.Join(root, "nearby-devices.json"),
+		online:      make(map[string]nearbyPresence),
 	}
-	data, err := os.ReadFile(d.path)
-	if err == nil {
-		if err = json.Unmarshal(data, &d.known); err != nil {
-			return nil, err
-		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	if d.known == nil {
-		d.known = make(map[string]map[string]string)
-	}
-	d.remember(d.self)
+	// Versions up to v1.0.13 kept every name forever in another format.
+	_ = os.Remove(filepath.Join(root, "nearby-history.json"))
+	d.loadHistory()
 	return d, nil
 }
 
@@ -142,7 +141,6 @@ func (d *nearbyDiscovery) setName(input string) error {
 		name = d.defaultName
 	}
 	d.self.Name = name
-	d.remember(d.self)
 	return nil
 }
 
@@ -160,45 +158,21 @@ func nearbyID(public ed25519.PublicKey) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (d *nearbyDiscovery) remember(device NearbyDevice) {
-	name := strings.ToLower(strings.TrimSpace(device.Name))
-	if d.known[name] == nil {
-		d.known[name] = make(map[string]string)
-	}
-	if d.known[name][device.ID] == device.Name && d.saveErr == nil {
-		return
-	}
-	d.known[name][device.ID] = device.Name
-	d.saveErr = atomicfile.WriteJSON(d.path, d.known)
-}
-
 func (d *nearbyDiscovery) snapshot(now time.Time) NearbyState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	result := NearbyState{Self: d.self, Listening: d.count > 0}
 	if d.saveErr != nil {
-		result.Error = "주변 기기 이름 기록을 저장할 수 없습니다."
+		result.Error = d.saveErr.Error()
 	}
-	for id, device := range d.online {
-		if now.Before(device.expires) {
-			result.Devices = append(result.Devices, device.device(id, now))
-		} else {
-			delete(d.online, id)
+	names := d.usedNames(now)
+	for id, presence := range d.online {
+		if now.Before(presence.expires) {
+			device := presence.device(id, now)
+			device.NameConflict = d.sharesName(id, device.Name, names)
+			result.Devices = append(result.Devices, device)
 		}
 	}
-	for _, devices := range d.known {
-		if len(devices) < 2 {
-			continue
-		}
-		name := ""
-		for _, variant := range devices {
-			if name == "" || variant < name {
-				name = variant
-			}
-		}
-		result.Conflicts = append(result.Conflicts, name)
-	}
-	sort.Strings(result.Conflicts)
 	sort.Slice(result.Devices, func(i, j int) bool {
 		a, b := result.Devices[i], result.Devices[j]
 		if a.Name == b.Name {
@@ -236,10 +210,6 @@ func nearbyMessage(name, stamp, capability string) []byte {
 	return []byte(message)
 }
 
-func (d *nearbyDiscovery) accept(fields []string, now time.Time) {
-	d.acceptFrom(fields, now, "")
-}
-
 func (d *nearbyDiscovery) acceptFrom(fields []string, now time.Time, address string) {
 	if (len(fields) != 4 && len(fields) != 5) || !projects.ValidLabel(fields[0]) {
 		return
@@ -253,7 +223,7 @@ func (d *nearbyDiscovery) acceptFrom(fields []string, now time.Time, address str
 	}
 	name, stamp := fields[0], fields[1]
 	sent, err := time.Parse(time.RFC3339, stamp)
-	if err != nil || sent.After(now.Add(lan.PresenceLifetime)) || !now.Before(sent.Add(lan.PresenceLifetime)) {
+	if err != nil {
 		return
 	}
 	public, err := base64.RawStdEncoding.DecodeString(fields[2])
@@ -269,21 +239,27 @@ func (d *nearbyDiscovery) acceptFrom(fields []string, now time.Time, address str
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	peer := d.online[id]
-	expires := sent.Add(lan.PresenceLifetime)
-	if expires.After(peer.expires) {
-		peer.name, peer.address, peer.expires = name, address, expires
-		d.remember(NearbyDevice{Name: name, ID: id})
+	if !now.Before(peer.expires) {
+		// Start over, because a PC that returns can have its clock set back.
+		peer = nearbyPresence{}
+	}
+	// An announcement counts once, when it is newer than the last one. Two
+	// PCs need not agree about the time.
+	expires := now.Add(lan.PresenceLifetime)
+	if sent.After(peer.sent) {
+		peer.name, peer.address, peer.sent, peer.expires = name, address, sent, expires
+		d.remember(id, name, now)
 	}
 	// Each protocol is announced separately. A plain heartbeat can keep a PC
 	// visible, but only a signed direct announcement refreshes its invite address.
 	switch capability {
 	case directCapability:
-		if expires.After(peer.directExpires) {
-			peer.directAddress, peer.directExpires = address, expires
+		if sent.After(peer.directSent) {
+			peer.inbox, peer.directSent, peer.directExpires = net.JoinHostPort(address, strconv.Itoa(directInvitePort)), sent, expires
 		}
 	case legacyDirectCapability:
-		if expires.After(peer.legacyExpires) {
-			peer.legacyExpires = expires
+		if sent.After(peer.legacySent) {
+			peer.legacySent, peer.legacyExpires = sent, expires
 		}
 	}
 	d.online[id] = peer
@@ -294,7 +270,20 @@ type nearbySocket struct {
 	conn      *net.UDPConn
 }
 
-func (d *nearbyDiscovery) run(done <-chan struct{}) {
+// openInbox listens for direct invitations. Another program or another user of
+// this PC can hold the port for a while, so run tries again.
+func (d *nearbyDiscovery) openInbox(address string, register ...func(*http.ServeMux)) error {
+	if d.direct.Load() != nil {
+		return nil
+	}
+	inbox, err := listenDirectInbox(d, address, register...)
+	if err == nil {
+		d.direct.Store(inbox)
+	}
+	return err
+}
+
+func (d *nearbyDiscovery) run(done <-chan struct{}, register ...func(*http.ServeMux)) {
 	sockets := make(map[int]nearbySocket)
 	var readers sync.WaitGroup
 	defer func() {
@@ -303,6 +292,7 @@ func (d *nearbyDiscovery) run(done <-chan struct{}) {
 		}
 		readers.Wait()
 	}()
+	inboxFailed := false
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -347,13 +337,20 @@ func (d *nearbyDiscovery) run(done <-chan struct{}) {
 				}
 			}
 		}
+		err := d.openInbox(net.JoinHostPort("0.0.0.0", strconv.Itoa(directInvitePort)), register...)
+		if err != nil && !inboxFailed {
+			log.Printf("direct invitations: %v", err)
+		}
+		inboxFailed = err != nil
+		now := time.Now()
 		d.mu.Lock()
 		d.count = len(sockets)
+		maps.DeleteFunc(d.online, func(_ string, peer nearbyPresence) bool { return !now.Before(peer.expires) })
 		d.mu.Unlock()
-		now := time.Now()
+		_ = d.saveHistory(now) // The nearby list shows a failure.
 		packet := d.announce(now)
 		var direct []byte
-		if d.direct != nil {
+		if d.direct.Load() != nil {
 			direct = d.announcement(now, directCapability)
 		}
 		for _, socket := range sockets {
@@ -371,11 +368,17 @@ func (d *nearbyDiscovery) run(done <-chan struct{}) {
 }
 
 func (d *nearbyDiscovery) listen(conn *net.UDPConn) {
-	data := make([]byte, 1500)
+	// Every mDNS program of the LAN uses this port. Windows reports an error
+	// for a datagram that exceeds the buffer.
+	data := make([]byte, 64<<10)
 	for {
 		n, source, err := conn.ReadFromUDP(data)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		if err != nil {
+			time.Sleep(time.Second)
+			continue
 		}
 		if source.Port == nearbyGroup.Port {
 			lan.ReadPresence(data[:n], func(fields []string) { d.acceptFrom(fields, time.Now(), source.IP.String()) })
@@ -383,12 +386,23 @@ func (d *nearbyDiscovery) listen(conn *net.UDPConn) {
 	}
 }
 
+// address returns where a device last announced itself, or an empty string once
+// that announcement has expired.
+func (d *nearbyDiscovery) address(id string, now time.Time) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if peer := d.online[id]; now.Before(peer.expires) {
+		return peer.address
+	}
+	return ""
+}
+
 func (d *Desktop) Nearby() NearbyState {
 	if d.nearby == nil {
 		return NearbyState{Error: d.nearbyError}
 	}
 	state := d.nearby.snapshot(time.Now())
-	if inbox := d.nearby.direct; inbox != nil {
+	if inbox := d.nearby.direct.Load(); inbox != nil {
 		state.DirectReady = true
 		state.Invitations = inbox.list()
 	}

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -54,36 +55,39 @@ func localSSHAccount() (sshHostAccount, error) {
 //go:embed ssh_authorized_match.ps1
 var matchAdminKeysScript string
 
+// matchAuthorizedSSHKey looks for a requested key in the account's key list. It
+// returns nothing for the key in the request, and otherwise the hint that names
+// one of the other keys on the requesting PC.
 func matchAuthorizedSSHKey(account sshHostAccount, request sshPairRequest) (string, error) {
-	noMatch := errors.New("이미 등록한 SSH 키를 찾지 못했습니다. 요청하는 PC에서 기존 공개키를 선택하거나, 새 키는 받는 PC의 표준 계정에서 승인하세요")
-	if request.Existing {
-		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(request.PublicKey))
-		if err != nil {
-			return "", noMatch
-		}
-		request.Hints = []string{request.keyHint(ssh.FingerprintSHA256(key))}
+	requested, _, _, _, err := ssh.ParseAuthorizedKey([]byte(request.PublicKey))
+	if err != nil {
+		return "", err
 	}
-	if len(request.Hints) == 0 {
-		return "", noMatch
+	hints := []string{request.keyHint(ssh.FingerprintSHA256(requested))}
+	if !request.Existing {
+		hints = append(hints, request.Hints...)
+	}
+	match := func(i int) (string, error) {
+		if i < 0 || i >= len(hints) {
+			return "", errors.New("이 계정에 등록된 SSH 키 중에서 요청한 키를 찾지 못했습니다. 키를 등록한 뒤 다시 시도하세요")
+		}
+		if i == 0 {
+			return "", nil
+		}
+		return hints[i], nil
 	}
 	b, err := atomicfile.ReadRegular(account.authorizedFile, 1<<20)
 	if err == nil {
 		for line := range bytes.SplitSeq(b, []byte{'\n'}) {
-			key, _, _, _, err := ssh.ParseAuthorizedKey(line)
-			if err != nil {
-				continue
-			}
-			hint := request.keyHint(ssh.FingerprintSHA256(key))
-			for _, offer := range request.Hints {
-				if offer == hint {
-					return hint, nil
+			if key, _, _, _, err := ssh.ParseAuthorizedKey(line); err == nil {
+				if i := slices.Index(hints, request.keyHint(ssh.FingerprintSHA256(key))); i >= 0 {
+					return match(i)
 				}
 			}
 		}
-		return "", noMatch
 	}
 	if !account.administrator || !errors.Is(err, os.ErrPermission) {
-		return "", noMatch
+		return match(-1)
 	}
 	// The elevated reader accepts salted public fingerprints and returns only
 	// the matching index. It has no parameter for a path or a shell command.
@@ -94,7 +98,7 @@ func matchAuthorizedSSHKey(account sshHostAccount, request sshPairRequest) (stri
 	data, err := json.Marshal(struct {
 		Salt  []byte
 		Hints []string
-	}{request.ReplyTo[:], request.Hints})
+	}{request.ReplyTo[:], hints})
 	if err != nil {
 		return "", err
 	}
@@ -105,15 +109,12 @@ func matchAuthorizedSSHKey(account sshHostAccount, request sshPairRequest) (stri
 	err = cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		i := exit.ExitCode() - 2000
-		if i >= 0 && i < len(request.Hints) {
-			return request.Hints[i], nil
-		}
 		if exit.ExitCode() == 1223 {
 			return "", errors.New("Windows의 기존 SSH 키 확인 승인이 취소됐습니다")
 		}
+		return match(exit.ExitCode() - 2000)
 	}
-	return "", noMatch
+	return match(-1)
 }
 
 func nativeSSHClient() (string, error) {

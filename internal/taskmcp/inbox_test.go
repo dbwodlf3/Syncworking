@@ -3,56 +3,60 @@ package taskmcp
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 )
 
-func TestInboxUsesOneBoundRequestAndKeepsLegacyCursor(t *testing.T) {
-	const folder = "/projects/project/folders/notes"
-	q := agentapi.TaskQuestion{QuestionMessage: agentapi.QuestionMessage{ID: "question", TaskID: "task", TaskRevision: 3}}
+func TestWaitReturnsOnlyNews(t *testing.T) {
+	var question, answer agentapi.TaskQuestion
+	question.ID, answer.ID, answer.Answer = "question", "old answer", &agentapi.TaskAnswer{Text: "Done"}
 	job := handoff.Summary{ID: "job", LocalWorker: true, Status: "requested"}
-	var requests atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+folder+"/inbox", func(w http.ResponseWriter, r *http.Request) {
-		inbox := agentapi.WorkInbox{}
-		inbox.AddQuestion("question", q)
-		inbox.AddHandoff(job)
+	state, inbox := t.TempDir(), agentapi.WorkInbox{}
+	routes := http.NewServeMux()
+	routes.HandleFunc("GET "+testFolder+"/inbox", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(inbox)
 	})
-	mux.HandleFunc("POST "+folder+"/handoffs/list_handoffs", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(handoff.List{Handoffs: []handoff.Summary{job}})
-	})
-	mux.HandleFunc("POST "+folder+"/task-questions/list_task_questions", func(w http.ResponseWriter, r *http.Request) {
-		var in agentapi.QuestionFilter
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			t.Error(err)
+	startApp(t, state, routes)
+	c := testConnection(t, state, agentapi.TaskTokenFile)
+	wait := func(c *connection, cursor string) inboxView {
+		t.Helper()
+		_, view, err := c.waitForWork(t.Context(), nil, waitInput{Cursor: cursor, TimeoutSeconds: new(int)})
+		if err != nil || view.Changed != (len(view.Notices) > 0) {
+			t.Fatal(view, err)
 		}
-		out := agentapi.TaskQuestions{}
-		if in.Inbox {
-			out.Questions = append(out.Questions, q)
-		}
-		json.NewEncoder(w).Encode(out)
-	})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("workspace") == "" || r.Header.Get("Authorization") != "Bearer fixture" {
-			t.Error("unbound inbox request")
-		}
-		requests.Add(1)
-		mux.ServeHTTP(w, r)
-	}))
-	defer server.Close()
-	c := connection{client: server.Client(), base: server.URL, workspace: t.TempDir(), folderPath: folder, token: "fixture", folderInbox: true}
-	view, err := c.inbox(t.Context())
-	if err != nil || len(view.Notices) != 2 || requests.Swap(0) != 1 {
-		t.Fatal("combined inbox", view, err)
+		return view
 	}
-	c.folderInbox = false
-	legacy, err := c.inbox(t.Context())
-	if err != nil || legacy.Cursor != view.Cursor || requests.Load() != 3 {
-		t.Fatal("legacy inbox", legacy, err)
+	inbox.AddQuestion("answer", answer)
+	first := wait(c, "")
+	if len(first.Notices) != 1 {
+		t.Fatal("missing the notices from before this session", first)
+	}
+	inbox.AddQuestion("question", question)
+	inbox.AddHandoff(job)
+	second := wait(c, first.Cursor)
+	if len(second.Notices) != 2 || second.Notices[0].Kind != "handoff" || second.Notices[0].Role != "worker" || second.Notices[1].ID != "question" {
+		t.Fatal("expected only the new notices", second)
+	}
+	if other := wait(testConnection(t, state, agentapi.TaskTokenFile), second.Cursor); other.Changed || other.Cursor != second.Cursor {
+		t.Fatal("another session does not know an unchanged cursor", other)
+	}
+	// This agent answers the question and accepts the handoff.
+	inbox = agentapi.WorkInbox{}
+	inbox.AddQuestion("answer", answer)
+	job.Status, job.Revision = "issue", 1
+	inbox.AddHandoff(job)
+	third := wait(c, second.Cursor)
+	if third.Changed || third.Cursor == second.Cursor {
+		t.Fatal("woken by its own reports", third)
+	}
+	inbox = agentapi.WorkInbox{}
+	job.ReplyRevision = 1
+	inbox.AddHandoff(job)
+	for _, cursor := range []string{second.Cursor, third.Cursor} {
+		if reply := wait(c, cursor); len(reply.Notices) != 1 || reply.Notices[0].ReplyRevision != 1 || reply.Notices[0].Status != "issue" {
+			t.Fatal("missed the requester's reply", reply)
+		}
 	}
 }

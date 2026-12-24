@@ -1,16 +1,14 @@
 package hostload
 
 import (
-	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	kernel32           = windows.NewLazySystemDLL("kernel32.dll")
-	getSystemTimes     = kernel32.NewProc("GetSystemTimes")
-	globalMemoryStatus = kernel32.NewProc("GlobalMemoryStatusEx")
+	globalMemoryStatus = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
+	querySystem        = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQuerySystemInformationEx")
 )
 
 type memoryStatusEx struct {
@@ -21,24 +19,50 @@ type memoryStatusEx struct {
 	availExtendedVirtual         uint64
 }
 
-func readHost() (cpuTimes, *uint64) {
+// LogicalCPUs counts the processors of this PC. Go sees one processor group,
+// which has up to 64 of them.
+func LogicalCPUs() int {
+	return int(windows.GetActiveProcessorCount(windows.ALL_PROCESSOR_GROUPS))
+}
+
+func readHost() (cpuTimes, memory) {
 	var times cpuTimes
-	// GetSystemTimes covers only the calling processor group above 64 CPUs.
-	if runtime.NumCPU() <= 64 {
-		var idle, kernel, user windows.Filetime
-		ok, _, _ := getSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)))
-		if ok != 0 {
-			ticks := func(t windows.Filetime) uint64 { return uint64(t.HighDateTime)<<32 | uint64(t.LowDateTime) }
-			// Kernel time already includes idle time.
-			times = cpuTimes{idle: ticks(idle), total: ticks(kernel) + ticks(user)}
+	for group := uint16(0); windows.GetActiveProcessorCount(group) > 0; group++ {
+		part, ok := groupTimes(group)
+		if !ok {
+			times = cpuTimes{}
+			break
 		}
+		times.idle += part.idle
+		times.total += part.total
 	}
-	var memory memoryStatusEx
-	memory.length = uint32(unsafe.Sizeof(memory))
-	ok, _, _ := globalMemoryStatus.Call(uintptr(unsafe.Pointer(&memory)))
+	var status memoryStatusEx
+	status.length = uint32(unsafe.Sizeof(status))
+	ok, _, _ := globalMemoryStatus.Call(uintptr(unsafe.Pointer(&status)))
 	if ok == 0 {
-		return times, nil
+		return times, memory{}
 	}
-	mib := memory.availPhysical >> 20
-	return times, &mib
+	// Windows refuses more memory when its page file is used up, even if some
+	// physical memory is free.
+	return times, memory{min(status.availPhysical, status.availPage) >> 20, status.totalPhysical >> 20}
+}
+
+// groupTimes adds up the times of the processors in a group. GetSystemTimes
+// tells the same, but only about one group.
+func groupTimes(group uint16) (times cpuTimes, ok bool) {
+	var processors [64]struct {
+		idle, kernel, user, dpc, interrupt uint64
+		interrupts, _                      uint32
+	}
+	var size uint32
+	status, _, _ := querySystem.Call(windows.SystemProcessorPerformanceInformation, uintptr(unsafe.Pointer(&group)), unsafe.Sizeof(group),
+		uintptr(unsafe.Pointer(&processors)), unsafe.Sizeof(processors), uintptr(unsafe.Pointer(&size)))
+	if status != 0 {
+		return cpuTimes{}, false
+	}
+	for _, p := range processors {
+		times.idle += p.idle
+		times.total += p.kernel + p.user // Kernel time already includes idle time.
+	}
+	return times, true
 }

@@ -137,15 +137,18 @@ func (s *Session) Reply(_ context.Context, in Reply) (Job, error) {
 	if rec.Owner != owner {
 		return job, conflict("only the requester on its originating device can reply")
 	}
-	if rec.Value.Reply == in.Note {
-		return rec.Value, nil
+	if rec.Value.Reply == in.Note && rec.Value.ReplyRevision == in.Revision+1 {
+		return rec.Value, nil // The answer to this reply was lost.
 	}
 	d, err := s.detail(id)
 	if err != nil {
 		return job, err
 	}
-	if rec.Value.ReplyRevision != in.Revision || terminalReport(d.Report.Status) {
-		return job, conflict("the reply changed or the handoff finished; reread its details")
+	if terminalReport(d.Report.Status) {
+		return job, conflict("this handoff is " + d.Report.Status + " and takes no more replies; for a correction send a new request with a new request_key and the same worker_id")
+	}
+	if rec.Value.ReplyRevision != in.Revision {
+		return job, conflict("another reply was sent in the meantime; reread the handoff for its latest reply_revision")
 	}
 	rec.Value.ReplyRevision++
 	rec.Value.Reply = in.Note

@@ -2,16 +2,17 @@ package update
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -26,40 +27,63 @@ type testHost struct {
 func (*testHost) Emit(string, ...any) bool { return true }
 func (h *testHost) Quit()                  { h.quit = true }
 
-func fixtureTransport(expected, served []byte, downloads *atomic.Int32) http.RoundTripper {
-	const tag = "v1.2.3"
-	return releaseTestTransport(func(r *http.Request) (*http.Response, error) {
-		var body io.Reader
-		switch r.URL.String() {
-		case updateAPI:
-			body = strings.NewReader(fixtureRelease(tag, expected))
-		case updateDownloads + tag + "/" + patchName(tag):
-			downloads.Add(1)
-			body = bytes.NewReader(served)
-		default:
-			return nil, fmt.Errorf("unexpected request for %s", r.URL)
+// releaseServer stands in for GitHub and offers at most one release.
+type releaseServer struct {
+	tag                string // Empty while there is no release.
+	image              []byte // What the release announces.
+	served             []byte // What the download delivers, if not the image.
+	offline            bool
+	lookups, downloads atomic.Int32
+}
+
+func (s *releaseServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer := func(code int, body io.Reader) (*http.Response, error) {
+		return &http.Response{StatusCode: code, Body: io.NopCloser(body)}, nil
+	}
+	switch url := r.URL.String(); {
+	case url == updateAPI:
+		s.lookups.Add(1)
+		if s.offline {
+			return nil, errors.New("offline")
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
-	})
+		if s.tag == "" {
+			return answer(404, http.NoBody)
+		}
+		return answer(200, strings.NewReader(fixtureRelease(s.tag, s.image)))
+	case url == updateDownloads+s.tag+"/"+patchName(s.tag):
+		s.downloads.Add(1)
+		if s.served != nil {
+			return answer(200, bytes.NewReader(s.served))
+		}
+		return answer(200, bytes.NewReader(s.image))
+	default:
+		return nil, fmt.Errorf("unexpected request for %s", url)
+	}
+}
+
+func testManager(t *testing.T, host updater.Host, server http.RoundTripper, cache string, changed func()) *Manager {
+	t.Helper()
+	m, err := newManager(updater.New(host), updater.Config{CurrentVersion: "v1.0.1", Platform: "windows", Arch: "amd64"},
+		githubReleases{client: &http.Client{Transport: server}, cache: cache}, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	return m
 }
 
 func TestPrepareVerifyAndDefer(t *testing.T) {
 	const version = "v1.2.3"
 	payload := []byte("verified application fixture")
-	var downloads atomic.Int32
-	client := &http.Client{Transport: fixtureTransport(payload, []byte(strings.Repeat("x", len(payload))), &downloads)}
-	engine := updater.New(&testHost{})
-	if err := engine.Init(updater.Config{CurrentVersion: "v1.0.1", Platform: "windows", Arch: "amd64",
-		Providers: []updater.Provider{githubReleases{client: client}}, Window: updater.WindowNone}); err != nil {
-		t.Fatal(err)
+	server := &releaseServer{tag: version, image: payload, served: bytes.Repeat([]byte("x"), len(payload))}
+	m := testManager(t, &testHost{}, server, "", nil)
+	if _, err := m.Prepare(); !errors.Is(err, errDownload) {
+		t.Fatal("accepted a digest mismatch", err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	m := &Manager{engine: engine, ctx: ctx, cancel: cancel}
-	t.Cleanup(m.Close)
-	if _, err := m.Prepare(); err == nil || m.Info().ReadyVersion != "" {
-		t.Fatal("accepted a digest mismatch")
+	if info := m.Info(); info.State != Failed || info.Error != errDownload.Error() || info.Latest != version {
+		t.Fatalf("state after a failed download: %+v", info)
 	}
-	client.Transport = fixtureTransport(payload, payload, &downloads)
+	server.served = nil
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
@@ -75,24 +99,23 @@ func TestPrepareVerifyAndDefer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if downloads.Load() != 2 || m.Info().ReadyVersion != version {
-		t.Fatal("deferred update downloaded again")
+	want := Info{Supported: true, Latest: version, State: Ready, Percent: 100, Notes: updateNotes + version}
+	if server.downloads.Load() != 2 || m.Info() != want {
+		t.Fatalf("deferred update downloaded %d times: %+v", server.downloads.Load(), m.Info())
 	}
-	before := func() error { t.Fatal("restart must not touch projects"); return nil }
-	if err := m.Restart("v1.0.2", before); err == nil {
+	if err := m.Restart("v1.0.2", func() error { t.Error("touched projects for another version"); return nil }); err == nil {
 		t.Fatal("accepted a different version")
 	}
-	path := engine.DownloadedPath()
-	if err := os.WriteFile(path, []byte("modified since download"), 0600); err != nil {
+	if err := os.WriteFile(m.engine.DownloadedPath(), []byte("modified since download"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Restart(version, before); err == nil || m.Info().ReadyVersion != "" {
-		t.Fatal("accepted modified staging file")
+	if err := m.Restart(version, func() error { return nil }); !errors.Is(err, errChanged) || m.Info().State != Failed {
+		t.Fatal("accepted modified staging file", err)
 	}
 	if _, err := m.Prepare(); err != nil {
 		t.Fatal(err)
 	}
-	path = engine.DownloadedPath()
+	path := m.engine.DownloadedPath()
 	stop := errors.New("pending project")
 	if err := m.Restart(version, func() error { return stop }); !errors.Is(err, stop) {
 		t.Fatal(err)
@@ -103,20 +126,75 @@ func TestPrepareVerifyAndDefer(t *testing.T) {
 	}
 }
 
-func TestDeferredUpdateCache(t *testing.T) {
-	payload := []byte("the official update")
-	cache := filepath.Join(t.TempDir(), "Syncworking.pending-update")
-	var downloads atomic.Int32
-	client := &http.Client{Transport: fixtureTransport(payload, payload, &downloads)}
-	prepareThenQuit := func() {
-		engine := updater.New(&testHost{})
-		source := githubReleases{client: client, cache: cache}
-		if err := engine.Init(updater.Config{CurrentVersion: "v1.0.1", Platform: "windows", Arch: "amd64",
-			Providers: []updater.Provider{source}, Window: updater.WindowNone}); err != nil {
-			t.Fatal(err)
+func TestInfoDuringDownload(t *testing.T) {
+	online := &releaseServer{tag: "v1.2.3", image: []byte("a large application image")}
+	finish, progress := make(chan struct{}), make(chan Info, 1)
+	host := &readyHost{}
+	var changes atomic.Int32
+	var m *Manager
+	m = testManager(t, host, releaseTestTransport(func(r *http.Request) (*http.Response, error) {
+		response, err := online.RoundTrip(r)
+		if err == nil && r.URL.String() != updateAPI {
+			data := online.image
+			reader, writer := io.Pipe()
+			response.Body = reader
+			go func() {
+				writer.Write(data[:len(data)/2])
+				<-finish
+				writer.Write(data[len(data)/2:])
+				writer.Close()
+			}()
 		}
-		ctx, cancel := context.WithCancel(t.Context())
-		m := &Manager{engine: engine, ctx: ctx, cancel: cancel, cache: cache}
+		return response, err
+	}), "", func() {
+		changes.Add(1)
+		if got := m.Info(); got.Percent > 0 {
+			select {
+			case progress <- got:
+			default:
+			}
+		}
+	})
+	host.info = m.Info
+	prepared := make(chan error, 1)
+	go func() { _, err := m.Prepare(); prepared <- err }()
+	select {
+	case got := <-progress:
+		if got.State != Downloading || got.Latest != "v1.2.3" || got.Percent != 48 {
+			t.Errorf("state during the download: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the page could not read the progress of the download")
+	}
+	seen := changes.Load()
+	close(finish)
+	if err := <-prepared; err != nil {
+		t.Fatal(err)
+	}
+	if host.announced != Ready || changes.Load() == seen {
+		t.Fatalf("the page was told about an update it could not see: %q", host.announced)
+	}
+}
+
+// readyHost reads the state as the page does when an update is announced.
+type readyHost struct {
+	testHost
+	info      func() Info
+	announced string
+}
+
+func (h *readyHost) Emit(name string, _ ...any) bool {
+	if name == updater.EventUpdateReady {
+		h.announced = h.info().State
+	}
+	return true
+}
+
+func TestDeferredUpdateCache(t *testing.T) {
+	server := &releaseServer{tag: "v1.2.3", image: []byte("the official update")}
+	cache := filepath.Join(t.TempDir(), "Syncworking.pending-update")
+	prepareThenQuit := func() {
+		m := testManager(t, &testHost{}, server, cache, nil)
 		defer m.Close()
 		if version, err := m.Prepare(); err != nil || version != "v1.2.3" {
 			t.Fatal(version, err)
@@ -124,39 +202,199 @@ func TestDeferredUpdateCache(t *testing.T) {
 	}
 	prepareThenQuit()
 	prepareThenQuit()
-	if downloads.Load() != 1 {
+	if server.downloads.Load() != 1 {
 		t.Fatal("fetched deferred update twice")
 	}
 	if err := os.WriteFile(cache, []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	prepareThenQuit()
-	if downloads.Load() != 2 {
+	if server.downloads.Load() != 2 {
 		t.Fatal("did not replace damaged cache")
+	}
+	server.tag = ""
+	if version, err := testManager(t, &testHost{}, server, cache, nil).Prepare(); err != nil || version != "" {
+		t.Fatal(version, err)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatal("kept the download of a withdrawn release", err)
 	}
 }
 
-func TestMonitorRecoversFromOfflineReleaseCheck(t *testing.T) {
-	payload := []byte("stable release fixture")
-	var lookups, downloads atomic.Int32
-	online := fixtureTransport(payload, payload, &downloads)
-	client := &http.Client{Transport: releaseTestTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() == updateAPI && lookups.Add(1) == 1 {
-			return nil, errors.New("offline")
+func TestPreparedUpdateFollowsTheLatestRelease(t *testing.T) {
+	server := &releaseServer{tag: "v1.2.3", image: []byte("faulty build")}
+	m := testManager(t, &testHost{}, server, "", nil)
+	prepare := func(want string, downloads int32) {
+		t.Helper()
+		if version, err := m.Prepare(); err != nil || version != want || server.downloads.Load() != downloads {
+			t.Fatalf("prepared %q after %d downloads: %v", version, server.downloads.Load(), err)
 		}
-		return online.RoundTrip(r)
-	})}
-	engine := updater.New(&testHost{})
-	if err := engine.Init(updater.Config{CurrentVersion: "v1.0.6+preview", Platform: "windows", Arch: "amd64",
-		Providers: []updater.Provider{githubReleases{client: client}}, Window: updater.WindowNone}); err != nil {
+	}
+	prepare("v1.2.3", 1)
+	server.offline = true
+	prepare("v1.2.3", 1)
+	server.offline = false
+	server.image = []byte("repaired build")
+	prepare("v1.2.3", 2)
+	server.tag = "v1.2.4"
+	prepare("v1.2.4", 3)
+	server.tag = ""
+	prepare("", 3)
+	if info := m.Info(); info != (Info{Supported: true, State: Idle}) {
+		t.Fatalf("still offers a withdrawn release: %+v", info)
+	}
+	if err := m.Restart("v1.2.4", func() error { return nil }); !errors.Is(err, ErrNotReady) {
+		t.Fatal("installed a withdrawn release", err)
+	}
+}
+
+func TestReclaimAfterFailedInstallation(t *testing.T) {
+	directory := t.TempDir()
+	exe, cache := filepath.Join(directory, "Syncworking.exe"), filepath.Join(directory, "Syncworking.pending-update")
+	for _, name := range []string{
+		"Syncworking.exe", "Syncworking.exe.bak", "Syncworking.exe.old.17", "Syncworking.exe.config",
+		"wails-update-1/Syncworking-v1.2.3-windows-amd64.exe", "wails-update-2/.artifact", "wails-update-3/Other.exe", "syncthing/syncthing.exe",
+	} {
+		path := filepath.Join(directory, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, []byte(name), 0600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reclaim(exe, cache)
+	entries, err := os.ReadDir(directory)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	m := &Manager{engine: engine, ctx: ctx, cancel: cancel}
-	defer m.Close()
-	var applied string
-	m.monitor(func(version string) error { applied = version; return nil }, time.Hour, time.Millisecond, time.Millisecond)
-	if applied != "v1.2.3" || lookups.Load() != 2 || downloads.Load() != 1 {
-		t.Fatal("did not resume automatically after reconnecting", applied, lookups.Load(), downloads.Load())
+	var left []string
+	for _, entry := range entries {
+		left = append(left, entry.Name())
 	}
+	if want := []string{"Syncworking.exe", "Syncworking.exe.config", "Syncworking.pending-update", "syncthing", "wails-update-3"}; !slices.Equal(left, want) {
+		t.Fatalf("left %v, want %v", left, want)
+	}
+	if data, err := os.ReadFile(cache); err != nil || !strings.HasSuffix(string(data), "v1.2.3-windows-amd64.exe") {
+		t.Fatalf("lost the verified download: %q, %v", data, err)
+	}
+}
+
+// monitorTest runs Monitor on a fake clock. The plan can change while it waits.
+type monitorTest struct {
+	*Manager
+	automatic bool
+	waiting   string
+	planned   string // The version that was last asked about.
+	refuse    error
+	restarts  []time.Time
+}
+
+func startMonitor(t *testing.T, server *releaseServer) *monitorTest {
+	m := &monitorTest{Manager: testManager(t, &testHost{}, server, "", nil), automatic: true}
+	go m.Monitor(func(version string) (bool, string) {
+		m.planned = version
+		return m.automatic, m.waiting
+	}, func(string) error {
+		m.restarts = append(m.restarts, time.Now())
+		return m.refuse
+	})
+	synctest.Wait()
+	return m
+}
+
+func (m *monitorTest) after(d time.Duration) Info {
+	time.Sleep(d)
+	synctest.Wait()
+	return m.Info()
+}
+
+func TestMonitorAnnouncesEachRestartInFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := startMonitor(t, &releaseServer{tag: "v1.2.3", image: []byte("update")})
+		announced := func(info Info) bool {
+			return info.State == Ready && info.Waiting == "" && info.RestartAt == time.Now().Add(graceInterval).Unix()
+		}
+		if info := m.Info(); !announced(info) {
+			t.Fatalf("first announcement: %+v", info)
+		}
+		// Postponing during the notice withdraws it at once.
+		m.after(graceInterval / 2)
+		m.automatic = false
+		m.Reconsider()
+		if info := m.Info(); info.RestartAt != 0 {
+			t.Fatalf("postponed restart still announced: %+v", info)
+		}
+		if info := m.after(6 * time.Hour); info.RestartAt != 0 || len(m.restarts) != 0 {
+			t.Fatalf("restarted while postponed: %+v", info)
+		}
+		m.automatic = true
+		if info := m.after(graceInterval); !announced(info) || len(m.restarts) != 0 {
+			t.Fatalf("restart after a postponement was not announced: %+v", info)
+		}
+		// Something that starts during the notice holds the restart back.
+		m.waiting = "work"
+		if info := m.after(graceInterval); info.RestartAt != 0 || info.Waiting != "work" || len(m.restarts) != 0 {
+			t.Fatalf("restarted during work: %+v", info)
+		}
+		m.waiting = ""
+		if info := m.after(graceInterval); !announced(info) {
+			t.Fatalf("no new announcement: %+v", info)
+		}
+		// A PC that slept through the notice gives another one.
+		m.set(func() { m.info.RestartAt -= int64(time.Hour / time.Second) })
+		if info := m.after(graceInterval); !announced(info) || len(m.restarts) != 0 {
+			t.Fatalf("no new announcement after sleeping: %+v", info)
+		}
+		at := m.Info().RestartAt
+		m.after(graceInterval)
+		if len(m.restarts) != 1 || m.restarts[0].Unix() != at {
+			t.Fatalf("restarted at %v, announced for %d", m.restarts, at)
+		}
+	})
+}
+
+func TestMonitorAnnouncesAgainAfterAFailedRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := startMonitor(t, &releaseServer{tag: "v1.2.3", image: []byte("update")})
+		m.refuse = errHelper
+		if info := m.after(graceInterval); info.RestartAt != 0 || len(m.restarts) != 1 || m.planned != "" {
+			t.Fatalf("after a failed restart: %+v, %d attempts, still waiting for %q", info, len(m.restarts), m.planned)
+		}
+		if info := m.after(retryInterval); info.RestartAt != time.Now().Add(graceInterval).Unix() || len(m.restarts) != 1 {
+			t.Fatalf("retried without notice: %+v, %d attempts", info, len(m.restarts))
+		}
+	})
+}
+
+func TestMonitorChecksForWithdrawnReleaseBeforeRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &releaseServer{tag: "v1.2.3", image: []byte("update")}
+		m := startMonitor(t, server)
+		m.waiting = "viewer"
+		m.after(time.Hour)
+		server.tag, m.waiting = "", ""
+		if info := m.after(2 * graceInterval); info.State != Idle || info.RestartAt != 0 || len(m.restarts) != 0 || m.planned != "" {
+			t.Fatalf("still installs the withdrawn release %q: %+v", m.planned, info)
+		}
+	})
+}
+
+func TestMonitorRetriesLessAndLess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &releaseServer{tag: "v1.2.3", image: []byte("update"), offline: true}
+		m := startMonitor(t, server)
+		for attempts, wait := int32(1), retryInterval; attempts < 9; attempts++ {
+			if info := m.Info(); info.State != Failed || info.Error != errLookup.Error() || server.lookups.Load() != attempts {
+				t.Fatalf("after %d of %d lookups: %+v", server.lookups.Load(), attempts, info)
+			}
+			m.after(wait - time.Second)
+			if server.lookups.Load() != attempts {
+				t.Fatalf("lookup %d came early", attempts+1)
+			}
+			m.after(time.Second)
+			wait = min(2*wait, checkInterval)
+		}
+		server.offline = false
+		if info := m.after(checkInterval); info.State != Ready || server.downloads.Load() != 1 {
+			t.Fatalf("did not resume after reconnecting: %+v", info)
+		}
+	})
 }

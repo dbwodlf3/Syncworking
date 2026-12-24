@@ -11,26 +11,29 @@ import (
 )
 
 func TestStandaloneUpdateSuppliesScannedEngine(t *testing.T) {
-	t.Setenv("LOCALAPPDATA", t.TempDir())
-	installation := t.TempDir()
-	engineDir := filepath.Join(installation, "syncthing")
-	if err := os.Mkdir(engineDir, 0700); err != nil {
-		t.Fatal(err)
+	local, installation := t.TempDir(), t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	engineDir, oldCache := filepath.Join(installation, "syncthing"), filepath.Join(local, "Syncworking", "engines")
+	for _, directory := range []string{engineDir, filepath.Join(oldCache, "digest")} {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	previous := filepath.Join(engineDir, "syncthing.exe")
-	putFixture(t, previous, "previous installation")
+	installed := filepath.Join(engineDir, "syncthing.exe")
+	putFixture(t, installed, "previous installation")
+	putFixture(t, filepath.Join(engineDir, "SOURCE.txt"), "previous installation")
 	binary, err := bundledSyncthing(installation)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || binary != installed {
+		t.Fatal(binary, err)
 	}
-	if !filepath.IsAbs(binary) || binary == previous {
-		t.Fatal(binary)
+	if _, err := os.Stat(oldCache); !os.IsNotExist(err) {
+		t.Fatal("left the engines of earlier versions behind", err)
 	}
 	version, err := exec.Command(binary, "--version").Output()
 	if err != nil || !strings.Contains(string(version), "v2.1.7+syncworking2") {
 		t.Fatalf("%s: %v", version, err)
 	}
-	putFixture(t, binary, "damaged cached image")
+	putFixture(t, binary, "damaged image")
 	if next, err := bundledSyncthing(installation); err != nil || next != binary {
 		t.Fatal(next, err)
 	}

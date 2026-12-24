@@ -61,6 +61,7 @@ secrets{,~*}
 
 // Local tools, caches, and generated output.
 .vscode
+.vs
 .idea
 .godot
 .import
@@ -83,6 +84,16 @@ logs
 *.blend[0-9]*
 Thumbs.db
 .DS_Store
+~$*
+.~lock.*#
+
+// Unity generates these folders at the root of a project. To share a Unity
+// project, remove the slashes before the rules on every PC.
+// /Library
+// /Temp
+// /Obj
+// /Logs
+// /UserSettings
 
 // Share the contents of tilde directories (such as Unity package folders).
 // A standalone name ending in a tilde is usually an editor backup.

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"image/png"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -35,9 +35,14 @@ type ReviewPacket struct {
 
 func (p LocalService) key(folderID, secret string) string {
 	if p.Program != nil {
-		return programKey(folderID, secret, p.Program.identity)
+		return manifest.ScopedID("program-"+p.Program.identity, folderID, secret)
 	}
 	return manifest.ScopedID("local-service-"+p.Kind+"-"+p.Name, folderID, secret)
+}
+
+// WorkerID is the public ID of this service's offer.
+func (p LocalService) WorkerID(folderID, secret string) string {
+	return manifest.ScopedID("worker", folderID, p.key(folderID, secret))
 }
 
 func (s *Session) OfferLocal(secret string, p LocalService) (Worker, error) {
@@ -53,22 +58,36 @@ func (s *Session) OfferLocal(secret string, p LocalService) (Worker, error) {
 			w.Files = &p.Program.ProgramFiles
 		}
 	}
-	return s.offer(key, w, p.Program)
+	return s.offer(key, w)
 }
 
 const reviewLimit = 64 << 10
 const pngLimit = 32 << 20
-const providerUnavailable = "The local review agent is unavailable. The receiver will retry."
-const waitingInputs = "Waiting for the exact input files to arrive on the receiving PC."
 
 var errDifferentInput = errors.New("the local input has changed or is still syncing")
 
+// withinLimits covers the inputs that a built-in service reads into memory.
+func (j Job) withinLimits() bool {
+	remaining := int64(pngLimit)
+	if j.Service == Review {
+		remaining = reviewLimit
+	} else if j.ExpectedPNG == nil {
+		return true
+	}
+	for _, f := range j.Inputs {
+		if remaining -= f.Bytes; remaining < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Hash and use the same bytes. A synced file can be replaced between acceptance
 // and review, including while the machine is offline.
-func (s *Session) examine(ctx context.Context, job Job, p LocalService) (*Evidence, string, error) {
+func (s *Session) examine(ctx context.Context, job Job, p LocalService) (*Evidence, reason, error) {
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
-		return nil, "", err
+		return nil, reason{}, err
 	}
 	defer root.Close()
 	evidence := &Evidence{}
@@ -76,62 +95,75 @@ func (s *Session) examine(ctx context.Context, job Job, p LocalService) (*Eviden
 	if job.Reply != "" {
 		packet.Question += "\nRequester clarification: " + job.Reply
 	}
-	remaining := int64(reviewLimit)
 	scratch := make([]byte, 256<<10)
 	for _, expected := range job.Inputs {
 		var data bytes.Buffer
-		var observed File
+		var content io.Writer
 		if p.Kind == Review || job.ExpectedPNG != nil {
-			if (p.Kind == Review && expected.Bytes > remaining) || (job.ExpectedPNG != nil && expected.Bytes > pngLimit) {
-				return nil, "The inputs exceed the local service's size limit.", nil
-			}
-			observed, err = readFingerprint(ctx, root, expected.Path, scratch, &data, &expected)
-		} else {
-			observed, err = readFingerprint(ctx, root, expected.Path, scratch, nil, &expected)
+			content = &data
 		}
+		observed, err := readFingerprint(ctx, root, expected.Path, scratch, content, &expected)
 		if err != nil || observed != expected {
-			return nil, "", errDifferentInput
+			return nil, reason{}, errDifferentInput
 		}
 		evidence.Inputs = append(evidence.Inputs, observed)
 		if p.Kind == Review {
 			if !utf8.Valid(data.Bytes()) || bytes.IndexByte(data.Bytes(), 0) >= 0 {
-				return nil, "Text review requires UTF-8 input files.", nil
+				return nil, inputsNotText, nil
 			}
-			remaining -= observed.Bytes
 			packet.Files[expected.Path] = data.String()
 		}
 		if job.ExpectedPNG != nil {
 			config, err := png.DecodeConfig(bytes.NewReader(data.Bytes()))
-			if err != nil || config.Width != job.ExpectedPNG.Width || config.Height != job.ExpectedPNG.Height {
-				return nil, "The PNG header does not match the requested dimensions.", nil
+			if err != nil {
+				return evidence, pngUndecodable, nil
+			}
+			if size := (ImageSize{config.Width, config.Height}); size != *job.ExpectedPNG {
+				evidence.PNG = &size
+				return evidence, wrongPNGSize(size, *job.ExpectedPNG), nil
 			}
 			if _, err := png.Decode(bytes.NewReader(data.Bytes())); err != nil {
-				return nil, "The PNG image could not be fully decoded.", nil
+				return evidence, pngUndecodable, nil
 			}
-			evidence.PNG = &ImageSize{Width: config.Width, Height: config.Height}
+			evidence.PNG = job.ExpectedPNG
 		}
 	}
 	if p.Kind == Review {
-		if !s.stillBound() {
-			return nil, "", &Rejection{FolderChanged, "the shared folder changed before the review"}
+		if err := s.stillBound(); err != nil {
+			return nil, reason{}, err
 		}
 		note, err := p.Review(ctx, packet)
 		if err != nil || !textWithin(strings.TrimSpace(note), 2048) {
-			return nil, providerUnavailable, nil
+			return nil, reviewUnavailable, nil
 		}
-		return evidence, strings.TrimSpace(note), nil
+		return evidence, fixed("completed.review", strings.TrimSpace(note)), nil
 	}
-	note := fmt.Sprintf("Verified size and SHA-256 for %d input file(s) on the receiving PC.", len(evidence.Inputs))
-	if evidence.PNG != nil {
-		note += fmt.Sprintf(" Decoded the %d × %d PNG.", evidence.PNG.Width, evidence.PNG.Height)
-	}
-	return evidence, note, nil
+	return evidence, inputsVerified(evidence), nil
 }
 
 func (d Detail) retryIssue(now time.Time) bool {
-	if d.Report.Note == waitingInputs || (d.Report.Note == providerUnavailable && now.Sub(d.Report.UpdatedAt) >= 5*time.Minute) {
-		return true
+	// Every attempt adds revisions. A lasting failure is tried less and less
+	// often, until the first pause has grown 64 times.
+	rested := func(first time.Duration) bool {
+		return now.Sub(d.Report.UpdatedAt) >= first<<min(d.Report.Revision/4, 6)
 	}
+	switch d.Report.Code {
+	case waitingInputs.code:
+		return true
+	case storageProblem.code: // The attempt can copy many gigabytes.
+		if rested(time.Minute) {
+			return true
+		}
+	case reviewUnavailable.code:
+		if rested(5 * time.Minute) {
+			return true
+		}
+	}
+	return d.replied()
+}
+
+// replied tells whether the requester answered after the worker's last report.
+func (d Detail) replied() bool {
 	if seen := d.Report.ObservedReplyRevision; seen != nil {
 		return d.Request.ReplyRevision > *seen
 	}
@@ -139,12 +171,18 @@ func (d Detail) retryIssue(now time.Time) bool {
 	return d.Request.RepliedAt != nil && d.Request.RepliedAt.After(d.Report.UpdatedAt)
 }
 
-// Receive resumes a nonterminal request from its persisted revision. Issues
-// with the evidence wait for a clarification. A provider outage retries.
+// inputsIndexed is a cheap test before the files are hashed.
+func (p LocalService) inputsIndexed(job Job) bool {
+	return !slices.ContainsFunc(job.Inputs, func(f File) bool { return p.Indexed == nil || !p.Indexed(f) })
+}
+
+// Receive resumes a nonterminal request from its persisted revision. A check
+// with a definite result ends the request, also when the result is negative.
+// Missing files and a provider outage are tried again.
 func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id string) error {
 	key := p.key(s.folderID, secret)
 	d, err := s.detail(id)
-	if err != nil || terminalReport(d.Report.Status) || d.Request.Service != p.Kind || d.Request.WorkerID != manifest.ScopedID("worker", s.folderID, key) {
+	if err != nil || terminalReport(d.Report.Status) || d.Request.Service != p.Kind || d.Request.WorkerID != p.WorkerID(s.folderID, secret) {
 		return err
 	}
 	if p.Program != nil && p.Program.Adapter != "" {
@@ -156,29 +194,19 @@ func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id
 	if p.Program != nil {
 		return s.receiveProgram(ctx, key, p, d)
 	}
-	progress := Progress{ID: id, WorkerKey: key, Revision: d.Report.Revision, observedReply: &d.Request.ReplyRevision,
-		Status: "working", Note: "Received on the assigned PC. Checking the declared inputs."}
-	remaining := int64(reviewLimit)
-	for _, f := range d.Request.Inputs {
-		if (p.Kind == Review && f.Bytes > remaining) || (d.Request.ExpectedPNG != nil && f.Bytes > pngLimit) {
-			progress.Status, progress.Note = "issue", "The inputs exceed the local service's size limit."
-			_, err = s.Report(ctx, progress)
-			return err
-		}
-		if p.Indexed == nil || !p.Indexed(f) {
-			progress.Status, progress.Note = "issue", waitingInputs
-			_, err = s.Report(ctx, progress)
-			return err
-		}
-		if p.Kind == Review {
-			remaining -= f.Bytes
-		}
+	progress := Progress{ID: id, WorkerKey: key, Revision: d.Report.Revision, observedReply: &d.Request.ReplyRevision}
+	if !d.Request.withinLimits() {
+		_, err = s.Report(ctx, progress.because(inputsTooLarge))
+		return err
+	}
+	if !p.inputsIndexed(d.Request) {
+		_, err = s.Report(ctx, progress.because(waitingInputs))
+		return err
 	}
 	if d.Report.Status != "working" {
-		report, err := s.Report(ctx, progress)
+		report, err := s.Report(ctx, progress.because(checkingInputs))
 		if errors.Is(err, errInputsPending) {
-			progress.Status, progress.Note = "issue", waitingInputs
-			_, err = s.Report(ctx, progress)
+			_, err = s.Report(ctx, progress.because(waitingInputs))
 			return err
 		}
 		if err != nil {
@@ -186,20 +214,16 @@ func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id
 		}
 		progress.Revision = report.Revision
 	}
-	evidence, note, err := s.examine(ctx, d.Request, p)
+	evidence, outcome, err := s.examine(ctx, d.Request, p)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if errors.Is(err, errDifferentInput) {
-		note = waitingInputs
+		outcome = waitingInputs
 	} else if err != nil {
 		return err
 	}
-	progress.Status, progress.Note = "completed", note
-	if evidence == nil {
-		progress.Status = "issue"
-	}
-	_, err = s.report(ctx, progress, evidence, nil)
+	_, err = s.report(ctx, progress.because(outcome), evidence, nil)
 	return err
 }
 
@@ -218,8 +242,7 @@ func (s *Session) ConfirmDelivery(ctx context.Context, id string) error {
 	if err != nil || d.Delivery != nil || d.Report.Status != "completed" || len(d.Request.OutputPaths) == 0 {
 		return err
 	}
-	check, err := s.verifyFiles(ctx, d.Report.Outputs)
-	if err != nil || !check.AllReady {
+	if arrived, err := s.arrived(ctx, id, d.Report.Outputs); err != nil || !arrived {
 		return err
 	}
 	s.mu.Lock()

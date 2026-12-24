@@ -1,489 +1,564 @@
-import { call } from './desktop.js';
+import { Events } from '/wails/runtime.js';
 import { createAddFolderDialog } from './add-folder.js';
-import { renderFileConflicts, showFileConflicts } from './file-conflicts.js';
-import { createGitFolderDialog } from './git-folders.js';
-import { locale, setLocale, t, translateError, translatePage } from './i18n.js';
 import { createProjectForm } from './create-project.js';
+import { call, errorText, onWindows } from './desktop.js';
+import { createFileConflicts } from './file-conflicts.js';
+import { createGitFolderDialog } from './git-folders.js';
+import { locale, sentences, setLocale, t, translateError, translatePage } from './i18n.js';
 import { createInvitations } from './invitations.js';
-import { createNearbyView } from './nearby.js';
+import { createLastRunning } from './last-running.js';
+import { createModelReview } from './model-review.js';
+import { createNearby } from './nearby.js';
 import { createNotices } from './notices.js';
-import { createProjectFolders } from './project-folders.js';
-import { showProjectActivity } from './project-activity.js';
-import { renderProjectList } from './project-list.js';
-import { createProjectHome, renderSyncSummary } from './project-home.js';
-import { createProjectMembers } from './project-members.js';
-import { projectItems, projectName } from './project.js';
-import { createProjectRemoval } from './project-removal.js';
-import { createRemoteScreen } from './remote-screen.js';
+import { createOperations } from './operations.js';
+import { createPeerCommands } from './peer-commands.js';
 import { createPeerShell } from './peer-shell.js';
-import { refreshProjectTasks, showProjectTasks, updateTaskDialog } from './project-tasks.js';
-import { createRenameDialog } from './rename.js';
-import { el, setMessage } from './ui.js';
+import { createProjectActivity } from './project-activity.js';
+import { createRecentChanges } from './project-changes.js';
+import { createProjectFolders } from './project-folders.js';
+import { createProjectHome } from './project-home.js';
+import { createProjectList } from './project-list.js';
+import { createProjectMembers } from './project-members.js';
+import { createProjectRemoval } from './project-removal.js';
+import { createProjectNow } from './project-now.js';
+import { createProjectSettings } from './project-settings.js';
+import { createProjectTasks } from './project-tasks.js';
+import { createProjectView } from './project-view.js';
+import { isStopped, isSyncing, maxProjectFolders, projectItems, projectNeeds } from './project.js';
+import { createRemoteScreen } from './remote-screen.js';
+import { createRequests } from './requests.js';
+import { createSetupTools } from './setup-tools.js';
+import { createSpaceDialog } from './space-dialog.js';
+import { createSSHApproval } from './ssh-approval.js';
+import { confirmChange, el, recoverFocus, setOptions, setText, topDialog } from './ui.js';
+import { createAppUpdates } from './updates.js';
+import { countWork } from './work.js';
 import { createWorkspace } from './workspace.js';
+import { createZoom } from './zoom.js';
 
-const projectSettings = el('project-settings-dialog');
-const spaceDialog = el('space-dialog');
+const main = el('main');
+const landings = { welcome: 'home-title', create: 'name', join: 'code', project: 'project-name' };
 let view = 'welcome';
 let selected = '';
-let state = null;
-let busy = false;
-let projects = null;
-let projectListRequest = 0;
-let projectStatusRequest = 0;
+let catalog = null; // All projects on this PC.
+let state = null; // The last status of the selected project.
+let items = [];
 let catalogError = '';
 let statusError = '';
-const paintHome = createProjectHome({
-  openProject: openListedProject,
-  openConflicts: id => showFileConflicts(id, projects),
+let catalogReading;
+let statusReading = null; // The one under way for the open project.
+let nextReading = 0; // The timer for the state of the open project.
+let stateDue = 0; // The timer for a state that is late.
+let visits = 0;
+let restored = false; // Whether the app has started what it starts by itself.
+let looks = 0; // How often the window was shown or hidden.
+let outdated = false; // Whether the projects are still being read again after the window was hidden.
+let trayStatus = '';
+
+const { render: renderNotices, show: notice } = createNotices(() => workspace.settingsOpen ? 'settings' : view);
+const { paint: paintControls, perform, isRunning } = createOperations({
+  selected: () => selected, clearNotice: () => notice(), refresh, report,
 });
-const { show: notice, render: paintNotice } = createNotices(() => workspace.settingsOpen ? 'settings' : view);
-try { el('binary').value = localStorage.getItem('syncthing-binary') || ''; } catch { /* Use the bundled executable. */ }
 
-function controls() {
-  for (const button of document.querySelectorAll('button:not(#toggle-sidebar, .settings-back, .settings-nav button, #clear-settings-query, #copy-project-activity)')) {
-    button.disabled = busy;
-  }
-  workspace.updateControls(busy);
-  remoteScreen.updateControls(busy);
-  peerShell.updateControls(busy);
-  createForm.updateControls(busy);
-  folderView.updateControls(state, busy);
-  invitations.updateControls(state);
-  rename.updateControls(busy);
-  gitFolders.updateControls(state?.Entry, busy);
+function getProject() {
+  return {
+    id: selected, state, catalog, error: statusError, item: items.find((item) => item.id === selected), now: now.get(selected),
+  };
 }
 
-function binary() {
-  const value = el('binary').value.trim();
-  try { localStorage.setItem('syncthing-binary', value); } catch { /* Optional preference. */ }
-  return value;
+// Reads and actions outside the app change nothing here, so nothing has to wait.
+async function attempt(action, target = selected) {
+  notice();
+  try { await action(); } catch (error) { report(error, target); }
 }
 
-function show(next, id = '') {
-  projectStatusRequest++;
-  if (view !== next) createForm.resetValidation();
+function report(error, target = selected) {
+  if (error?.cause?.code === 'engine-missing') workspace.openSettings('settings-sync');
+  // The person may have moved on to another project in the meantime. A target
+  // can also be a part of a project.
+  const [project] = target.split('/');
+  const elsewhere = project === selected ? null : items.find((item) => item.id === project);
+  notice('', { message: errorText(error), prefix: elsewhere?.name, error: true });
+}
+
+// A page that changes by itself leaves the settings over it open, and what a
+// message tells.
+function show(next, id = '', byItself = false) {
+  visits++;
   view = next;
   selected = id;
   state = null;
   statusError = '';
+  if (byItself) workspace.resetPage();
+  else workspace.closeSettings(false);
   invitations.reset();
-  notice();
+  createForm.resetValidation();
+  if (byItself) renderNotices();
+  else notice();
+  main.scrollTop = 0;
+  main.scrollIntoView();
   paint();
-  if (next === 'create') createForm.refreshStorage();
-  window.scrollTo(0, 0);
-  for (const control of el('projects').querySelectorAll('button')) {
-    if (control.dataset.id === id) control.setAttribute('aria-current', 'page');
-    else control.removeAttribute('aria-current');
+  if (!topDialog()) moveFocus();
+  if (view === 'welcome') now.loadAll();
+  clearTimeout(stateDue);
+  stateDue = setTimeout(goOnWithoutAnswer, 2000);
+  return loadSelected();
+}
+
+// What takes a project away can take a while. Whoever has gone on to another page
+// or to the settings meanwhile stays there.
+function leaveProject(id, page = 'welcome') {
+  if (id === selected) show(page, '', true);
+}
+
+// Another change of a project can hold back its state, for minutes with a busy
+// engine. Somebody who opens the page then can still end a command.
+function goOnWithoutAnswer() {
+  if (!selected || state || statusError) return;
+  state = stateWithoutAnswer();
+  paint();
+  now.load();
+}
+
+// A control that stays on screen keeps the focus. Forms start at their first field.
+function moveFocus() {
+  const focused = document.activeElement;
+  if (view === 'create' || view === 'join' || focused === document.body || !focused.checkVisibility()) {
+    el(landings[view]).focus({ preventScroll: true });
   }
 }
 
-async function loadProjects() {
-  const request = ++projectListRequest;
-  let result;
-  try {
-    result = await call('Projects');
-  } catch (error) {
-    if (request !== projectListRequest) return;
-    catalogError = error?.message || String(error);
-    paintReadStatus();
-    return;
-  }
-  if (request !== projectListRequest) return;
-  if (catalogError) {
-    catalogError = '';
-    paintReadStatus();
-  }
-  if (JSON.stringify(result) === JSON.stringify(projects)) return;
-  projects = result;
-  workspace.paintSettings();
-  paintProjects();
-  members.render(state, projects.CanOpenPeerDesktop, projects.CanOpenPeerShell);
-  if (projectSettings.open && state?.Entry?.ID === selected) {
-    folderView.renderManaged(state, projects);
-  }
-  if (view === 'create') createForm.refreshStorage();
-  paintProjectSpace();
-  renderFileConflicts(projects, selected);
+// A change can take a while. The project it leads to opens by itself only if
+// the person is still where they asked for it.
+function openResult() {
+  const visit = visits;
+  return (id) => { if (visit === visits && !topDialog()) show('project', id); };
 }
 
-async function openListedProject(id, panel = '') {
-  if (busy) return;
-  if (!panel || state?.Entry?.ID !== id) {
-    await perform(async () => {
-      show('project', id);
-      await loadSelected();
-    });
+async function openProject(id, intent = '') {
+  if (id !== selected) await show('project', id);
+  else {
+    workspace.closeSettings(false);
+    // The list can tell of a request before the page shows it.
+    if (intent && el(answers[intent]).hidden) await (statusReading ?? loadSelected());
   }
-  if (panel && state?.Entry?.ID === id) {
-    el('sidebar-settings-' + id)?.focus({ preventScroll: true });
-    if (panel === 'approval' && state.Pending) reviewJoin();
-    else openProjectSettings();
-  }
+  if (id !== selected) return;
+  if (intent === 'join') invitations.review();
+  if (intent === 'deletions') projectView.reviewRequest();
+  paint(); // The strip leaves out what is in view now.
 }
 
-function paintProjects() {
-  el('clean-local-copy').hidden = !projects?.LocalCleanup;
-  if (!projects) return;
-  const items = projectItems(projects, t('requestToJoin'));
-  paintHome(items);
-  renderProjectList(projects, items, selected, {
-    openProject: openListedProject,
-    editProject: (id) => openListedProject(id, 'settings'),
-    editSpace: (space) => rename.open('space', space.Name, (name) => call('SaveProjectSpace', space.ID, name)),
-    openConflicts: (id) => showFileConflicts(id, projects),
-    refreshControls: controls,
+// Leads from Home to the agent tasks that somebody here can settle. The list
+// knows enough of their project, so they do not wait for its state. That can be
+// late, and then the tasks would open over something else.
+function openIssues(id) {
+  openProject(id);
+  tasks.open({ ...getProject(), state: state ?? stateWithoutAnswer() }, { filter: 'issue' });
+}
+
+async function startAgain(control, ids) {
+  await perform(control, async () => {
+    const failures = [];
+    for (const id of ids) await call('OpenProject', id, binary()).catch((error) => failures.push(error));
+    if (failures.length) throw failures[0];
   });
 }
 
-function paintProjectSpace() {
-  const space = projects?.Spaces?.find((space) => space.ID === state?.Entry?.SpaceID);
-  el('project-space-name').textContent = space?.Name || '';
+// Ends once the latest answer is on the page, also if another reading overtook
+// this one.
+function loadProjects() {
+  const complete = restored;
+  const reading = readProjects();
+  catalogReading = reading;
+  return reading;
+
+  async function readProjects() {
+    let result = catalog;
+    let failure = '';
+    try { result = await call('Projects'); } catch (error) { failure = errorText(error); }
+    if (reading !== catalogReading) return catalogReading;
+    if (complete) lastRunning.begin();
+    const first = !catalog && result;
+    catalog = result;
+    catalogError = failure;
+    if (statusError || state?.State === 'unknown') state = stateWithoutAnswer();
+    paint();
+    if (first) now.loadAll();
+    else now.loadNewWork();
+  }
 }
 
-el('show-project-activity').addEventListener('click', () => showProjectActivity(state?.Entry));
-el('show-project-tasks').addEventListener('click', () => showProjectTasks(state?.Entry, Boolean(state?.Sync.running)));
-el('project-file-conflicts').addEventListener('click', () => showFileConflicts(selected, projects));
+// An engine can be too busy to answer, such as in its first scan of a large
+// project. The list still knows the project, and whether its engine runs. The
+// last state holds only if it is about the same.
+function stateWithoutAnswer() {
+  const Entry = catalog?.Projects?.find(({ ID }) => ID === selected);
+  if (!Entry) return state;
+  const running = Boolean(catalog.Devices?.[selected]);
+  if (state?.Entry && state.Sync.running === running) return { ...state, Entry };
+  return { State: 'unknown', Sequence: null, Entry, Sync: { running, deviceId: state?.Sync.deviceId } };
+}
 
-async function loadSelected() {
+// Ends like loadProjects. Otherwise a review could begin before its request is
+// on the page. The next reading follows the answer about the open project. One
+// about a project that somebody has left can take minutes and delays nothing.
+function loadSelected() {
+  clearTimeout(nextReading);
   const id = selected;
-  if (!id) return;
-  const request = ++projectStatusRequest;
-  let result;
-  try {
-    result = await call('Status', id);
-  } catch (error) {
-    if (request !== projectStatusRequest) return;
-    statusError = error?.message || String(error);
-    paintReadStatus();
-    return;
+  const reading = id ? readSelected() : null;
+  statusReading = reading;
+  return reading;
+
+  async function readSelected() {
+    let result = null;
+    let failure = '';
+    try { result = await call('Status', id); } catch (error) { failure = errorText(error); }
+    if (reading !== statusReading) return id === selected ? statusReading : null;
+    statusReading = null;
+    nextReading = setTimeout(loadSelected, 1800);
+    const first = !state;
+    state = result ?? stateWithoutAnswer();
+    statusError = failure;
+    paint();
+    // This reading also updated the state in the list, so the sidebar follows at once.
+    if (result && catalog && (catalog.States?.[selected] ?? 'stopped') !== result.State) loadProjects();
+    if (first && state) now.load();
   }
-  if (request !== projectStatusRequest) return;
-  const changed = statusError || JSON.stringify(result) !== JSON.stringify(state);
-  statusError = '';
-  state = result;
-  if (changed || invitations.expired(id)) paint();
 }
 
-function paintReadStatus() {
-  function warning(id, message) {
-    const box = el(id);
-    const text = box.querySelector('span');
-    if (text.textContent !== message) text.textContent = message;
-    box.hidden = !message;
-  }
-  warning('catalog-error', catalogError ? t('catalogError', { error: translateError(catalogError) }) : '');
-  let message = '';
-  if (selected) {
-    if (statusError) message = t('statusError', { error: translateError(statusError) });
-    else if (state?.Sync.error) message = translateError(state.Sync.error);
-    else if (state && !state.Entry && !state.WaitingID) message = t('missingProject');
-  }
-  warning('project-error', message);
-  const retry = el('project-error').querySelector('button');
-  retry.hidden = !statusError && Boolean(state?.Entry || state?.WaitingID);
-  retry.textContent = t(statusError ? 'retryRead' : 'backToProjects');
-  el('project-loading').hidden = !selected || Boolean(state || statusError);
+// The controls of a change wait until the page shows what has become of it. Only
+// a change to the open project itself shows in its state, which can be late. The
+// list tells of any other one, such as one to the commands of a device.
+function refresh(target) {
+  const reading = loadSelected();
+  return Promise.all([loadProjects(), nearby.load(), target === selected && reading]);
 }
 
-el('catalog-error').querySelector('button').addEventListener('click', () => perform(loadProjects));
-el('project-error').querySelector('button').addEventListener('click', () => {
-  if (statusError) perform(loadSelected);
-  else show('welcome');
-});
-
+// Painting only changes what differs, so every answer can paint the whole page.
 function paint() {
-  paintReadStatus();
-  const entry = state?.Entry;
-  const running = Boolean(state?.Sync.running);
-  const waiting = Boolean(state?.WaitingID);
-  el('welcome').hidden = view !== 'welcome';
-  el('create-panel').hidden = view !== 'create';
-  el('join-panel').hidden = view !== 'join';
-  workspace.paintDock();
-  el('waiting').hidden = !waiting;
-  el('waiting-id').textContent = state?.WaitingID || '';
-  el('project').hidden = !entry || waiting;
-  el('project-name').textContent = projectName(entry);
-  el('settings-project-name').textContent = projectName(entry);
-  updateTaskDialog(entry, running);
-  paintProjectSpace();
-  renderFileConflicts(projects, selected);
-  el('sync-toggle').toggleAttribute('data-running', running);
-  el('sync-toggle-label').textContent = t(running ? 'stopSync' : 'startSync');
-  renderSyncSummary(state);
-
-  folderView.render(state, projects);
-  members.render(state, projects?.CanOpenPeerDesktop, projects?.CanOpenPeerShell);
-  invitations.render(selected, state);
-  nearby.paintDirectTargets();
-  controls();
-}
-
-async function update(next) {
-  projectStatusRequest++;
-  statusError = '';
-  state = next;
-  paint();
-  await loadProjects();
-}
-
-async function perform(action) {
-  if (busy) return;
-  projectStatusRequest++;
-  projectListRequest++;
-  busy = true;
-  controls();
-  notice();
-  try { await action(); } catch (error) { showError(error); }
-  finally { busy = false; controls(); }
-}
-
-function submitAction(id, action) {
-  el(id).addEventListener('submit', (event) => {
-    event.preventDefault();
-    perform(action);
-  });
-}
-
-function showError(error) {
-  const message = error?.message || String(error);
-  if (message.includes('Syncthing 2.x를 설치') && !workspace.settingsOpen) workspace.openSettings('settings-sync');
-  notice(null, { message, error: true });
-}
-
-el('choose-binary').addEventListener('click', () => perform(async () => {
-  const path = await call('ChooseBinary', locale());
-  if (path) el('binary').value = path;
-}));
-function openSpaceDialog() {
-  const name = el('space-name');
-  name.value = '';
-  name.setCustomValidity('');
-  notice();
-  spaceDialog.showModal();
-  name.select();
-}
-
-el('add-space').addEventListener('click', () => openSpaceDialog());
-el('cancel-space').addEventListener('click', () => spaceDialog.close());
-spaceDialog.addEventListener('close', () => notice());
-submitAction('space-form', async () => {
-  const space = await call('SaveProjectSpace', '', el('space-name').value);
-  await loadProjects();
-  el('create-space').value = space.ID;
-  el('join-space').value = space.ID;
-  createForm.refreshStorage();
-  spaceDialog.close();
-});
-submitAction('join', async () => {
-  const id = await call('JoinInSpace', el('join-space').value, el('code').value, binary());
-  el('code').value = '';
-  show('project', id);
-  await loadSelected();
-  await loadProjects();
-});
-el('sync-toggle').addEventListener('click', () => perform(async () => {
-  if (!state?.Sync.running) {
-    await update(await call('OpenProject', selected, binary()));
-    return;
+  const focused = document.activeElement;
+  for (const [name, id] of [['welcome', 'welcome'], ['create', 'create-panel'], ['join', 'join-panel'], ['project', 'project-view']]) {
+    el(id).hidden = view !== name;
   }
-  await call('StopProject', selected);
-  invitations.clearCode(selected);
-  await loadSelected();
-  await loadProjects();
-}));
-async function refreshSettingsStorage() {
-  const id = selected;
-  const path = await call('ProjectStorage', id, '', '');
-  if (selected === id && projectSettings.open) setMessage('settings-storage-path', path);
-}
-function openProjectSettings() {
-  el('project-settings-space').value = state.Entry.SpaceID;
-  setMessage('settings-storage-path', '');
-  projectSettings.showModal();
-  projectSettings.querySelector('.project-dialog-body').scrollTop = 0;
-  refreshSettingsStorage().catch(showError);
-  folderView.renderManaged(state, projects);
-  members.renderSettings(state);
-  controls();
-  paintNotice();
-}
-el('show-project-settings').addEventListener('click', openProjectSettings);
-function reviewJoin() {
-  openProjectSettings();
-  el('pending').scrollIntoView({ block: 'nearest' });
-  if (state.Pending?.RequiresCode) el('host-approval-code').focus();
-}
-el('review-join').addEventListener('click', reviewJoin);
-projectSettings.addEventListener('close', paintNotice);
-el('edit-project-name').addEventListener('click', () => {
-  const entry = state.Entry;
-  rename.open('project', projectName(entry), (name) => call('RenameProject', entry.ID, name));
-});
-el('project-settings-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  const id = selected;
-  const spaceID = el('project-settings-space').value;
-  if (spaceID === state.Entry.SpaceID) {
-    projectSettings.close();
-    return;
+  workspace.render();
+  setText(el('catalog-error').querySelector('p'), catalogError && t('catalogError', { error: translateError(catalogError) }));
+  el('catalog-error').hidden = !catalogError;
+  if (catalog) {
+    const spaces = (catalog.Spaces ?? []).map(({ ID, Name }) => [ID, Name]);
+    items = projectItems(catalog, t('joiningProject'), t('unreadableProject'), now.get);
+    for (const id of ['create-space', 'join-space', 'project-settings-space']) setOptions(el(id), spaces);
+    for (const field of document.querySelectorAll('.space-field')) field.hidden = spaces.length < 2;
+    if (view === 'create') createForm.render();
+  } else {
+    setText(el('home-title'), t(catalogError ? 'projects' : 'loadingProject'));
   }
-  perform(async () => {
-    await call('MoveProjectToSpace', id, spaceID);
-    projectSettings.close();
-    await loadSelected();
-    await loadProjects();
-  });
-});
+  const project = getProject();
+  projectView.render(project);
+  renderFolders(project);
+  renderMembers(project);
+  renderChanges(project);
+  invitations.render(project);
+  projectSettings.render(project);
+  gitFolders.render(project);
+  conflicts.render(project);
+  tasks.render(project);
+  if (catalog) paintOverview(catalog.Spaces ?? []);
+  else nearby.renderInvitations(); // They arrive also while the projects cannot be read.
+  paintControls();
+  // An answer can take away what somebody was about to press.
+  if (!focused.checkVisibility()) recoverFocus(focused.closest('section'));
+}
 
-const removal = createProjectRemoval({
-  perform, notice,
-  disconnected(id) {
-    projectListRequest++;
-    if (projects) {
-      projects = {
-        ...projects,
-        Projects: (projects.Projects || []).filter((entry) => entry.ID !== id),
-        Open: (projects.Open || []).filter((projectID) => projectID !== id),
-        Waiting: (projects.Waiting || []).filter((projectID) => projectID !== id),
-      };
-    }
-    invitations.clearCode(id);
-    show('welcome');
-    paintProjects();
-  },
-});
-el('remove-project').addEventListener('click', () => perform(() => removal.openProject(state.Entry)));
-el('cancel').addEventListener('click', () => perform(async () => {
-  await call('StopProject', selected);
-  show('join');
-  await loadProjects();
+function middleOf(part) {
+  const { top, bottom } = part.getBoundingClientRect();
+  return (top + bottom) / 2;
+}
+
+const isAbove = (part) => middleOf(part) <= main.getBoundingClientRect().top;
+
+// Whether somebody sees this part of the page, or has just worked in it.
+function isInView(part) {
+  return (!isAbove(part) && middleOf(part) < main.getBoundingClientRect().bottom) || part.contains(document.activeElement);
+}
+
+// The part of a project's page that has the answer to such a request.
+const answers = { join: 'pending', deletions: 'waiting' };
+
+// How the page itself shows the requests.
+function requestsOnPage() {
+  const onPage = !workspace.settingsOpen;
+  return {
+    home: onPage && view === 'welcome', isAbove,
+    answering: ({ ProjectID, Kind }) => onPage && ProjectID === selected && Kind in answers && isInView(el(answers[Kind])),
+  };
+}
+
+// A request runs out after minutes, so the strip tells of it while its place on
+// the page is out of view. What somebody reads below stays where it is. Returns
+// how many requests wait.
+function paintRequests() {
+  const { scrollTop } = main;
+  const pageEnd = () => main.getBoundingClientRect().top + main.scrollHeight - main.scrollTop;
+  const before = pageEnd();
+  const waiting = requests.render(catalog, items, requestsOnPage());
+  if (scrollTop) main.scrollTop += pageEnd() - before;
+  return waiting;
+}
+
+// What the strip tells goes as soon as it comes into view. Later it would push
+// away what somebody is about to press. It only comes with the next reading:
+// if it followed the page both ways, it would flicker under a held scroll bar.
+main.addEventListener('scroll', () => {
+  if (!requests.isRepeated(requestsOnPage())) return;
+  const focused = document.activeElement;
+  paintRequests();
+  if (!focused.checkVisibility()) recoverFocus();
+}, { passive: true });
+
+// Home, the sidebar and the strip agree on what needs somebody.
+function paintOverview(spaces) {
+  const waiting = paintRequests();
+  const open = projectNeeds(items, (id) => countWork(now.get(id).work, 'issue'));
+  const needs = (item) => item.requests + open.filter((need) => need.item.id === item.id && need.kind !== 'error').length;
+  const status = renderHome({
+    projects: projectList.sort(spaces, items), open, requests: waiting, stopped: lastRunning.update(items), nowOf: now.get,
+    outdated: outdated || Boolean(catalogError), searching: catalog.SearchingConflicts,
+  });
+  if (status !== trayStatus) call('SetTrayStatus', trayStatus = status).catch(report);
+  projectList.render(spaces, items.map((item) => ({ ...item, needs: needs(item) })), selected);
+}
+
+const binaryField = el('binary');
+const binary = () => binaryField.value.trim();
+function saveBinary() {
+  try { localStorage.setItem('syncthing-binary', binary()); } catch { /* Keep it for this session. */ }
+}
+try { binaryField.value = localStorage.getItem('syncthing-binary') ?? ''; } catch { /* Use the bundled executable. */ }
+binaryField.addEventListener('change', saveBinary);
+el('choose-binary').addEventListener('click', ({ currentTarget }) => perform(currentTarget, async () => {
+  const path = await call('ChooseBinary');
+  if (!path) return;
+  binaryField.value = path;
+  saveBinary();
 }));
-function respondToInvite(id, accept) {
-  if (!id) return;
-  perform(async () => {
-    const projectID = await call('RespondDirectInvitation', id, accept, accept ? binary() : '');
-    await nearby.load();
-    if (accept) {
-      workspace.closeSettings(false);
-      show('project', projectID);
-      await loadSelected();
-      await loadProjects();
-      if (state?.WaitingID) el('waiting').querySelector('h1').focus();
-    }
-  });
-}
 
-async function poll() {
-  void refreshProjectTasks();
-  try {
-    if (!busy) await Promise.all([loadSelected(), loadProjects()]);
-  } catch (error) { if (!busy) showError(error); }
-  finally { setTimeout(poll, 1800); }
-}
-
-const rename = createRenameDialog({
-  perform, clearNotice: () => notice(),
-  async refresh() {
-    await loadSelected();
+const setupTools = createSetupTools({ perform });
+const modelReview = createModelReview({ perform });
+const remoteScreen = createRemoteScreen({ perform, notice, install: setupTools.install });
+const peerShell = createPeerShell({ perform, notice, report });
+const sshApproval = createSSHApproval({ attempt, perform, notice, install: setupTools.install });
+const nearby = createNearby({
+  perform, onChange: paint,
+  accept: (control, offer) => accept(control, offer.id, () => call('RespondDirectInvitation', offer.id, true, binary()), () => confirmInvitation(offer)),
+});
+const conflicts = createFileConflicts({ attempt, report });
+const gitFolders = createGitFolderDialog({ attempt, perform, notice });
+const createForm = createProjectForm({ perform, notice, binary, openResult });
+const addFolder = createAddFolderDialog({ attempt, perform, createForm });
+const spaceDialog = createSpaceDialog({
+  perform,
+  async onCreated(id) {
     await loadProjects();
-    if (projectSettings.open) await refreshSettingsStorage();
+    el('create-space').value = el('join-space').value = id;
   },
 });
-const folderView = createProjectFolders({
-  perform, notice, update, openGit: (folder) => gitFolders.open(folder, state.Entry),
+const removal = createProjectRemoval({ perform, paintControls, notice, leave: leaveProject });
+const projectSettings = createProjectSettings({ attempt, perform, notice, removal });
+const tasks = createProjectTasks({ perform });
+const activity = createProjectActivity({ attempt, notice });
+const now = createProjectNow({ getProject, onChange: paint, getRunning: () => items.filter(isSyncing).map(({ id }) => id) });
+const renderChanges = createRecentChanges({ showHistory: activity.showHistory });
+const invitations = createInvitations({ getProject, attempt, perform, notice, nearby });
+const openConflicts = (id) => conflicts.open(id, catalog);
+const requests = createRequests({
+  openProject, reviewShell: sshApproval.open, showHome: () => show('welcome'), renderInvitations: nearby.renderInvitations,
 });
-const createForm = createProjectForm({
-  openFolderButton: folderView.openFolderButton, perform, notice, showError, binary,
-  async onCreated(created) {
-    show('project', created.Entry.ID);
-    await update(created);
+const lastRunning = createLastRunning();
+const renderHome = createProjectHome({
+  openProject, openConflicts, openIssues, startAgain, nearby,
+  leaveStopped() {
+    lastRunning.dismiss();
+    paint();
   },
 });
-const addFolder = createAddFolderDialog({ perform, submitAction, notice, createForm, update });
-el('choose-folder').addEventListener('click', () => addFolder.open());
-el('add-folder').addEventListener('click', () => addFolder.open(selected));
-
+const projectList = createProjectList({ openProject, editSpace: spaceDialog.open });
+const projectView = createProjectView({ perform, notice, isRunning, leave: leaveProject, binary, onTakeOver: () => invitations.choose() });
+const renderFolders = createProjectFolders({
+  attempt, perform, notice,
+  openGit(item) {
+    gitFolders.open(item);
+    paintControls();
+  },
+});
+const renderMembers = createProjectMembers({
+  perform, openDesktop: remoteScreen.open, openShell: peerShell.open, reviewShell: sshApproval.open,
+  openTask: (wanted) => tasks.open(getProject(), { wanted }), openFinished: () => tasks.open(getProject(), { filter: 'finished' }),
+  ownName: nearby.ownName, canInvite: nearby.canInvite, commands: createPeerCommands({ attempt, perform, notice }),
+});
+const updates = createAppUpdates({
+  perform, report, onChange: () => workspace.render(),
+  hasDraft: () => createForm.folderCount() > 0,
+});
 const workspace = createWorkspace({
-  getView: () => view,
-  canOpenPeerDesktop: () => Boolean(projects?.CanOpenPeerDesktop),
-  canOpenPeerShell: () => Boolean(projects?.CanOpenPeerShell),
-  navigate: show,
-  onSettingsChange: paintNotice,
-  refreshControls: controls,
-  showError,
+  getView: () => view, navigate: show,
+  onSettingsChange() {
+    visits++;
+    renderNotices();
+    if (catalog) paint();
+    if (workspace.settingsOpen) modelReview.load();
+  },
+  isSupported({ id, dataset }) {
+    if ('screenTool' in dataset) return Boolean(catalog?.CanOpenPeerDesktop);
+    if ('sshServer' in dataset) return Boolean(catalog?.CanOpenPeerShell);
+    if ('localCleanup' in dataset) return Boolean(catalog?.LocalCleanup);
+    return id !== 'app-update-settings' || updates.supported();
+  },
 });
-const gitFolders = createGitFolderDialog({ perform, notice, reloadProject: loadSelected, refreshControls: controls });
-const remoteScreen = createRemoteScreen({ perform, notice, showError, refreshControls: controls });
-const peerShell = createPeerShell({ perform, notice, refreshControls: controls, showError });
-const members = createProjectMembers({
-  revokeAccess: (projectID, deviceID) => perform(async () => update(await call('RevokeGuest', projectID, deviceID))),
-  openDesktop: remoteScreen.open,
-  openShell: peerShell.open,
-  revokeShell: (projectID, deviceID, name) => perform(async () => {
-    if (window.confirm(t('sshConfirmRevoke', { name }))) {
-      await call('RevokePeerSSH', projectID, deviceID);
-      await loadSelected();
-    }
-  }),
-});
-const invitations = createInvitations({
-  getProject: () => ({ id: selected, state }), perform, submitAction, notice, update,
-  reloadProject: loadSelected, refreshControls: controls,
-});
-const nearby = createNearbyView({ getProjectState: () => state, sendInvitation: invitations.sendInvitation, respondToInvite, refreshControls: controls });
 
-const languageSelect = el('ui-language');
+el('catalog-error').querySelector('button').addEventListener('click', loadProjects);
+el('add-space').addEventListener('click', () => spaceDialog.open());
+el('project-file-conflicts').addEventListener('click', () => openConflicts(selected));
+el('show-project-activity').addEventListener('click', () => activity.open(state));
+el('show-project-tasks').addEventListener('click', () => tasks.open(getProject()));
+el('show-project-settings').addEventListener('click', () => projectSettings.open(getProject()));
+el('open-guide').addEventListener('click', () => attempt(() => call('OpenGuide')));
+
+function roomForFolder(count) {
+  if (count < maxProjectFolders) return true;
+  notice('folderLimit', { values: { count: maxProjectFolders }, error: true });
+  return false;
+}
+el('choose-folder').addEventListener('click', () => {
+  if (roomForFolder(createForm.folderCount())) addFolder.open({ directory: createForm.directory() });
+});
+el('add-folder').addEventListener('click', () => {
+  const { Entry } = state;
+  if (roomForFolder(Entry.Project.Folders?.length ?? 0)) addFolder.open({ projectID: Entry.ID, stopped: isStopped(state) });
+});
+
+// An invitation is a connection code or the ID of a direct one. Its project can
+// already be on this PC. Connecting then shares the files that are here, and
+// what one side has deleted disappears from the other one too. A person confirms
+// that first, unless the two PCs are connected anyway.
+async function accept(control, invitation, join, review) {
+  const open = openResult();
+  let known, id;
+  let agreed = false;
+  await perform(control, async () => {
+    known = await call('InvitedProject', invitation);
+    agreed = known ? known.Connected : !review;
+  });
+  if (known === undefined) return false;
+  if (!agreed) agreed = await (known ? confirmReconnect(known) : review());
+  if (agreed) await perform(control, async () => open(id = await (known ? call('ReconnectProject', invitation, binary()) : join())));
+  return Boolean(id);
+}
+
+// Joining lets the other PCs edit files and run programs here, so a person sees
+// who asks, what follows and where the files go.
+async function confirmInvitation({ Project, Sender, SenderID, NameConflict }) {
+  const path = await call('ProjectStorage', '', 'default', Project).catch(() => '');
+  const effects = [
+    NameConflict && sentences(t('nameConflict'), t('compareSender')),
+    t('acceptEffect', { project: Project, name: Sender }),
+    t('trustedProjectAccess'),
+    path && t('filesArriveIn', { path }),
+  ];
+  return confirmChange({
+    action: t('acceptInvite'), name: Sender, identifier: SenderID.slice(0, 12),
+    effect: effects.filter(Boolean).join('\n\n'), danger: NameConflict,
+  });
+}
+
+function confirmReconnect({ Name, Inviter, DeviceID, Current, Recorded, Manages, SignsIn }) {
+  const guest = Current ? 'reconnectCurrent' : 'reconnectEffect';
+  const effects = [
+    t(Manages ? 'reconnectManagers' : guest, { project: Name }),
+    SignsIn && t('removalSSH'),
+    // This PC knows the device ID of its own Manager.
+    !Current && t(Recorded ? 'reconnectCheck' : 'reconnectUnrecorded'),
+  ];
+  return confirmChange({
+    action: t('reconnectProject'), name: Inviter || t('unnamedDevice'), identifier: DeviceID, effect: effects.filter(Boolean).join('\n\n'), danger: !Current && !Recorded,
+  });
+}
+
+el('join').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const code = el('code').value;
+  const accepted = await accept(event.submitter, code, () => call('JoinInSpace', el('join-space').value, code, binary()));
+  if (accepted && el('code').value === code) el('code').value = '';
+});
+
+// The browser would explain an empty or wrong field in the language of the
+// system. A message set here stays until the next attempt to submit.
+document.addEventListener('invalid', ({ target }) => target.setCustomValidity(t(target.dataset.invalid ?? 'requiredField')), true);
+document.addEventListener('input', ({ target }) => target.setCustomValidity?.(''), true);
+document.addEventListener('click', ({ target }) => {
+  for (const field of target.closest('button')?.form?.elements ?? []) field.setCustomValidity('');
+}, true);
+
+const language = el('ui-language');
 function paintLanguage() {
   translatePage();
-  removal.render();
-  rename.render();
-  remoteScreen.render();
-  peerShell.render();
-  workspace.render();
+  nearby.render();
+  setupTools.render();
+  modelReview.load();
+  updates.render();
   paint();
-  createForm.render();
-  paintProjects();
-  nearby.renderLanguage();
-  paintNotice();
-  call('SetTrayLanguage', locale()).catch(showError);
+  renderNotices();
+  call('SetNativeLanguage', locale()).catch(report);
 }
-
-for (const field of document.querySelectorAll('input[required], select[required]')) {
-  field.addEventListener('invalid', () => {
-    if (field.validity.valueMissing) field.setCustomValidity(t('requiredField'));
-  });
-  field.addEventListener('input', () => field.setCustomValidity(''));
-}
-
-languageSelect.value = locale();
-languageSelect.addEventListener('change', () => {
-  setLocale(languageSelect.value);
-  for (const field of document.querySelectorAll(':invalid')) {
-    if (field.validity?.customError) field.setCustomValidity('');
-  }
+language.value = locale();
+language.addEventListener('change', () => {
+  setLocale(language.value);
   paintLanguage();
 });
 paintLanguage();
-perform(async () => {
-  try {
-    const restored = await call('RestoreStartupProjects');
-    if (restored.Entry) {
-      show('project', restored.Entry.ID);
-      state = restored;
-      paint();
-    }
-  } finally {
-    await loadProjects();
-  }
-}).then(async () => {
+createZoom({ report });
+onWindows.then((windows) => { el('tray-help').hidden = !windows; });
+
+async function continueSetup() {
   const tools = await call('TakeRemoteInstallSelection');
   if (!tools?.length) return;
   workspace.openSettings('settings-device');
-  for (const tool of tools) {
-    if (tool === 'OpenSSH') await peerShell.setup().catch(showError);
-    else await remoteScreen.install(tool).catch(showError);
-  }
-}).catch(showError);
-poll();
-nearby.poll();
+  await setupTools.offer(tools);
+}
+Events.On('remote-setup', () => continueSetup().catch(report));
+continueSetup().catch(report);
+call('RestoreStartupProjects').catch(report).finally(() => {
+  restored = true;
+  loadProjects();
+});
+
+// People open the window from the tray for a short look. It must not show them
+// what was true when they closed it.
+document.addEventListener('visibilitychange', async () => {
+  const look = ++looks;
+  outdated = !document.hidden && items.length > 0;
+  now.forget();
+  paint();
+  if (document.hidden) return;
+  const needs = [loadProjects(), now.loadAllWork()];
+  loadSelected();
+  nearby.load();
+  now.load();
+  if (view === 'welcome') now.loadAll();
+  await Promise.all(needs);
+  if (look !== looks) return;
+  outdated = false;
+  paint();
+});
+
+async function repeat(action, delay) {
+  await action();
+  setTimeout(repeat, delay, action, delay);
+}
+repeat(loadProjects, 1800);
+repeat(nearby.load, 2000);
+repeat(updates.reportInput, 1800);
+repeat(tasks.load, 1800);
+repeat(now.loadWork, 3000);
+repeat(now.loadNext, 3000);
+repeat(now.loadUnsent, 5000);
+repeat(now.loadChanges, 1000);

@@ -12,7 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +22,10 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
-const activityBlockSize = 128 << 10 // Syncthing's smallest file block.
+const (
+	activityBlockSize = 128 << 10 // Syncthing's smallest file block.
+	activityBaselines = "activity-bases"
+)
 
 var errActivityVersion = errors.New("파일 활동 버전을 확인할 수 없습니다")
 
@@ -52,13 +55,19 @@ func matchesActivityHash(data []byte, hash string) bool {
 
 func activityVersionName(hash string) string { return "activity-text-" + hash + ".bin" }
 
+// baseline returns the place of this PC's private copy of a file. Versions up to
+// 1.0.13 left the folder ID out of the name, so bring a copy of theirs there first.
 func (s *syncSession) baseline(file ActivityFile) string {
-	return filepath.Join(filepath.Dir(s.manifestDir), "activity-bases", activityBaselineName(file.FolderID, file.Path))
+	directory := filepath.Join(filepath.Dir(s.manifestDir), activityBaselines)
+	current := filepath.Join(directory, activityBaselineName(file.FolderID, file.Path))
+	earlier := sha256.Sum256([]byte(file.FolderID + "\x00" + file.Path))
+	_ = os.Rename(filepath.Join(directory, hex.EncodeToString(earlier[:])), current)
+	return current
 }
 
+// The folder ID comes first so that a folder's copies can be deleted with it.
 func activityBaselineName(folderID, name string) string {
-	key := sha256.Sum256([]byte(folderID + "\x00" + name))
-	return fmt.Sprintf("%x", key)
+	return fmt.Sprintf("%s-%x", folderID, sha256.Sum256([]byte(name)))
 }
 
 func (s *syncSession) removeActivityBaseline(file ActivityFile) error {
@@ -100,12 +109,10 @@ func activityBytes(directory, relative string) ([]byte, error) {
 	return data[:n], nil
 }
 
+// Another spelling of a hash would name the same file on Windows.
 func validVersionHash(hash string) bool {
-	if len(hash) != sha256.Size*2 {
-		return false
-	}
-	_, err := hex.DecodeString(hash)
-	return err == nil
+	data, err := hex.DecodeString(hash)
+	return err == nil && len(data) == sha256.Size && hex.EncodeToString(data) == hash
 }
 
 func activityVersion(directory, hash string) ([]byte, error) {
@@ -123,6 +130,7 @@ type indexedLocalFile struct {
 	Name, Type, ModifiedBy                string
 	Deleted, Ignored, Invalid, MustRescan bool
 	Size, Sequence                        int64
+	Modified                              time.Time
 	BlocksHash, PreviousBlocksHash        []byte
 }
 
@@ -171,7 +179,7 @@ func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, sca
 	if err := os.MkdirAll(filepath.Dir(base), 0700); err != nil {
 		return err
 	}
-	return manifest.WriteBytes(base, data)
+	return manifest.WriteVerified(base, data)
 }
 
 func (s *syncSession) recordActivityPair(file *ActivityFile, base string, data []byte, before, after string) error {
@@ -180,7 +188,7 @@ func (s *syncSession) recordActivityPair(file *ActivityFile, base string, data [
 		file.Comparison = "same"
 		return nil
 	}
-	if err := manifest.WriteBytes(filepath.Join(s.manifestDir, activityVersionName(after)), data); err != nil {
+	if err := manifest.WriteVerified(filepath.Join(s.manifestDir, activityVersionName(after)), data); err != nil {
 		return err
 	}
 	file.After = after
@@ -191,7 +199,7 @@ func (s *syncSession) recordActivityPair(file *ActivityFile, base string, data [
 	// the immutable version already published for this change.
 	prior, err := activityBytes(filepath.Dir(base), filepath.Base(base))
 	if err == nil && matchesActivityHash(prior, before) {
-		if err := manifest.WriteBytes(filepath.Join(s.manifestDir, activityVersionName(before)), prior); err != nil {
+		if err := manifest.WriteVerified(filepath.Join(s.manifestDir, activityVersionName(before)), prior); err != nil {
 			return err
 		}
 	} else if _, err := activityVersion(s.manifestDir, before); err != nil {
@@ -257,31 +265,19 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 	}
 }
 
+// activitySeeded reports whether this session has looked at every file of the project.
+func (s *syncSession) activitySeeded() bool {
+	return len(s.activitySeedQueue) == 0 && !slices.ContainsFunc(s.project.Folders, func(folder projects.Folder) bool {
+		return s.activitySeedRoots[folder.ID] != folder.Path
+	})
+}
+
 type fileHistoryTarget struct {
 	deviceID, folderID, path string
 }
 
 func (target fileHistoryTarget) validFor(projectID string) bool {
 	return deviceIDPattern.MatchString(target.deviceID) && projects.ValidFolderID(projectID, target.folderID) && validActivityPath(target.path)
-}
-
-func (d *Desktop) ProjectFileHistory(id, deviceID, folderID, name string, days int) ([]ActivityFile, error) {
-	directory, projectID, since, err := d.activityQuery(id, days)
-	if err != nil {
-		return nil, err
-	}
-	target := fileHistoryTarget{deviceID: deviceID, folderID: folderID, path: name}
-	if !target.validFor(projectID) {
-		return nil, errActivityVersion
-	}
-	var result []ActivityFile
-	err = visitProjectActivity(directory, projectID, target.deviceID, since, func(_, _ string, file ActivityFile) {
-		if file.FolderID == target.folderID && file.Path == target.path {
-			result = append(result, file)
-		}
-	})
-	sort.SliceStable(result, func(i, j int) bool { return result[i].Time.After(result[j].Time) })
-	return result, err
 }
 
 func recordedActivityText(directory, hash string) (diff.Preview, error) {
@@ -296,21 +292,21 @@ func recordedActivityText(directory, hash string) (diff.Preview, error) {
 }
 
 func (d *Desktop) ActivityVersionPreview(id, hash string) (diff.Preview, error) {
-	directory, _, _, err := d.activityQuery(id, 0)
+	source, err := d.activitySource(id)
 	if err != nil {
 		return diff.Preview{}, err
 	}
-	return recordedActivityText(directory, hash)
+	return recordedActivityText(source.directory, hash)
 }
 
 func (d *Desktop) CompareActivityVersions(id, before, after string) (diff.Comparison, error) {
-	directory, _, _, err := d.activityQuery(id, 0)
+	source, err := d.activitySource(id)
 	if err != nil {
 		return diff.Comparison{}, err
 	}
 	var versions [2]diff.Preview
 	for i, hash := range []string{before, after} {
-		versions[i], err = recordedActivityText(directory, hash)
+		versions[i], err = recordedActivityText(source.directory, hash)
 		if err != nil {
 			return diff.Comparison{}, err
 		}

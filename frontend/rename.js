@@ -1,85 +1,63 @@
+import { call } from './desktop.js';
 import { t } from './i18n.js';
-import { el } from './ui.js';
+import { projectName } from './project.js';
+import { closeAfter, el, fill, openDialog, setText } from './ui.js';
 
-export function createRenameDialog({ perform, clearNotice, refresh }) {
+// The new name reaches every device, so it is shown beside the old one before
+// it applies.
+export function createRenameDialog({ perform }) {
   const dialog = el('rename-dialog');
-  const input = el('rename-name');
+  const field = el('rename-name');
   const submit = el('rename-submit');
-  let target;
-  let reviewing = false;
-  let saving = false;
+  const back = el('back-rename');
+  let entry;
+  let reviewing;
 
-  function updateControls(busy) {
-    submit.disabled = busy || !target || !input.value.trim() || input.value.trim() === target.name;
-  }
+  const name = () => field.value.trim();
 
   function render() {
-    if (!target) return;
-    const project = target.kind === 'project';
-    el('rename-title').textContent = reviewing
-      ? t(project ? 'reviewProjectRename' : 'reviewSpaceRename')
-      : t(project ? 'renameProject' : 'renameProjectSpace');
-    el('rename-impact').textContent = t(project ? 'projectRenameImpact' : 'spaceRenameImpact');
-    el('rename-before').textContent = target.name;
-    el('rename-after').textContent = input.value.trim();
-    el('rename-preview').hidden = !reviewing;
-    el('rename-edit').hidden = reviewing;
-    input.disabled = reviewing;
-    el('back-rename').hidden = !reviewing;
-    submit.textContent = t(reviewing ? 'changeName' : 'reviewRename');
-    updateControls(saving);
+    setText(el('rename-title'), t(reviewing ? 'reviewProjectRename' : 'renameProject'));
+    setText(el('rename-before'), projectName(entry));
+    setText(el('rename-after'), name());
+    el('rename-preview').hidden = back.hidden = !reviewing;
+    el('rename-edit').hidden = field.disabled = reviewing;
+    setText(submit, t(reviewing ? 'changeName' : 'reviewRename'));
+    submit.disabled = !name() || name() === projectName(entry);
   }
 
-  function open(kind, name, apply) {
-    target = { kind, name, apply };
-    reviewing = false;
-    input.value = name;
-    input.setCustomValidity('');
-    clearNotice();
-    render();
-    dialog.showModal();
-    input.focus();
-    input.setSelectionRange(name.length, name.length);
-  }
-
-  input.addEventListener('input', () => updateControls(saving));
+  field.addEventListener('input', render);
   submit.addEventListener('click', (event) => {
     // A double-click on Review must not also confirm the change.
     if (reviewing && event.detail > 1) event.preventDefault();
   });
-  el('back-rename').addEventListener('click', () => {
+  back.addEventListener('click', () => {
     reviewing = false;
-    clearNotice();
     render();
-    input.focus();
-  });
-  el('cancel-rename').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('cancel', (event) => {
-    if (saving) event.preventDefault();
-  });
-  dialog.addEventListener('close', () => {
-    target = null;
-    clearNotice();
+    field.focus();
   });
   el('rename-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!target || submit.disabled) return;
     if (!reviewing) {
       reviewing = true;
       render();
-      el('back-rename').focus();
+      back.focus();
       return;
     }
-    perform(async () => {
-      saving = true;
-      try {
-        await target.apply(input.value.trim());
-        dialog.close();
-        await refresh();
-      } finally {
-        saving = false;
-      }
+    perform(submit, async () => {
+      const close = closeAfter(dialog);
+      await call('RenameProject', entry.ID, name());
+      close();
     });
   });
-  return { open, render, updateControls };
+
+  return {
+    open(project) {
+      entry = project;
+      reviewing = false;
+      fill(field, projectName(entry));
+      render();
+      openDialog(dialog);
+      field.select();
+    },
+  };
 }

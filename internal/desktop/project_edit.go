@@ -69,6 +69,7 @@ type folderEdit struct {
 	path     string // An existing directory to link.
 	name     string // A new directory to create under project storage.
 	removeID string
+	moveID   string // A shared folder whose directory on this PC is now path.
 }
 
 func (ws *App) entryForFolderEdit(id string) (projects.Entry, error) {
@@ -81,50 +82,59 @@ func (ws *App) entryForFolderEdit(id string) (projects.Entry, error) {
 	return *ws.active, nil
 }
 
+// changeFolder saves an edit together with a note for the other devices, and
+// publishes it once the engine follows. An interruption then only delays them.
 func (ws *App) changeFolder(id string, edit folderEdit, profileRoot string) (DesktopState, error) {
 	previous, err := ws.entryForFolderEdit(id)
 	if err != nil {
 		return DesktopState{}, err
-	}
-	if ws.active == nil && edit.removeID != "" && !slices.Contains(previous.PendingFolderAdds, edit.removeID) {
-		return DesktopState{}, errors.New("먼저 프로젝트를 여세요")
 	}
 	release, err := ws.store.LockFolderChanges()
 	if err != nil {
 		return DesktopState{}, err
 	}
 	defer release()
-	changeID, err := projects.NewChangeID()
+	entry := previous
+	entry.Project.Folders = slices.Clone(previous.Project.Folders)
+	chosen, err := ws.prepareFolderEdit(&entry, edit)
 	if err != nil {
 		return DesktopState{}, err
 	}
-	entry := previous
-	entry.Project.Folders = slices.Clone(previous.Project.Folders)
-	change, err := ws.prepareFolderEdit(&entry, edit, changeID)
-	if err != nil {
+	failed := func(err error) (DesktopState, error) {
+		if edit.name != "" {
+			ws.store.DiscardFolders(entry, entry.Project.Folders[len(previous.Project.Folders):])
+		}
 		return DesktopState{}, err
 	}
 	if err := ws.store.CheckFolderOwnership(entry.ID, entry.Project.Folders); err != nil {
-		return DesktopState{}, err
+		return failed(err)
 	}
-	if ws.active == nil {
-		return ws.savePendingFolderChange(entry, change, profileRoot)
+	if chosen != "" {
+		if err := checkChosenFolder(entry.Project.Folders, chosen, profileRoot); err != nil {
+			return failed(err)
+		}
 	}
-	if err := ws.engine.configure(entry.Project); err != nil {
-		return DesktopState{}, ws.rollbackFolders(err, previous.Project)
+	if edit.moveID != "" {
+		if err := chooseDirectory(projectProfilePath(profileRoot, entry.Role, entry.ID), edit.moveID, edit.path); err != nil {
+			return failed(err)
+		}
 	}
 	if err := ws.store.Save(entry); err != nil {
-		return DesktopState{}, ws.rollbackFolders(err, previous.Project)
+		return failed(err)
 	}
-	if err := ws.engine.publishChange(changeID, change); err != nil {
+	if ws.active == nil {
+		return DesktopState{Entry: &entry}, nil
+	}
+	if err := ws.engine.configure(entry.Project); err != nil {
 		if restoreErr := ws.store.Save(previous); restoreErr != nil {
 			ws.stopLocked()
 			return DesktopState{}, errors.Join(err, restoreErr)
 		}
-		return DesktopState{}, ws.rollbackFolders(err, previous.Project)
+		return failed(ws.rollbackFolders(err, previous.Project))
 	}
 	ws.active = &entry
 	ws.updateInvitation(entry.Project)
+	_ = ws.completeFolderChanges() // The next refresh tries again and reports the failure.
 	return ws.state()
 }
 
@@ -139,8 +149,8 @@ func (ws *App) rollbackFolders(cause error, previous projects.Project) error {
 	return cause
 }
 
-// The previous entry stays live until both configuration and publication
-// succeed. Clone only the collections affected by a confirmed removal.
+// The previous entry stays live until the edit succeeds. Clone only the
+// collections affected by a confirmed removal.
 func dropFolderBindings(entry *projects.Entry, removed map[string]bool) bool {
 	if len(removed) == 0 {
 		return false
@@ -170,18 +180,40 @@ func withoutRemovedFolders[T any](bindings map[string]T, removed map[string]bool
 	return bindings, changed
 }
 
-func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit, changeID string) (projectChange, error) {
+// prepareFolderEdit returns the ID of a folder whose directory was chosen now.
+func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit) (chosen string, err error) {
 	if edit.removeID != "" {
 		index := slices.IndexFunc(entry.Project.Folders, func(folder projects.Folder) bool { return folder.ID == edit.removeID })
 		if index < 0 {
-			return projectChange{}, errors.New("제외할 폴더가 프로젝트에 없습니다")
+			return "", errors.New("제외할 폴더가 프로젝트에 없습니다")
 		}
 		entry.Project.Folders = slices.Delete(entry.Project.Folders, index, index+1)
 		dropFolderBindings(entry, map[string]bool{edit.removeID: true})
-		return projectChange{RemoveID: edit.removeID}, nil
+		entry.PendingFolderRemoves = append(slices.Clip(entry.PendingFolderRemoves), edit.removeID)
+		return "", nil
 	}
 	if edit.name == "" && strings.TrimSpace(edit.path) == "" {
-		return projectChange{}, errors.New("추가할 폴더를 선택하세요")
+		return "", errors.New("추가할 폴더를 선택하세요")
+	}
+	if edit.moveID != "" {
+		index := slices.IndexFunc(entry.Project.Folders, func(folder projects.Folder) bool { return folder.ID == edit.moveID })
+		if index < 0 {
+			return "", errors.New("위치를 바꿀 폴더가 프로젝트에 없습니다")
+		}
+		// Paths stay on this PC, so the other devices have nothing to learn.
+		entry.Project.Folders[index].Path = edit.path
+		if entry.LocalFolders[edit.moveID] != "" {
+			entry.LocalFolders = maps.Clone(entry.LocalFolders)
+			entry.LocalFolders[edit.moveID] = edit.path
+		}
+		return edit.moveID, nil
+	}
+	if len(entry.Project.Folders) >= projects.MaxFolders {
+		return "", projects.ErrTooManyFolders
+	}
+	changeID, err := projects.NewChangeID()
+	if err != nil {
+		return "", err
 	}
 	folder := projects.Folder{ID: entry.Project.ID + "-" + changeID, Name: edit.name, Path: edit.path}
 	if folder.Name == "" {
@@ -189,12 +221,12 @@ func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit, changeI
 	}
 	entry.Project.Folders = append(entry.Project.Folders, folder)
 	if err := entry.Project.Validate(); err != nil {
-		return projectChange{}, err
+		return "", err
 	}
 	local := &entry.Project.Folders[len(entry.Project.Folders)-1]
 	if edit.name != "" {
-		if err := ws.store.AssignFolderPath(entry, local, false); err != nil {
-			return projectChange{}, err
+		if err := ws.store.AssignFolderPath(entry, local); err != nil {
+			return "", err
 		}
 	}
 	entry.LocalFolders = maps.Clone(entry.LocalFolders)
@@ -202,39 +234,31 @@ func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit, changeI
 		entry.LocalFolders = make(map[string]string)
 	}
 	entry.LocalFolders[folder.ID] = local.Path
-	return projectChange{Folder: &projects.Folder{ID: folder.ID, Name: folder.Name}}, nil
+	entry.PendingFolderAdds = append(slices.Clip(entry.PendingFolderAdds), folder.ID)
+	return folder.ID, nil
 }
 
-func (ws *App) savePendingFolderChange(entry projects.Entry, change projectChange, profileRoot string) (DesktopState, error) {
-	if change.Folder != nil {
-		if _, err := sharedFolderPaths(entry.Project.Folders, profileRoot); err != nil {
-			return DesktopState{}, err
-		}
-		entry.PendingFolderAdds = append(entry.PendingFolderAdds, change.Folder.ID)
-	}
-	if err := ws.store.Save(entry); err != nil {
-		return DesktopState{}, err
-	}
-	return DesktopState{Entry: &entry}, nil
-}
-
-func (ws *App) completeFolderAdds() error {
+// completeFolderChanges tells the other devices about saved folder edits.
+func (ws *App) completeFolderChanges() error {
 	entry := *ws.active
-	if len(entry.PendingFolderAdds) == 0 {
+	if len(entry.PendingFolderAdds)+len(entry.PendingFolderRemoves) == 0 {
 		return nil
 	}
 	shared := entry.Project.ForSharing()
 	for _, folderID := range entry.PendingFolderAdds {
-		folder, exists := shared.FolderByID(folderID)
-		id, matches := strings.CutPrefix(folderID, entry.Project.ID+"-")
-		if !exists || !matches || !projects.ValidChangeID(id) {
-			return errors.New("저장된 폴더 추가 정보를 읽을 수 없습니다")
+		if folder, exists := shared.FolderByID(folderID); exists {
+			id := strings.TrimPrefix(folderID, entry.Project.ID+"-")
+			if err := ws.engine.publishChange(id, projectChange{Folder: &folder}); err != nil {
+				return err
+			}
 		}
-		if err := ws.engine.publishChange(id, projectChange{Folder: &folder}); err != nil {
+	}
+	for _, folderID := range entry.PendingFolderRemoves {
+		if err := ws.engine.publishChange(removalID(folderID), projectChange{RemoveID: folderID}); err != nil {
 			return err
 		}
 	}
-	entry.PendingFolderAdds = nil
+	entry.PendingFolderAdds, entry.PendingFolderRemoves = nil, nil
 	if err := ws.store.Save(entry); err != nil {
 		return err
 	}

@@ -1,156 +1,110 @@
-import { call } from './desktop.js';
-import { t } from './i18n.js';
-import { maxProjectFolders } from './project.js';
-import { el, setMessage } from './ui.js';
+import { call, errorText } from './desktop.js';
+import { t, translateError } from './i18n.js';
+import { baseName } from './project.js';
+import { el, setLabel, setProblem, setText, updateRows } from './ui.js';
 
-export function createProjectForm({ openFolderButton, perform, notice, showError, binary, onCreated }) {
-  const draft = [];
+export function createProjectForm({ perform, notice, binary, openResult }) {
+  const form = el('host');
+  const nameField = el('name');
+  const spaceField = el('create-space');
+  let draft = []; // A folder with a path exists already. The others are created with the project.
   let attempted = false;
-  let busy = false;
-  let previewRequest = 0;
+  let preview = null;
+  let previewKey = '';
 
-  function resetValidation() {
-    attempted = false;
-  }
+  const plannedNames = () => draft.filter(({ path }) => !path).map(({ name }) => name);
 
-  function paintValidation() {
-    const name = el('name');
-    const space = el('create-space');
+  function renderValidation() {
     for (const [field, missing] of [
-      [name, !name.value.trim()],
-      [space, !space.value],
-      [el('choose-folder'), !draft.length],
-    ]) {
-      const invalid = attempted && missing;
-      const error = el(field.id + '-error');
-      if (error.hidden === !invalid) continue;
-      error.hidden = !invalid;
-      if (invalid) {
-        field.setAttribute('aria-invalid', 'true');
-        field.setAttribute('aria-describedby', error.id);
-      } else {
-        field.removeAttribute('aria-invalid');
-        field.removeAttribute('aria-describedby');
-      }
-    }
-    el('create-folders-hint').hidden = attempted && !draft.length;
+      [nameField, !nameField.value.trim()], [el('choose-folder'), !draft.length],
+    ]) setProblem(field, el(field.id + '-error'), attempted && missing);
+    el('create-folders-hint').hidden = attempted;
   }
 
-  function updateControls(disabled) {
-    busy = disabled;
-    paintValidation();
-    el('choose-folder').disabled = busy || draft.length >= maxProjectFolders;
-    for (const open of el('selected-folders').querySelectorAll('.open-folder')) {
-      open.disabled = busy || !open.dataset.path;
-    }
-    for (const remove of el('selected-folders').querySelectorAll('.draft-folder-remove')) {
-      remove.disabled = busy;
-    }
-  }
-
-  function addNamedFolder(name) {
-    if (draft.some((folder) => folder.name?.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-      throw new Error('프로젝트 저장 경로에 같은 이름의 폴더가 있습니다');
-    }
-    draft.push({ name });
-    render();
-  }
-
-  function linkFolder(path) {
-    if (!draft.some((folder) => folder.path === path)) draft.push({ path });
-    render();
-  }
-
-  function render() {
-    const list = el('selected-folders');
-    list.replaceChildren(...draft.map(({ name, path }, index) => {
-      const segments = path?.split(path.includes('/') ? '/' : '\\').filter(Boolean);
-      const title = name || segments.at(-1) || path;
-      const item = el('draft-folder-row').content.firstElementChild.cloneNode(true);
-      item.querySelector('strong').textContent = title;
-      const status = item.querySelector('.draft-folder-name span');
-      status.hidden = !name;
-      if (name) status.textContent = t('plannedFolder');
-      item.querySelector('.draft-folder-path').textContent = path || '';
-      item.querySelector('.draft-folder-actions').prepend(openFolderButton(title, path || '', Boolean(name)));
-      const remove = item.querySelector('.draft-folder-remove');
-      remove.title = t('removeFromList');
-      remove.setAttribute('aria-label', `${remove.title} · ${title}`);
-      remove.addEventListener('click', () => {
-        draft.splice(index, 1);
-        render();
-        const remaining = list.querySelectorAll('.draft-folder-remove');
-        (remaining[index] || remaining[index - 1] || el('choose-folder')).focus();
-      });
-      return item;
-    }));
-    list.hidden = !draft.length;
-    el('create-folders-empty').hidden = Boolean(draft.length);
-    updateControls(busy);
-    refreshStorage();
-  }
-
-  function paintStorage(preview) {
-    const directory = preview?.Directory || '';
-    el('create-storage-default').hidden = Boolean(directory);
-    setMessage('create-storage-path', directory);
-    const rows = el('selected-folders').children;
-    draft.forEach(({ name }, index) => {
-      if (!name) return;
-      const path = preview?.Paths?.[name];
-      const detail = rows[index].querySelector('.draft-folder-path');
-      detail.textContent = path || (directory ? t('storageBaseFolder', { path: directory }) : '');
-      const open = rows[index].querySelector('.open-folder');
-      open.dataset.path = path || directory;
-      open.disabled = busy || !open.dataset.path;
+  function setupRow(row) {
+    row.querySelector('button').addEventListener('click', () => {
+      draft = draft.filter((folder) => folder !== row.item);
+      render();
     });
   }
 
-  async function refreshStorage() {
-    paintValidation();
-    const request = ++previewRequest;
-    const name = el('name').value.trim();
-    const space = el('create-space').value;
-    paintStorage(null);
-    if (!space) return;
-    try {
-      const names = draft.flatMap(({ name }) => name ? [name] : []);
-      const preview = await call('PreviewProjectFolders', space, name, names);
-      if (request === previewRequest) paintStorage(preview);
-    } catch (error) {
-      if (request === previewRequest && !el('create-panel').hidden) showError(error);
-    }
+  function paintRow(row, { name, path }) {
+    const remove = row.querySelector('button');
+    setText(row.querySelector('strong'), name);
+    row.querySelector('.record-title small').hidden = Boolean(path);
+    setText(row.querySelector('.path'), path || preview?.Paths?.[name] ||
+      (preview?.Directory && t('storageBaseFolder', { path: preview.Directory })));
+    setLabel(remove, t('removeFromList'), name);
   }
 
-  el('create-space').addEventListener('change', refreshStorage);
-  el('name').addEventListener('input', refreshStorage);
+  function render() {
+    renderValidation();
+    updateRows(el('selected-folders'), draft, 'draft-folder-row', setupRow, paintRow);
+    el('create-folders-empty').hidden = draft.length > 0;
+    setText(el('create-storage-problem'), translateError(preview?.problem));
+    refreshPreview();
+  }
 
-  el('host').addEventListener('submit', (event) => {
+  // Asks where the new folders will be. The last answer stays until the next one
+  // arrives, so the page does not flicker while a name is typed.
+  async function refreshPreview() {
+    const request = [spaceField.value, nameField.value.trim(), plannedNames()];
+    const key = JSON.stringify([request, spaceField.selectedOptions[0]?.text]);
+    if (!spaceField.value || key === previewKey) return;
+    previewKey = key;
+    let result;
+    try {
+      result = await call('PreviewProjectFolders', ...request);
+    } catch (error) {
+      result = { problem: errorText(error) };
+    }
+    if (key !== previewKey) return;
+    preview = result;
+    render();
+  }
+
+  spaceField.addEventListener('change', render);
+  nameField.addEventListener('input', render);
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (busy) return;
     attempted = true;
-    paintValidation();
-    const missing = el('host').querySelector('[aria-invalid="true"]');
+    render();
+    const missing = form.querySelector('[aria-invalid="true"]');
     if (missing) {
       notice();
       missing.focus();
       return;
     }
-    perform(createProject);
+    const open = openResult();
+    const spaceID = spaceField.value;
+    const paths = draft.flatMap(({ path }) => path ?? []);
+    perform(el('create-project'), async () => {
+      const { Entry } = await call('CreateProjectWithFolders', spaceID, nameField.value.trim(), paths, plannedNames(), binary());
+      attempted = false;
+      draft = [];
+      form.reset();
+      spaceField.value = spaceID;
+      open(Entry.ID);
+    });
   });
 
-  async function createProject() {
-    const spaceID = el('create-space').value;
-    const paths = draft.flatMap(({ path }) => path ? [path] : []);
-    const names = draft.flatMap(({ name }) => name ? [name] : []);
-    const created = await call('CreateProjectWithFolders', spaceID, el('name').value.trim(), paths, names, binary());
-    attempted = false;
-    draft.length = 0;
-    el('host').reset();
-    el('create-space').value = spaceID;
-    render();
-    await onCreated(created);
-  }
-
-  return { addNamedFolder, linkFolder, render, refreshStorage, resetValidation, updateControls };
+  return {
+    render,
+    directory: () => preview?.Directory ?? '',
+    folderCount: () => draft.length,
+    resetValidation() { attempted = false; },
+    addNewFolder(name) {
+      const id = 'new/' + name.toLocaleLowerCase();
+      if (draft.some((folder) => folder.id === id)) throw new Error('프로젝트 저장 경로에 같은 이름의 폴더가 있습니다');
+      draft = [...draft, { id, name }];
+      render();
+    },
+    linkFolder(path) {
+      const name = baseName(path);
+      if (!draft.some((folder) => folder.id === path)) draft = [...draft, { id: path, name, path }];
+      // Most projects are called what their folder is called already.
+      if (!nameField.value.trim()) nameField.value = name.slice(0, nameField.maxLength);
+      render();
+    },
+  };
 }

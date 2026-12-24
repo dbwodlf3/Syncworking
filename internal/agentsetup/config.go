@@ -1,33 +1,80 @@
 package agentsetup
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
+	"io"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
 
 // Endpoint contains local launch information only. Credentials stay in the
 // instance's state directory and are loaded by its MCP process.
 type Endpoint struct {
 	Program  string
-	StateDir string
+	StateDir string // Empty for the usual directory.
 	FolderID string
+	Folder   string
 }
 
-func (ep Endpoint) args() []string {
+func (ep Endpoint) args(options ...string) []string {
 	args := []string{"mcp"}
 	if ep.StateDir != "" {
 		args = append(args, "-state-dir", ep.StateDir)
 	}
-	return args
+	return append(args, options...)
+}
+
+// launches reports whether a command runs this app for this folder. An entry
+// written by hand may name the program without its path, leave out the folder
+// ID or set a port.
+func (ep Endpoint) launches(command string, args []string, hook string) bool {
+	if len(args) == 0 || args[0] != "mcp" || !ep.isProgram(command) {
+		return false
+	}
+	options, err := agentapi.ParseLaunch(args[1:], io.Discard)
+	return err == nil && !options.Manage && options.TaskHook == hook &&
+		(options.FolderID == "" || options.FolderID == ep.FolderID) &&
+		samePath(stateDirectory(options.StateDir), stateDirectory(ep.StateDir))
+}
+
+func stateDirectory(dir string) string {
+	if dir == "" {
+		dir, _ = agentapi.DefaultState()
+	}
+	return dir
+}
+
+func (ep Endpoint) isProgram(command string) bool {
+	if !filepath.IsAbs(command) {
+		name := func(program string) string { return strings.TrimSuffix(strings.ToLower(program), ".exe") }
+		return name(command) == "syncworking" || name(command) == name(filepath.Base(ep.Program))
+	}
+	// The command can come from another PC, for example with a cloned repository.
+	return samePath(command, ep.Program) || realpath.OnDrive(command) && samePath(resolved(command), resolved(ep.Program))
+}
+
+func resolved(path string) string {
+	if physical, err := projects.ResolveFolderPath(path); err == nil {
+		return physical
+	}
+	return path
+}
+
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 type server struct {
@@ -40,46 +87,61 @@ type server struct {
 	URL     string   `json:"url,omitempty" toml:"url"`
 }
 
-func (ep Endpoint) server(client, folder string) server {
-	s := server{Command: ep.Program, Args: ep.args(), CWD: folder}
+func (ep Endpoint) server(client string) server {
 	if client == "claude" {
-		s.CWD = ""
-		s.Type = "stdio"
-		s.Args = append(s.Args, "-claude-project")
+		return server{Command: ep.Program, Args: ep.args("-claude-project", "-folder-id", ep.FolderID), Type: "stdio"}
 	}
-	s.Args = append(s.Args, "-folder-id", ep.FolderID)
-	return s
+	return server{Command: ep.Program, Args: ep.args("-folder-id", ep.FolderID), CWD: ep.Folder}
 }
 
-func samePath(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
+// serves reports whether an existing entry already connects this folder.
+func (ep Endpoint) serves(s server) bool {
+	return s.URL == "" && (s.Type == "" || s.Type == "stdio") && (s.CWD == "" || samePath(s.CWD, ep.Folder)) && ep.launches(s.Command, s.Args, "")
 }
 
-func (s server) compatible(want server) bool {
-	if s.URL != "" || (s.Type != "" && s.Type != "stdio") || !samePath(s.Command, want.Command) || (s.CWD != "" && !samePath(s.CWD, want.CWD)) {
-		return false
-	}
-	// Also recognize the manual setup from earlier releases.
-	return slices.Equal(s.Args, want.Args) || slices.Equal(s.Args, want.Args[:len(want.Args)-2])
+// wrote reports whether the setup itself registered an entry with Claude Code.
+func (ep Endpoint) wrote(s server) bool {
+	want := ep.server("claude")
+	return !s.custom && s.Type == want.Type && samePath(s.Command, want.Command) && slices.Equal(s.Args, want.Args)
 }
 
 const blockStart = "# Syncworking folder MCP\n"
-const blockEnd = "# End Syncworking folder MCP\n"
+const blockEnd = "# End Syncworking folder MCP"
 
 func quoted(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-func codexBlock(s server) string {
-	return blockStart + strings.Join([]string{
+// codexServer returns the generated lines of config.toml with the line endings
+// of the file. The comment behind them does not end the table, so options that
+// a person adds below it belong to this server too.
+func codexServer(ep Endpoint, eol string) string {
+	s := ep.server("codex")
+	return strings.ReplaceAll(blockStart+strings.Join([]string{
 		"[mcp_servers.syncworking]",
 		"command = " + quoted(s.Command),
 		"args = " + quoted(s.Args),
 		"cwd = " + quoted(s.CWD),
 		`env_vars = ["APPDATA", "XDG_CONFIG_HOME"]`,
 		"",
-	}, "\n") + blockEnd
+	}, "\n"), "\n", eol)
+}
+
+// writtenServer finds the lines that the setup wrote for one of the endpoints.
+// A folder brings them along when it moves, so they can name its former place.
+func writtenServer(content, eol string, old server, endpoints ...Endpoint) string {
+	for _, ep := range endpoints {
+		ep.Folder = old.CWD
+		if lines := codexServer(ep, eol); strings.Count(content, lines) == 1 {
+			return lines
+		}
+	}
+	return ""
+}
+
+func lineEnding(text string) string {
+	if strings.Contains(text, "\r\n") {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 type codexDocument struct {
@@ -92,33 +154,38 @@ type codexDocument struct {
 	} `toml:"features"`
 }
 
+func readCodex(content string) (codexDocument, error) {
+	var doc codexDocument
+	if _, err := toml.Decode(strings.TrimPrefix(content, byteOrderMark), &doc); err != nil {
+		return doc, ErrConflict
+	}
+	return doc, nil
+}
+
 var errDisabled = errors.New("disabled in existing client settings")
 
-func codexConfig(data []byte, want server, previous *server) ([]byte, map[string]any, error) {
-	var doc codexDocument
-	if _, err := toml.Decode(string(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), &doc); err != nil {
-		return nil, nil, ErrConflict
+func codexConfig(data []byte, ep, previous Endpoint) ([]byte, map[string]any, error) {
+	content := string(data)
+	doc, err := readCodex(content)
+	if err != nil {
+		return nil, nil, err
 	}
 	if doc.Features.Hooks != nil && !*doc.Features.Hooks {
 		return nil, nil, errDisabled
 	}
-	content := string(data)
-	eol := "\n"
-	if strings.Contains(content, "\r\n") {
-		eol = "\r\n"
-	}
-	block := func(s server) string { return strings.ReplaceAll(codexBlock(s), "\n", eol) }
+	eol := lineEnding(content)
 	if old := doc.Servers.Syncworking; old != nil {
 		if old.Enabled != nil && !*old.Enabled {
 			return nil, nil, errDisabled
 		}
-		if old.compatible(want) {
+		if ep.serves(*old) {
 			return data, doc.Hooks, nil
 		}
-		if previous == nil || !old.compatible(*previous) || strings.Count(content, block(*previous)) != 1 {
+		lines := writtenServer(content, eol, *old, previous, ep)
+		if lines == "" {
 			return nil, nil, ErrConflict
 		}
-		content = strings.Replace(content, block(*previous), block(want), 1)
+		content = strings.Replace(content, lines, codexServer(ep, eol), 1)
 	} else {
 		if content != "" && !strings.HasSuffix(content, "\n") {
 			content += eol
@@ -126,45 +193,107 @@ func codexConfig(data []byte, want server, previous *server) ([]byte, map[string
 		if content != "" {
 			content += eol
 		}
-		content += block(want)
+		content += codexServer(ep, eol) + blockEnd + eol
 	}
 	// Inline tables can be closed to extension. Keep the original bytes
 	// untouched unless the combined TOML actually defines the intended server.
-	var check codexDocument
-	if _, err := toml.Decode(strings.TrimPrefix(content, "\uFEFF"), &check); err != nil || check.Servers.Syncworking == nil || !check.Servers.Syncworking.compatible(want) {
+	if check, err := readCodex(content); err != nil || check.Servers.Syncworking == nil || !ep.serves(*check.Servers.Syncworking) {
 		return nil, nil, ErrConflict
 	}
 	return []byte(content), doc.Hooks, nil
 }
 
-func configureCodex(ctx context.Context, dir *os.Root, folder string, ep Endpoint, previous *Endpoint, shares []string) error {
-	config, err := readConfig(dir, "config.toml")
+// withoutCodexServer removes the generated server. It also reports whether an
+// entry remains that a person wrote or changed.
+func withoutCodexServer(data []byte, ep Endpoint) (left []byte, kept bool) {
+	content := string(data)
+	doc, err := readCodex(content)
+	if err != nil {
+		return data, true
+	}
+	kept = reportsTasks(doc.Hooks)
+	if doc.Servers.Syncworking == nil {
+		return data, kept
+	}
+	eol := lineEnding(content)
+	lines := writtenServer(content, eol, *doc.Servers.Syncworking, ep)
+	if lines == "" {
+		return data, true
+	}
+	before, after, _ := strings.Cut(content, lines)
+	if strings.HasSuffix(before, eol+eol) { // The setup put a blank line in front.
+		before = strings.TrimSuffix(before, eol)
+	}
+	rest := before + strings.TrimPrefix(strings.Replace(after, blockEnd, "", 1), eol)
+	if !onlyServerRemoved(content, rest) {
+		return data, true
+	}
+	if strings.TrimSpace(strings.TrimPrefix(rest, byteOrderMark)) == "" {
+		return nil, kept
+	}
+	return []byte(rest), kept
+}
+
+// onlyServerRemoved reports whether everything else keeps its meaning. Options
+// that a person added to the server would move to the table in front of it.
+func onlyServerRemoved(content, rest string) bool {
+	want, got := make(map[string]any), make(map[string]any)
+	if _, err := toml.Decode(strings.TrimPrefix(content, byteOrderMark), &want); err != nil {
+		return false
+	}
+	if _, err := toml.Decode(strings.TrimPrefix(rest, byteOrderMark), &got); err != nil {
+		return false
+	}
+	servers, _ := want["mcp_servers"].(map[string]any)
+	delete(servers, "syncworking")
+	if len(servers) == 0 && got["mcp_servers"] == nil {
+		delete(want, "mcp_servers")
+	}
+	return reflect.DeepEqual(want, got)
+}
+
+var codexFiles = []string{"config.toml", "hooks.json"}
+
+func configureCodex(ctx context.Context, dir *settings, ep, previous Endpoint, shares []string) error {
+	config, err := dir.read("config.toml")
 	if err != nil {
 		return err
 	}
-	var prevServer *server
-	var old map[string]any
-	if previous != nil {
-		s := previous.server("codex", folder)
-		prevServer = &s
-		old, _ = previous.handler("codex")
-	}
-	next, inline, err := codexConfig(config.data, ep.server("codex", folder), prevServer)
+	server, inline, err := codexConfig(config.data, ep, previous)
 	if err != nil {
 		return err
 	}
-	hooks, err := readConfig(dir, "hooks.json")
+	hooks, err := dir.read("hooks.json")
 	if err != nil {
 		return err
 	}
-	want, err := ep.handler("codex")
+	handlers, err := mergedHooks(hooks.data, inline, ep, previous, "codex")
 	if err != nil {
 		return err
 	}
-	inlineJSON, _ := asJSON(inline).(map[string]any)
-	hookData, err := mergedHooks(hooks.data, inlineJSON, want, old, "codex")
+	updates := []update{{config, server}, {hooks, handlers}}
+	if err := dir.checkGit(ctx, shares, updates...); err != nil {
+		return err
+	}
+	return dir.save(codexFiles, updates...)
+}
+
+func removeCodex(dir *settings, ep Endpoint) error {
+	config, err := dir.read("config.toml")
 	if err != nil {
 		return err
 	}
-	return saveConfigs(ctx, dir, shares, configUpdate{config, next}, configUpdate{hooks, hookData})
+	hooks, err := dir.read("hooks.json")
+	if err != nil {
+		return err
+	}
+	server, keptServer := withoutCodexServer(config.data, ep)
+	handlers, keptHooks := withoutHooks(hooks.data, ep, "codex")
+	if err := dir.withdraw(update{config, server}, update{hooks, handlers}); err != nil {
+		return err
+	}
+	if keptServer || keptHooks {
+		return ErrKept
+	}
+	return nil
 }

@@ -1,20 +1,24 @@
 // Sidebar order is a local preference. Each list stores its own sequence of stable IDs.
-export function createSidebarOrder(root, onDragEnd) {
+export function createSidebarOrder(root) {
   const orders = new Map();
   let dragged = null;
   let marked = null;
 
-  function replaceRows(list, rows) {
-    const key = 'sidebar-order:' + list.id;
+  function orderOf(list) {
+    const key = 'sidebar-order:' + list;
     if (!orders.has(key)) {
       let ids;
       try { ids = JSON.parse(localStorage.getItem(key)); } catch { /* Use catalog order. */ }
       orders.set(key, Array.isArray(ids) ? ids : []);
     }
-    const ids = orders.get(key);
+    return orders.get(key);
+  }
+
+  function sort(list, items) {
+    const ids = orderOf(list);
     const rank = new Map(ids.map((id, index) => [id, index]));
-    const position = (row) => rank.get(row.dataset.orderId) ?? ids.length;
-    list.replaceChildren(...rows.sort((a, b) => position(a) - position(b)));
+    const position = (item) => rank.get(item.id) ?? ids.length;
+    return [...items].sort((a, b) => position(a) - position(b));
   }
 
   function move(row, before) {
@@ -24,7 +28,7 @@ export function createSidebarOrder(root, onDragEnd) {
     list.insertBefore(row, before);
     focused?.focus({ preventScroll: true });
     const key = 'sidebar-order:' + list.id;
-    const ids = Array.from(list.children, (item) => item.dataset.orderId);
+    const ids = Array.from(list.children, (item) => item.dataset.id);
     orders.set(key, ids);
     try { localStorage.setItem(key, JSON.stringify(ids)); } catch { /* Keep the order for this session. */ }
   }
@@ -44,24 +48,21 @@ export function createSidebarOrder(root, onDragEnd) {
   }
 
   function endDrag() {
-    if (!dragged) return;
     clearMark();
-    dragged.classList.remove('sidebar-dragging');
+    dragged?.classList.remove('sidebar-dragging');
     dragged = null;
-    onDragEnd();
   }
 
   root.addEventListener('dragstart', (event) => {
-    const handle = event.target.closest('[draggable="true"]');
-    if (!handle) return;
-    const row = handle.closest('li');
-    if (row.parentElement.childElementCount < 2 || handle.matches(':disabled')) {
+    const row = event.target.closest('[draggable="true"]')?.closest('li');
+    if (!row) return;
+    if (row.parentElement.childElementCount < 2) {
       event.preventDefault();
       return;
     }
     dragged = row;
     event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('application/x-syncworking-sidebar', row.dataset.orderId);
+    event.dataTransfer.setData('application/x-syncworking-sidebar', row.dataset.id);
     row.classList.add('sidebar-dragging');
   });
 
@@ -81,7 +82,7 @@ export function createSidebarOrder(root, onDragEnd) {
   });
 
   root.addEventListener('dragleave', (event) => {
-    if (!dragged?.parentElement.contains(event.relatedTarget)) clearMark();
+    if (!dragged?.parentElement?.contains(event.relatedTarget)) clearMark();
   });
   root.addEventListener('dragend', endDrag);
   root.addEventListener('drop', (event) => {
@@ -96,7 +97,7 @@ export function createSidebarOrder(root, onDragEnd) {
   root.addEventListener('keydown', (event) => {
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-    const row = event.target.closest('li[data-order-id]');
+    const row = event.target.closest('li[data-id]');
     if (!row) return;
     event.preventDefault();
     const up = event.key === 'ArrowUp';
@@ -107,5 +108,5 @@ export function createSidebarOrder(root, onDragEnd) {
     }
   });
 
-  return { replaceRows, get dragging() { return Boolean(dragged); } };
+  return { sort };
 }

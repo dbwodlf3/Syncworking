@@ -96,7 +96,11 @@ func (d *Desktop) lockDesktopPeer(projectID, folderID, deviceID string) (*App, s
 // A failed probe can also mean Sunshine is offline, so the UI offers both PIN
 // setup and the regular viewer with its native connection diagnostics.
 func (d *Desktop) PeerDesktopStatus(projectID, deviceID string) (string, error) {
-	app, address, err := d.lockDesktopPeer(projectID, "", deviceID)
+	return d.peerDesktopStatus(context.Background(), projectID, "", deviceID)
+}
+
+func (d *Desktop) peerDesktopStatus(ctx context.Context, projectID, folderID, deviceID string) (string, error) {
+	app, address, err := d.lockDesktopPeer(projectID, folderID, deviceID)
 	if err != nil {
 		return "", err
 	}
@@ -105,7 +109,7 @@ func (d *Desktop) PeerDesktopStatus(projectID, deviceID string) (string, error) 
 	if open {
 		return "ready", nil
 	}
-	return d.probePeerDesktop(context.Background(), address)
+	return d.probePeerDesktop(ctx, address)
 }
 
 func (d *Desktop) probePeerDesktop(ctx context.Context, address string) (string, error) {
@@ -137,6 +141,26 @@ func (app *App) currentViewer(deviceID string) (PeerDesktopWindow, bool) {
 	return PeerDesktopWindow{}, false
 }
 
+// openPairedDesktop opens a viewer that needs no help from a person. Finding
+// that out can take seconds, so it happens before the project is locked.
+func (d *Desktop) openPairedDesktop(ctx context.Context, projectID, folderID string, target agentapi.PeerDesktop) (PeerDesktopWindow, error) {
+	status, err := d.peerDesktopStatus(ctx, projectID, folderID, target.DeviceID)
+	if err != nil {
+		return PeerDesktopWindow{}, err
+	}
+	switch status {
+	case "install":
+		return PeerDesktopWindow{}, errMoonlightMissing
+	case "setup":
+		return PeerDesktopWindow{}, errors.New("상대 PC의 Sunshine 연결을 확인하고 처음 연결하는 경우 PIN으로 페어링하세요")
+	}
+	window, err := d.launchPeerDesktop(ctx, projectID, folderID, target, "stream")
+	if err == nil && window.Pairing {
+		return PeerDesktopWindow{}, errors.New("진행 중인 Moonlight PIN 페어링을 완료한 뒤 다시 연결하세요")
+	}
+	return window, err
+}
+
 func (d *Desktop) launchPeerDesktop(ctx context.Context, projectID, folderID string, target agentapi.PeerDesktop, action string) (PeerDesktopWindow, error) {
 	deviceID := target.DeviceID
 	app, address, err := d.lockDesktopPeer(projectID, folderID, deviceID)
@@ -145,9 +169,6 @@ func (d *Desktop) launchPeerDesktop(ctx context.Context, projectID, folderID str
 	}
 	defer app.mu.Unlock()
 	if viewer, ok := app.currentViewer(deviceID); ok {
-		if action == "paired-stream" && viewer.Pairing {
-			return PeerDesktopWindow{}, errors.New("진행 중인 Moonlight PIN 페어링을 완료한 뒤 다시 연결하세요")
-		}
 		return viewer, nil
 	}
 	if target.ReadyFolderID != "" {
@@ -161,19 +182,6 @@ func (d *Desktop) launchPeerDesktop(ctx context.Context, projectID, folderID str
 		if !slices.ContainsFunc(offers.Workers, func(w handoff.WorkerStatus) bool { return w.Service == handoff.Verify && w.ExecutionSlot == "idle" }) {
 			return PeerDesktopWindow{}, errors.New("선택한 PC가 현재 이 작업을 받을 여유가 있는지 다시 확인하세요")
 		}
-	}
-	if action == "paired-stream" {
-		status, err := d.probePeerDesktop(ctx, address)
-		if err != nil {
-			return PeerDesktopWindow{}, err
-		}
-		switch status {
-		case "install":
-			return PeerDesktopWindow{}, errMoonlightMissing
-		case "setup":
-			return PeerDesktopWindow{}, errors.New("상대 PC의 Sunshine 연결을 확인하고 처음 연결하는 경우 PIN으로 페어링하세요")
-		}
-		action = "stream"
 	}
 	// A visible window outlives the HTTP request that opened it.
 	cmd, err := d.peerViewer(context.Background(), address, action)
@@ -213,10 +221,14 @@ func directPeerAddress(peers []Peer, deviceID string) string {
 }
 
 // The project lock serializes launch, revocation and process exit. Retain only
-// windows whose original device is still reachable at the same live address.
+// windows whose original device is still reachable at the same live address. A
+// failed status request tells nothing about the devices.
 func (app *App) refreshDesktopViewers() ([]Peer, error) {
 	peers, err := app.engine.connectedPeers()
-	return peers, errors.Join(err, app.reconcileViewers(peers))
+	if err != nil {
+		return nil, err
+	}
+	return peers, app.reconcileViewers(peers)
 }
 
 func (app *App) reconcileViewers(peers []Peer) error {

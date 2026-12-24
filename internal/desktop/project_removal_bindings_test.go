@@ -95,7 +95,7 @@ func TestLateRemovalWaitsForExplicitRecord(t *testing.T) {
 }
 
 func TestFolderRemovalRollbackPreservesBindings(t *testing.T) {
-	for _, failure := range []string{"local publication", "received catalog save"} {
+	for _, failure := range []string{"engine configuration", "received catalog save"} {
 		t.Run(failure, func(t *testing.T) {
 			store, entry := removalFixture(t)
 			if err := store.Save(entry); err != nil {
@@ -113,11 +113,8 @@ func TestFolderRemovalRollbackPreservesBindings(t *testing.T) {
 				case "GET /rest/config/defaults/folder":
 					_, _ = w.Write([]byte("{}"))
 				case "PUT /rest/config/folders":
-					if writes.Add(1) == 1 && failure == "local publication" {
-						// Fail the subsequent atomic rename into the manifest.
-						if err := os.Remove(manifestDir); err != nil {
-							t.Error(err)
-						}
+					if writes.Add(1) == 1 && failure == "engine configuration" {
+						w.WriteHeader(http.StatusInternalServerError)
 					}
 				default:
 					http.NotFound(w, r)
@@ -132,9 +129,9 @@ func TestFolderRemovalRollbackPreservesBindings(t *testing.T) {
 			ws := &App{store: store, active: &entry, engine: engine}
 			removed := entry.Project.Folders[0].ID
 			spaces := filepath.Join(store.Directory, "spaces.json")
-			if failure == "local publication" {
-				if _, err := ws.changeFolder(entry.ID, folderEdit{removeID: removed}, engine.root); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("expected publication failure, got %v", err)
+			if failure == "engine configuration" {
+				if _, err := ws.changeFolder(entry.ID, folderEdit{removeID: removed}, engine.root); err == nil {
+					t.Fatal("expected a configuration failure")
 				}
 			} else {
 				if err := session.publishChange("0123456789abcdef01234567", projectChange{RemoveID: removed}); err != nil {

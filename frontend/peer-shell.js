@@ -1,165 +1,140 @@
 import { call, copyText } from './desktop.js';
 import { t } from './i18n.js';
-import { el } from './ui.js';
+import { closeAfter, el, fill, openDialog, setText } from './ui.js';
 
-export function createPeerShell({ perform, notice, refreshControls, showError }) {
+const serverTexts = {
+  checking: 'sshChecking', ready: 'sshResponded', timeout: 'sshTimedOut',
+  refused: 'sshRefused', unreachable: 'sshUnreachable', no_ssh_banner: 'sshNoBanner',
+};
+const loginTexts = {
+  pairing_required: 'sshNeedsPair', awaiting_approval: 'sshWaiting', authenticated: 'sshAuthenticated',
+  invalid_pairing: 'sshInvalidPair', login_failed: 'sshLoginFailed', client_missing: 'sshClientMissing',
+  not_checked: 'sshNotChecked', permission_denied: 'sshDenied', host_key_mismatch: 'sshHostMismatch', revoked: 'sshRevoked',
+};
+const unanswered = ['pairing_required', 'awaiting_approval'];
+// The terminal offers to install a missing SSH client, asks for the passphrase
+// of a key, which the check cannot do, and shows why a sign-in failed.
+const usable = ['authenticated', 'client_missing', 'permission_denied', 'login_failed'];
+// A new request replaces an approval that may work, so the dialog warns first.
+const approved = [...usable, 'not_checked'];
+
+// Connects from this PC to another one, with an approved key or by hand.
+export function createPeerShell({ perform, notice, report }) {
   const dialog = el('peer-shell-dialog');
   const form = el('peer-shell-form');
-  const portInput = el('ssh-port');
-  const statusLine = el('peer-shell-status');
-  const statusKeys = {
-    checking: 'sshChecking', ready: 'sshResponded', timeout: 'sshTimedOut',
-    refused: 'sshRefused', unreachable: 'sshUnreachable', no_ssh_banner: 'sshNoBanner',
-  };
-  let target;
-  let installing;
-  let timer;
-  const loginKeys = {
-    pairing_required: 'sshNeedsPair', awaiting_approval: 'sshWaiting', authenticated: 'sshAuthenticated',
-    invalid_pairing: 'sshInvalidPair', login_failed: 'sshLoginFailed', client_missing: 'sshClientMissing',
-    not_checked: 'sshNotChecked', permission_denied: 'sshDenied', host_key_mismatch: 'sshHostMismatch', revoked: 'sshRevoked',
-  };
+  const portField = el('ssh-port');
+  const request = el('ssh-request');
+  const open = el('open-ssh-terminal');
+  const copy = el('copy-ssh-command');
+  let target = null;
+  let timer = 0;
+
+  const manual = () => form.elements['ssh-mode'].value === 'manual';
 
   function render() {
-    if (!target) return;
-    const manual = el('ssh-manual').open;
-    portInput.disabled = !manual;
-    el('ssh-user').disabled = !manual;
-    el('peer-shell-title').textContent = t('namedPeerShell', { name: target.name });
-    statusLine.hidden = el('ssh-manual').open && portInput.valueAsNumber !== target.port;
-    statusLine.textContent = t(statusKeys[target.status], { port: target.port });
-    let loginMessage = target.login ? t(loginKeys[target.login] || 'sshLoginFailed') : '';
-    if (target.advertised === false && ['pairing_required','awaiting_approval'].includes(target.login)) loginMessage += ' '+t('sshCheckVersion');
-    el('ssh-login-status').textContent = loginMessage;
-    const approval = target.approval;
-    el('ssh-approval').hidden = !approval;
-    if (approval) {
-      const values = { name: target.name, account: approval.account, fingerprint: approval.fingerprint };
-      let message = 'sshReviewGrant';
-      if (approval.existing_only) {
-        message = approval.auto_match ? 'sshReviewMatch' : (approval.existing_selected ? 'sshReviewExisting' : 'sshNoExistingKey');
-      }
-      el('ssh-approval-details').textContent = t(message, values);
-      el('ssh-approve').hidden = approval.existing_only;
-      el('ssh-approve-existing').hidden = !approval.auto_match && !approval.existing_selected;
+    const { name, port, status, login, advertised, clientMissing } = target;
+    setText(el('peer-shell-title'), t('namedPeerShell', { name }));
+    el('ssh-pairing').hidden = manual();
+    el('ssh-account').hidden = el('ssh-account').disabled = !manual();
+    setText(el('ssh-server-check'), status && t(serverTexts[status], { port }));
+    setText(el('ssh-login-check'), login && t(loginTexts[login] ?? 'sshLoginFailed'));
+    el('ssh-checks').hidden = !status;
+    const undelivered = advertised === false && unanswered.includes(login);
+    const replaces = approved.includes(login);
+    setText(el('ssh-next'), replaces ? t('sshRenewEffect', { name }) : undelivered && t('sshCheckVersion'));
+    // One step is next: ask for the connection first and open the terminal then.
+    setText(request, t(replaces ? 'sshRenew' : 'sshRequest'));
+    request.classList.toggle('secondary', replaces);
+    request.hidden = !login || login === 'awaiting_approval';
+    open.hidden = copy.hidden = !manual() && !usable.includes(login);
+    el('ssh-client-hint').hidden = !clientMissing;
+  }
+
+  async function check() {
+    const device = target;
+    clearTimeout(timer);
+    const latest = ++device.checks;
+    let result;
+    try {
+      result = await call('CheckPeerSSH', device.projectID, device.deviceID);
+    } catch (error) {
+      if (device !== target || latest !== device.checks) return;
+      device.status = device.login = '';
+      render();
+      report(error);
+      return;
     }
-    el('ssh-request').hidden = target.login === 'awaiting_approval';
-    el('ssh-request').textContent = t(target.login === 'authenticated' ? 'sshRenew' : 'sshRequest');
+    if (device !== target || latest !== device.checks) return;
+    Object.assign(device, {
+      port: result.port, status: result.status, login: result.login,
+      advertised: result.pairing_advertised, clientMissing: result.client_missing,
+    });
+    if (!device.edited) fill(portField, result.port);
+    render();
+    if (device.login === 'awaiting_approval') timer = setTimeout(check, 4000);
   }
 
-  function connect(copy) {
-    if (!target || !form.reportValidity()) return;
-    const { projectID, deviceID, name } = target;
-    const options = {
-      user: el('ssh-user').value.trim(),
-      port: portInput.valueAsNumber,
-      powershell: el('ssh-shell').value === 'powershell',
-      paired: !el('ssh-manual').open,
-    };
-    return perform(async () => {
-      if (copy) {
-        await copyText(await call('PeerShellCommand', projectID, deviceID, options));
-        notice('sshCopied');
-      } else {
-        await call('OpenPeerShell', projectID, deviceID, options);
-        dialog.close();
-        notice('sshOpened', { values: { name } });
-      }
-    });
+  // Installs a missing SSH client, which can take minutes. Returns whether the
+  // person still waits here for what follows.
+  async function clientReady() {
+    const device = target;
+    if (device.clientMissing) {
+      notice('sshClientInstalling');
+      await call('SetupSSHClient');
+      device.clientMissing = false;
+      notice();
+    }
+    return device === target;
   }
 
-  function setup() {
-    if (installing) return installing;
-    notice('sshSettingUp');
-    installing = call('SetupSSHServer').then((port) => notice('sshServerReady', { values: { port } })).finally(() => {
-      installing = null;
-      refreshControls();
-    });
-    refreshControls();
-    return installing;
+  function connect(control, connected) {
+    if (!form.reportValidity()) return;
+    const { projectID, deviceID } = target;
+    perform(control, () => connected(projectID, deviceID, {
+      user: el('ssh-user').value.trim(), port: portField.valueAsNumber,
+      powershell: el('ssh-shell').value === 'powershell', paired: !manual(),
+    }));
   }
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    connect(false);
+    const { name } = target;
+    connect(open, async (...device) => {
+      if (!await clientReady()) return;
+      const close = closeAfter(dialog);
+      await call('OpenPeerShell', ...device);
+      close();
+      notice('sshOpened', { values: { name } });
+    });
   });
-  el('copy-ssh-command').addEventListener('click', () => connect(true));
-  el('cancel-peer-shell').addEventListener('click', () => dialog.close());
-  el('setup-ssh-server').addEventListener('click', () => setup().catch(showError));
-  portInput.addEventListener('input', () => {
-    if (target) target.edited = true;
-    render();
-  });
-  el('ssh-manual').addEventListener('toggle', render);
-  dialog.addEventListener('close', () => { target = null; clearTimeout(timer); });
-
-  async function check(selection) {
-    if (!selection || target !== selection) return;
+  copy.addEventListener('click', () => connect(copy, async (...device) => {
+    await copyText(await call('PeerShellCommand', ...device));
+    notice('sshCopied');
+  }));
+  for (const [control, existing] of [[request, false], [el('ssh-existing'), true]]) {
+    control.addEventListener('click', () => perform(control, async () => {
+      const renew = !unanswered.includes(target.login);
+      if (!await clientReady()) return;
+      await call('RequestPeerSSH', target.projectID, target.deviceID, existing, renew);
+      if (target) await check();
+    }));
+  }
+  el('ssh-recheck').addEventListener('click', ({ currentTarget }) => perform(currentTarget, check));
+  form.addEventListener('change', render);
+  portField.addEventListener('input', () => { target.edited = true; });
+  dialog.addEventListener('close', () => {
     clearTimeout(timer);
-    const revision = ++selection.revision;
-    const [probe, review] = await Promise.allSettled([
-      call('CheckPeerSSH', selection.projectID, selection.deviceID),
-      call('PeerSSHApproval', selection.projectID, selection.deviceID),
-    ]);
-    if (target !== selection || revision !== selection.revision) return;
-    selection.approval = review.status === 'fulfilled' ? review.value : null;
-    if (probe.status === 'fulfilled') {
-      const result = probe.value;
-      selection.port = result.port;
-      selection.status = result.status;
-      selection.login = result.login;
-      selection.advertised = result.pairing_advertised;
-      if (!selection.edited) portInput.value = result.port;
-    } else {
-      selection.status = 'unreachable';
-      selection.login = 'not_checked';
-    }
-    render();
-    if (selection.login === 'awaiting_approval') timer = setTimeout(() => check(selection), 4000);
-  }
+    target = null;
+  });
 
-  function request(existing) {
-    const selection = target;
-    if (!selection) return;
-    return perform(async () => {
-      const renew = ['authenticated', 'invalid_pairing', 'host_key_mismatch', 'permission_denied', 'login_failed', 'revoked'].includes(selection.login);
-      await call('RequestPeerSSH', selection.projectID, selection.deviceID, existing, renew);
-      await check(selection);
-    });
-  }
-
-  function approve(existing) {
-    const selection = target;
-    if (!selection?.approval) return;
-    const id = selection.approval.request_id;
-    return perform(async () => {
-      await call('ApprovePeerSSH', selection.projectID, selection.deviceID, id, existing);
-      if (target !== selection) return;
-      notice('sshApproved');
-      await check(selection);
-    });
-  }
-  el('ssh-request').addEventListener('click', () => request(false));
-  el('ssh-existing').addEventListener('click', () => request(true));
-  el('ssh-approve').addEventListener('click', () => approve(false));
-  el('ssh-approve-existing').addEventListener('click', () => approve(true));
-  el('ssh-recheck').addEventListener('click', () => check(target));
-
-  function open(projectID, deviceID, name, configuredPort) {
-    const selection = { name, projectID, deviceID, port: configuredPort || 22, status: 'checking', revision: 0 };
-    target = selection;
-    form.reset();
-    el('ssh-manual').open = false;
-    portInput.value = selection.port;
-    notice();
-    render();
-    dialog.showModal();
-    check(selection);
-  }
-
-  function updateControls(busy) {
-    el('setup-ssh-server').disabled = busy || Boolean(installing);
-  }
-
-  return { render, setup, open, updateControls };
+  return {
+    open({ entry, peer, name }) {
+      target = { projectID: entry.ID, deviceID: peer.id, name, port: peer.sshPort || 22, status: 'checking', login: '', checks: 0 };
+      form.reset();
+      fill(portField, target.port);
+      render();
+      openDialog(dialog);
+      check();
+    },
+  };
 }

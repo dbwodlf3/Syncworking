@@ -8,7 +8,34 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestIdentitySurvivesAClockCorrection(t *testing.T) {
+	for name, clock := range map[string]time.Time{"hours ahead": time.Now().Add(9 * time.Hour), "years ahead": time.Now().AddDate(2, 0, 0)} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			identity, err := newLocalIdentity(clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "agent-api-identity.pem"), identity, 0600); err != nil {
+				t.Fatal(err)
+			}
+			server, err := ServerTLS(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := ClientTLS(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := server.Certificates[0].Leaf.Verify(x509.VerifyOptions{DNSName: "127.0.0.1", Roots: client.RootCAs}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 func TestClientTrustsOnlyItsLocalIdentity(t *testing.T) {
 	dir := t.TempDir()

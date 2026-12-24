@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -134,6 +136,31 @@ func (f completionFixture) runChecks(t *testing.T, r *folderReceiver) int {
 	return len(work)
 }
 
+// Simulate the next evidence check of an open task.
+func (f completionFixture) makeDue(t *testing.T) {
+	t.Helper()
+	task, err := f.d.scopedTask(f.entry, "", f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.CompletionReview != nil {
+		task.CompletionReview.AnsweredAt = time.Now().Add(-time.Hour).UTC()
+		if err = manifest.Write(filepath.Join(f.dir, "task-"+f.task.ID+".json"), task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(filepath.Dir(f.dir), "receiver", "completion-"+f.task.ID+".json")
+	var a completionAttempt
+	if found, err := manifest.Read(path, &a); err != nil || !found {
+		t.Fatal(err)
+	}
+	a.RetryAt = time.Now().Add(-time.Minute)
+	data, _ := json.Marshal(a)
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f completionFixture) row(t *testing.T) ProjectTask {
 	t.Helper()
 	rows, err := f.d.ProjectTasks(f.entry.ID)
@@ -219,29 +246,8 @@ func TestUnprovenDecisionStaysOpenUntilEvidenceArrives(t *testing.T) {
 	if err != nil || len(inbox.Questions) != 1 {
 		t.Fatal("originating agent cannot follow up", err)
 	}
-	// Simulate another poll after a restart and the next evidence check.
-	makeDue := func() {
-		t.Helper()
-		task, err := f.d.scopedTask(f.entry, "", f.task.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		task.CompletionReview.AnsweredAt = time.Now().Add(-time.Hour).UTC()
-		if err = manifest.Write(filepath.Join(f.dir, "task-"+f.task.ID+".json"), task); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(filepath.Dir(f.dir), "receiver", "completion-"+f.task.ID+".json")
-		var a completionAttempt
-		if found, err := manifest.Read(path, &a); err != nil || !found {
-			t.Fatal(err)
-		}
-		a.RetryAt = time.Now().Add(-time.Minute)
-		data, _ := json.Marshal(a)
-		if err = os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	makeDue()
+	// Simulate another poll after a restart.
+	f.makeDue(t)
 	restarted := &folderReceiver{desktop: &Desktop{root: f.d.root, library: f.d.library, sessions: f.d.sessions}, agents: r.agents}
 	f.runChecks(t, restarted)
 	if calls != 1 {
@@ -250,7 +256,7 @@ func TestUnprovenDecisionStaysOpenUntilEvidenceArrives(t *testing.T) {
 	folder := f.entry.Project.Folders[0]
 	const contents = "Release checklist verified."
 	putFixture(t, filepath.Join(folder.Path, "guide.md"), contents)
-	makeDue()
+	f.makeDue(t)
 	f.runChecks(t, restarted)
 	if calls != 1 {
 		t.Fatal("reviewed an unobserved local file")
@@ -260,10 +266,42 @@ func TestUnprovenDecisionStaysOpenUntilEvidenceArrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	putFixture(t, filepath.Join(base, activityBaselineName(folder.ID, "guide.md")), contents)
-	makeDue()
+	f.makeDue(t)
 	f.runChecks(t, restarted)
 	if row = f.row(t); calls != 2 || row.Status != "completed" || row.Revision != f.task.Revision+1 {
 		t.Fatal("fresh verified evidence did not close the task", calls, row)
+	}
+}
+
+func TestCompletionReplyFormats(t *testing.T) {
+	const object = `{"outcome":"unknown","answer":"No test result is recorded.","source":"","quote":""}`
+	for name, tc := range map[string]struct {
+		reply    string
+		recorded bool
+	}{
+		"code fence":   {"```json\n" + object + "\n```", true},
+		"introduction": {"Here is the result:\n" + object, true},
+		"extra field":  {`{"confidence":"low",` + object[1:], true},
+		"long answer":  {strings.Replace(object, "No test", strings.Repeat("No test ", 400), 1), true},
+		"no object":    {"The assignment is probably unfinished.", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := newCompletionFixture(t, "Exported the guide."), 0
+			r := &folderReceiver{desktop: f.d, agents: []agentworker.Agent{{Name: "claude", Run: func(context.Context, string, any) (string, error) {
+				calls++
+				return tc.reply, nil
+			}}}}
+			f.runChecks(t, r)
+			f.runChecks(t, r)
+			f.makeDue(t)
+			f.runChecks(t, r)
+			if calls != 1 {
+				t.Fatal("asked again about unchanged evidence", calls)
+			}
+			if answer := f.row(t).Questions[0].Answer; (answer != nil && answer.Outcome == "unknown") != tc.recorded {
+				t.Fatal(answer)
+			}
+		})
 	}
 }
 
@@ -328,6 +366,64 @@ func TestStaleAndOrdinaryAnswersCannotComplete(t *testing.T) {
 	}
 }
 
+func TestAnswerStandsUntilNextTurnEnds(t *testing.T) {
+	f := newCompletionFixture(t, "Exported the guide.")
+	r := &folderReceiver{desktop: f.d}
+	f.runChecks(t, r)
+	waiting := func() []agentapi.TaskQuestion {
+		t.Helper()
+		inbox, err := f.d.listTaskQuestions(f.entry, "", agentapi.QuestionFilter{Inbox: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inbox.Questions
+	}
+	endTurn := func() {
+		t.Helper()
+		task, err := f.d.scopedTask(f.entry, "", f.task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The clock may not have advanced since the answer.
+		task.CompletionReview.AnsweredAt = task.CompletionReview.AnsweredAt.Add(-time.Second)
+		if err = manifest.Write(filepath.Join(f.dir, "task-"+task.ID+".json"), task); err != nil {
+			t.Fatal(err)
+		}
+		if task, _, code := f.d.changeTask(f.entry, nil, task.ID, taskAssignment{}, taskUpdate{Revision: task.Revision}); code != "" || !task.AwaitingReport {
+			t.Fatal(code)
+		}
+	}
+	check := waiting()
+	if len(check) != 1 {
+		t.Fatal(check)
+	}
+	for _, outcome := range []string{"working", "unknown"} {
+		answer := agentapi.AnswerTask{QuestionID: check[0].ID, TaskRevision: check[0].TaskRevision, Outcome: outcome, Answer: "Waiting for approval."}
+		if _, err := f.d.answerTask(f.entry, "", answer); err != nil {
+			t.Fatal(err)
+		}
+		if row := f.row(t); len(waiting()) != 0 || row.CompletionReview == nil || row.NeedsConfirmation != (outcome == "unknown") {
+			t.Fatal("the owner's answer was not kept", outcome, row)
+		}
+		endTurn()
+		if row := f.row(t); len(waiting()) != 1 || row.CompletionReview != nil || !row.NeedsConfirmation || row.Questions[0].ID != check[0].ID {
+			t.Fatal("the answer outlived the turn that it described", outcome, row)
+		}
+	}
+	now := time.Now()
+	task := AgentTask{UpdatedAt: now.Add(-48 * time.Hour), taskUpdate: taskUpdate{Revision: 2, Status: "working"}}
+	for _, tc := range []struct {
+		outcome        string
+		age            time.Duration
+		stands, needed bool
+	}{{"working", 23 * time.Hour, true, false}, {"working", 25 * time.Hour, false, true}, {"unknown", 25 * time.Hour, true, true}} {
+		task.CompletionReview = &taskCompletionReview{TaskAnswer: agentapi.TaskAnswer{Outcome: tc.outcome, TaskRevision: 2, AnsweredAt: now.Add(-tc.age)}}
+		if row := task.report(now); (completionAnswer(task, 2) != nil) != tc.stands || (row.CompletionReview != nil) != tc.stands || row.NeedsConfirmation != tc.needed {
+			t.Fatal(tc, row)
+		}
+	}
+}
+
 func TestFirstHandProgressDuringBackgroundReview(t *testing.T) {
 	f := newCompletionFixture(t, "The guide was verified before final approval.")
 	target, ok := f.d.completionTarget(f.entry.ID, f.task)
@@ -338,12 +434,9 @@ func TestFirstHandProgressDuringBackgroundReview(t *testing.T) {
 	if err := os.MkdirAll(base, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeVersion := func(contents string) {
-		putFixture(t, filepath.Join(target.folder.Path, "guide.md"), contents)
-		putFixture(t, filepath.Join(base, activityBaselineName(target.folder.ID, "guide.md")), contents)
-	}
+	live := filepath.Join(target.folder.Path, "guide.md")
 	const draft = "Release guide. Approval is pending."
-	writeVersion(draft)
+	putFixture(t, live, draft) // The activity index has not seen it yet.
 	q, err := f.d.askTask(f.entry, "", agentapi.AskTask{Kind: "completion", TaskID: f.task.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +456,8 @@ func TestFirstHandProgressDuringBackgroundReview(t *testing.T) {
 		t.Fatal("overwrote the owner's newer answer", row)
 	}
 	for _, contents := range []string{draft, "Release guide. Final approval verified."} {
-		writeVersion(contents)
+		putFixture(t, live, contents)
+		putFixture(t, filepath.Join(base, activityBaselineName(target.folder.ID, "guide.md")), contents)
 		p := f.d.completionPacket(target, row.AgentTask)
 		proposed, err := json.Marshal(completionDecision{Outcome: "completed", Answer: "Release approved.", Source: "file:guide.md", Quote: contents})
 		if err != nil {
@@ -373,6 +467,44 @@ func TestFirstHandProgressDuringBackgroundReview(t *testing.T) {
 		if !valid || (result.Outcome == "completed") != (contents != draft) {
 			t.Fatal("incorrect evidence freshness after first-hand progress", contents, result)
 		}
+	}
+}
+
+// All processes share the folder lock, so no client may hold it while it sends.
+func TestSlowAnswerDoesNotHoldFolderLock(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Slow client")
+	body, client := io.Pipe()
+	answered := make(chan int)
+	go func() {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/", body)
+		r.SetPathValue("id", entry.ID)
+		d.agentAnswerTaskQuestion(w, r)
+		answered <- w.Code
+	}()
+	if _, err := io.WriteString(client, "{"); err != nil { // Returns once the handler reads.
+		t.Fatal(err)
+	}
+	locked := make(chan error)
+	go func() {
+		release, err := d.registry().LockFolderChanges()
+		if err == nil {
+			release()
+		}
+		locked <- err
+	}()
+	select {
+	case err := <-locked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an unfinished request holds the folder lock")
+	}
+	client.Close()
+	if code := <-answered; code != http.StatusBadRequest {
+		t.Fatal(code)
 	}
 }
 
@@ -452,22 +584,16 @@ func verifyPeerCompletionCheck(t *testing.T, host, guest *Desktop, hostID, guest
 	if err != nil {
 		t.Fatal(err)
 	}
-	watcher := folderReceiver{desktop: host}
-	awaitPeer(t, "automatic completion request from the other PC", func() bool {
-		work, err := watcher.completionWork(t.Context(), entry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, item := range work {
-			if strings.HasSuffix(item.id, "/completion/"+task.ID) && item.lane == checkLane {
-				if err = item.run(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				return true
-			}
-		}
-		return false
+	awaitPeer(t, "quiet report arriving on the other PC", func() bool {
+		arrived, err := host.scopedTask(entry, "", task.ID)
+		return err == nil && arrived.UpdatedAt.Equal(task.UpdatedAt)
 	})
+	watcher := folderReceiver{desktop: host}
+	work, err := watcher.completionWork(t.Context(), entry)
+	if err != nil || slices.ContainsFunc(work, func(item incomingWork) bool { return strings.HasSuffix(item.id, "/completion/"+task.ID) }) {
+		t.Fatal("checked a report that only its own PC can confirm", err)
+	}
+	mcpCall(t, a, "ask_task", agentapi.AskTask{TaskID: task.ID, Kind: "completion"}, nil)
 	var question agentapi.TaskQuestion
 	awaitPeer(t, "queued check arriving before the owner's agent starts", func() bool {
 		var inbox agentapi.TaskQuestions

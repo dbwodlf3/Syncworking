@@ -65,17 +65,15 @@ func testProgramPeers(t *testing.T, mode string) {
 	a, b := testSyncthingPeers(t)
 	aDir := t.TempDir()
 	putFixture(t, filepath.Join(aDir, "scene.txt"), "scene abc")
-	created, err := a.CreateProject("Render", []string{aDir}, binary)
+	created, err := createSessionProject(a, "Render", []string{aDir}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.invite.close()
-	invite, result, err := a.engine.invite("127.0.0.1", 0)
+	result, err := a.CreateCode("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.invite = invite
-	waiting, err := b.Join(result.Code, binary)
+	waiting, err := joinSessionProject(b, result.Code, binary)
 	if err != nil || waiting.WaitingID == "" {
 		t.Fatal("request admission", err)
 	}

@@ -87,8 +87,6 @@ function Start-Process {
 }
 
 func TestScreenToolSetup(t *testing.T) {
-	original := os.Args
-	t.Cleanup(func() { os.Args = original })
 	for _, tc := range []struct {
 		args, want []string
 	}{
@@ -100,13 +98,8 @@ func TestScreenToolSetup(t *testing.T) {
 		{[]string{"--install-Moonlight=1", "--setup-ssh-server=1"}, []string{"Moonlight", "OpenSSH"}},
 		{[]string{"--install-Moonlight=1", "--install-Sunshine=1"}, []string{"Moonlight", "Sunshine"}},
 	} {
-		os.Args = append([]string{"Syncworking.exe"}, tc.args...)
-		window := &WindowService{}
-		if got := window.TakeRemoteInstallSelection(); !slices.Equal(got, tc.want) {
+		if got := InstallerSelection(tc.args); !slices.Equal(got, tc.want) {
 			t.Fatalf("installer selection for %v = %v", tc.args, got)
-		}
-		if got := window.TakeRemoteInstallSelection(); len(got) != 0 {
-			t.Fatalf("replayed installer selection %v", got)
 		}
 	}
 

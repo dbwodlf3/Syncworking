@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/lan"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -23,7 +24,7 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/projects/{id}/activity/compare", d.agentActivityDiff)
 	mux.HandleFunc("GET /api/v1/projects/{id}/handoffs", d.agentProjectHandoffs)
 	const questions = "POST /api/v1/projects/{id}/task-questions/"
-	mux.HandleFunc(questions+"list_task_questions", questionEndpoint(d, d.listTaskQuestions))
+	mux.HandleFunc(questions+"list_task_questions", questionEndpoint(d, d.pageTaskQuestions))
 
 	mux.HandleFunc(questions+"ask_task", questionEndpoint(d, d.askTask))
 	mux.HandleFunc(questions+"answer_task_question", d.agentAnswerTaskQuestion)
@@ -37,6 +38,11 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 		return
 	}
 	d.registerPeerAPI(mux)
+	if d.openWindow != nil {
+		mux.HandleFunc("POST /api/v1/window/show", projectCommand(d, http.StatusOK, func(_ string, in agentapi.ShowWindow) (any, error) {
+			return struct{}{}, d.openWindow(in.Setup)
+		}))
+	}
 	mux.HandleFunc("GET /api/v1/nearby", d.agentNearby)
 	mux.HandleFunc("POST /api/v1/spaces", projectCommand(d, http.StatusCreated, d.agentCreateSpace))
 	mux.HandleFunc("POST /api/v1/projects", projectCommand(d, http.StatusCreated, d.agentCreateProject))
@@ -85,7 +91,7 @@ func projectCommandContext[In any](d *Desktop, success int, run func(context.Con
 			case errors.Is(err, projects.ErrSpaceMissing):
 				status = http.StatusNotFound
 			}
-			writeAgentJSON(w, status, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+			writeAgentRefusal(w, status, "project_operation_rejected", agentMessage(err))
 			return
 		}
 		writeAgentJSON(w, success, result)
@@ -120,8 +126,8 @@ func (d *Desktop) agentCreateProject(_ string, in agentapi.CreateProject) (any, 
 		}
 		linked = append(linked, projects.Folder{Path: path})
 	}
-	if _, err := sharedFolderPaths(linked, d.root); err != nil {
-		return nil, fmt.Errorf("%w: %s", errProjectArgument, err)
+	if err := checkSharedFolders(linked, d.root); err != nil {
+		return nil, fmt.Errorf("%w: %w", errProjectArgument, err)
 	}
 	state, err := d.CreateProjectWithFolders(localSpace(in.SpaceID), in.Name, in.FolderPaths, in.FolderNames, "")
 	if err != nil {
@@ -184,11 +190,13 @@ func (d *Desktop) agentNearby(w http.ResponseWriter, _ *http.Request) {
 	state := d.Nearby()
 	devices := make([]map[string]any, 0, len(state.Devices))
 	for _, device := range state.Devices {
-		devices = append(devices, map[string]any{"id": device.ID, "name": device.Name, "can_invite": device.CanInvite})
+		devices = append(devices, map[string]any{"id": device.ID, "name": device.Name, "can_invite": device.CanInvite, "name_conflict": device.NameConflict})
 	}
 	inbox := make([]map[string]any, 0, len(state.Invitations))
 	for _, offer := range state.Invitations {
-		inbox = append(inbox, map[string]any{"id": offer.ID, "sender": offer.Sender, "sender_id": offer.SenderID, "project": offer.Project, "expires": offer.Expires})
+		if offer.Ended == "" {
+			inbox = append(inbox, map[string]any{"id": offer.ID, "sender": offer.Sender, "sender_id": offer.SenderID, "name_conflict": offer.NameConflict, "project": offer.Project, "expires": offer.Expires})
+		}
 	}
 	writeAgentJSON(w, http.StatusOK, map[string]any{"devices": devices, "invitations": inbox, "direct_ready": state.DirectReady, "error": state.Error})
 }
@@ -201,22 +209,36 @@ type agentProjectState struct {
 	Sent            map[string]any `json:"sent_invitation,omitempty"`
 	WaitingDeviceID string         `json:"waiting_device_id,omitempty"`
 	ApprovalCode    string         `json:"approval_code,omitempty"`
+	JoinError       string         `json:"join_error,omitempty"`
+	JoinDeletions   int            `json:"join_deletions,omitempty"`
+	// Compute profiles that this PC rejected, by folder ID.
+	ProfileProblems map[string][]handoff.ProfileProblem `json:"compute_profile_problems,omitempty"`
 }
 
 func agentProjectDetail(id string, state DesktopState) agentProjectState {
 	info := agentProjectState{
 		agentProject: agentProject{ID: id, Folders: []agentFolder{}},
 		Sync:         state.Sync, WaitingDeviceID: state.WaitingID, ApprovalCode: state.ApprovalCode,
+		JoinError: state.JoinError, JoinDeletions: state.JoinDeletions,
 	}
 	if state.Entry != nil {
 		info.agentProject = describeAgentProject(*state.Entry)
 		info.Role = state.Entry.Role
+		if state.Entry.CanManage() {
+			info.Role = "host"
+		}
 	}
 	if p := state.Pending; p != nil {
 		info.Pending = map[string]any{"device_id": p.DeviceID, "name": p.Name, "address": p.Address, "requires_code": p.RequiresCode}
 	}
 	if s := state.Sent; s != nil {
-		info.Sent = map[string]any{"peer_id": s.DeviceID, "name": s.Name, "expires": s.Expires}
+		info.Sent = map[string]any{"name": s.Name, "expires": s.Expires}
+		if s.DeviceID != "" { // Whoever used a connection code need not be nearby.
+			info.Sent["peer_id"] = s.DeviceID
+		}
+		if s.Outcome != "" {
+			info.Sent["outcome"] = s.Outcome
+		}
 	}
 	return info
 }
@@ -245,7 +267,18 @@ func (d *Desktop) agentProjectInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeAgentJSON(w, http.StatusOK, agentProjectDetail(id, state))
+	info := agentProjectDetail(id, state)
+	d.mu.Lock()
+	for _, folder := range info.Folders {
+		if problems := d.profileProblems[folder.ID]; len(problems) != 0 {
+			if info.ProfileProblems == nil {
+				info.ProfileProblems = map[string][]handoff.ProfileProblem{}
+			}
+			info.ProfileProblems[folder.ID] = problems
+		}
+	}
+	d.mu.Unlock()
+	writeAgentJSON(w, http.StatusOK, info)
 }
 
 func (d *Desktop) agentStatus(id string) (DesktopState, error) {

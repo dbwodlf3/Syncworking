@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
 
 func TestPairCommitsDeviceAndMembershipsTogether(t *testing.T) {
@@ -24,7 +24,7 @@ func TestPairCommitsDeviceAndMembershipsTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, folder := range project.Folders {
-		project.Folders[i].Path, err = filepath.EvalSymlinks(folder.Path)
+		project.Folders[i].Path, err = realpath.ResolveKeepingDrive(folder.Path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,7 +36,7 @@ func TestPairCommitsDeviceAndMembershipsTogether(t *testing.T) {
 		devices := []record{{"deviceID": local, "name": "Studio"}}
 		members := []record{{"deviceID": local, "otherField": true}}
 		if endpoint != "" {
-			devices = append(devices, record{"deviceID": peer, "addresses": []string{endpoint}, "compression": "metadata"})
+			devices = append(devices, record{"deviceID": peer, "addresses": []string{endpoint}, "compression": "metadata", "paused": false})
 			members = append(members, record{"deviceID": peer, "encryptionPassword": ""})
 		}
 		folders := []record{{"id": project.ID + "-manifest", "path": manifest, "devices": members}}
@@ -121,11 +121,9 @@ func TestPairCommitsDeviceAndMembershipsTogether(t *testing.T) {
 				client: server.Client(), url: server.URL, deviceID: local,
 				projectID: project.ID, project: project, manifestDir: manifest,
 			}
-			invite := &invitation{
-				engine: &syncEngine{active: session}, session: session, expires: time.Now().Add(time.Minute),
-				request: &AdmissionRequest{DeviceID: peer, Address: address},
-			}
-			err = invite.decide(peer, true, "")
+			invite := &invitation{expires: time.Now().Add(time.Minute), request: &AdmissionRequest{DeviceID: peer, Address: address}}
+			admissions := &admissions{session: session, current: invite}
+			err = admissions.decide(&syncEngine{active: session}, peer, true, "")
 			if tc.rejectSave && (err == nil || strings.Contains(err.Error(), "private engine response") || !strings.Contains(err.Error(), "500")) {
 				t.Fatal("expected a sanitized status error", err)
 			}

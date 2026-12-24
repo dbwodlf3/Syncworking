@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -107,12 +108,13 @@ func recycleOne(path string) error {
 	return nil
 }
 
-func openMetadata(path string) (windows.Handle, error) {
+// openMetadata follows links and mounted volumes unless the flags say otherwise.
+func openMetadata(path string, flags uint32) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
 	}
-	return windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	return windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|flags, 0)
 }
 
 func linkedDirectory(path string) (bool, error) {
@@ -144,13 +146,30 @@ func ProfileInUse(profile string) (bool, error) {
 	return false, windows.CloseHandle(h)
 }
 
-// Identity prevents a later retry from recycling a replacement at the same path.
+// Identity tells a directory apart from any other one at the same path, now or
+// later. On NTFS, it stays the same when the directory is moved or renamed on
+// its drive. A link has none, nor has a directory that a volume is mounted at.
 func Identity(path string) (string, error) {
-	h, err := openMetadata(path)
+	h, err := openMetadata(path, windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if err != nil {
 		return "", err
 	}
 	defer windows.CloseHandle(h)
+	return identityOf(h)
+}
+
+// TargetIdentity is the Identity of the directory that a path leads to, also
+// through a link or into a mounted volume.
+func TargetIdentity(path string) (string, error) {
+	h, err := openMetadata(path, 0)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(h)
+	return identityOf(h)
+}
+
+func identityOf(h windows.Handle) (string, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return "", err
@@ -161,10 +180,44 @@ func Identity(path string) (string, error) {
 	return fmt.Sprintf("%08x-%08x%08x-%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow, info.CreationTime.HighDateTime, info.CreationTime.LowDateTime), nil
 }
 
+// Replaced reports whether a path certainly leads to another directory than the
+// one with this identity. NTFS keeps the number of a directory for as long as it
+// exists. On other file systems only a different volume proves it. Nothing does
+// where Windows knows no volume, for example on a network share.
+func Replaced(path, identity string) bool {
+	h, err := openMetadata(path, 0)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	volume, number := volumeAndNumber(identity)
+	current, err := identityOf(h)
+	currentVolume, currentNumber := volumeAndNumber(current)
+	if err != nil || number == "" || volume == currentVolume && number == currentNumber {
+		return false
+	}
+	const volumeNameGUID = 1
+	var name, system [windows.MAX_PATH + 1]uint16
+	if _, err := windows.GetFinalPathNameByHandle(h, &name[0], uint32(len(name)), volumeNameGUID); err != nil {
+		return false
+	}
+	if err := windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, nil, &system[0], uint32(len(system))); err != nil {
+		return false
+	}
+	return volume != currentVolume || windows.UTF16ToString(system[:]) == "NTFS"
+}
+
+// volumeAndNumber leaves out the time of creation, which any program can set.
+func volumeAndNumber(identity string) (volume, number string) {
+	volume, number, _ = strings.Cut(identity, "-")
+	number, _, _ = strings.Cut(number, "-")
+	return volume, number
+}
+
 // FileProcessIdsUsingFileInformation is available for directories as well as
 // files. This only queries holders and never changes another process's handles.
 func pathUsers(path string) []string {
-	h, err := openMetadata(path)
+	h, err := openMetadata(path, windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if err != nil {
 		return nil
 	}

@@ -16,12 +16,18 @@ func (d *Desktop) gitClient() (gitrepo.Client, error) {
 	return gitrepo.Find(roots)
 }
 
+// InspectGitCheckout returns an empty checkout for a folder outside any
+// repository, which is normal for a shared folder.
 func (d *Desktop) InspectGitCheckout(path string) (gitrepo.Checkout, error) {
 	client, err := d.gitClient()
 	if err != nil {
 		return gitrepo.Checkout{}, err
 	}
-	return client.Inspect(path)
+	checkout, err := client.Inspect(path)
+	if errors.Is(err, gitrepo.ErrNoCheckout) {
+		err = nil
+	}
+	return checkout, err
 }
 
 func (d *Desktop) SaveGitFolder(id, folderID, path, remote, branch string) error {
@@ -76,29 +82,54 @@ func (ws *App) saveGitFolder(id, folderID string, binding *gitrepo.Binding) erro
 	return nil
 }
 
-func (d *Desktop) PullGitFolder(id, folderID string) (string, error) {
+// PullGitFolder reports whether the remote branch had new commits.
+func (d *Desktop) PullGitFolder(id, folderID string) (bool, error) {
 	return d.runGitFolder(id, folderID, false)
 }
 
-func (d *Desktop) PushGitFolder(id, folderID string) (string, error) {
+// PushGitFolder reports whether there were commits to send.
+func (d *Desktop) PushGitFolder(id, folderID string) (bool, error) {
 	return d.runGitFolder(id, folderID, true)
 }
 
-func (d *Desktop) runGitFolder(id, folderID string, push bool) (string, error) {
+// CancelGitFolder ends a running pull or push of this folder, which then
+// returns the error git-cancelled. A pull that already updates the files still
+// completes.
+func (d *Desktop) CancelGitFolder(id, folderID string) error {
+	binding, err := d.gitBinding(id, folderID)
+	if err == nil {
+		d.gitOperations.Cancel(binding)
+	}
+	return err
+}
+
+func (d *Desktop) gitBinding(id, folderID string) (gitrepo.Binding, error) {
 	entry, err := d.registry().Read(id)
 	if err != nil {
-		return "", err
+		return gitrepo.Binding{}, err
 	}
 	binding, bound := entry.GitFolders[folderID]
 	if _, exists := entry.Project.FolderByID(folderID); !exists || !bound {
-		return "", errors.New("이 폴더에 Git 공동 저장소를 먼저 연결하세요")
+		return gitrepo.Binding{}, errors.New("이 폴더에 Git 공동 저장소를 먼저 연결하세요")
+	}
+	return binding, nil
+}
+
+func (d *Desktop) runGitFolder(id, folderID string, push bool) (bool, error) {
+	binding, err := d.gitBinding(id, folderID)
+	if err != nil {
+		return false, err
 	}
 	if err := d.registry().CheckFolderOwnership(id, []projects.Folder{{Path: binding.Path}}); err != nil {
-		return "", err
+		return false, err
 	}
 	client, err := d.gitClient()
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return d.gitOperations.Transfer(client, binding, push)
+	changed, err := d.gitOperations.Transfer(client, binding, push)
+	if errors.Is(err, gitrepo.ErrCanceled) {
+		err = codedError{"git-cancelled", err.Error()}
+	}
+	return changed, err
 }

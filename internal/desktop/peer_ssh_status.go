@@ -22,6 +22,10 @@ func (d *Desktop) checkPeerSSH(ctx context.Context, projectID, folderID, deviceI
 	if err != nil {
 		return PeerSSHStatus{}, err
 	}
+	return host.check(ctx, folderID)
+}
+
+func (host sshPeerHost) check(ctx context.Context, folderID string) (PeerSSHStatus, error) {
 	result := PeerSSHStatus{Address: host.address, Port: host.port, PortSource: "host_setup", Login: "not_checked", PairingAdvertised: host.pairingAdvertised}
 	args, grant, pairErr := host.pairedArgs(false, false)
 	if result.Port == 0 && grant != nil {

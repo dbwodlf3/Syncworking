@@ -40,43 +40,71 @@ func isAppService(service string) bool {
 	return ok && tagPattern.MatchString(name)
 }
 
-func (p *Program) validContract() bool {
+// invalidField names the first setting that does not fit the kind of program.
+func (p *Program) invalidField() string {
 	if p.Adapter == "" {
-		return p.Device == "" && p.Actions == nil && p.ProgramFiles.valid()
+		switch {
+		case p.Device != "":
+			return "device"
+		case p.Actions != nil:
+			return "actions"
+		case !p.ProgramFiles.valid():
+			return "inputs/outputs"
+		}
+		return ""
 	}
-	if len(p.Args) != 0 || len(p.Outputs) != 0 {
-		return false
+	if len(p.Args) != 0 {
+		return "args"
+	}
+	if len(p.Outputs) != 0 {
+		return "outputs"
 	}
 	switch p.Adapter {
 	case "blender":
 		if p.Device == "" {
 			p.Device = "CPU"
 		}
-		return len(p.Inputs) == 0 && p.Actions == nil && slices.Contains([]string{"CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "METAL"}, p.Device)
+		switch {
+		case !slices.Contains([]string{"CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "METAL"}, p.Device):
+			return "device"
+		case len(p.Inputs) != 0:
+			return "inputs"
+		case p.Actions != nil:
+			return "actions"
+		}
+		return ""
 	case "actions":
-		if p.Device != "" || len(p.Actions) < 1 || len(p.Actions) > 32 {
-			return false
+		if p.Device != "" {
+			return "device"
 		}
-		outputs := map[string]string{}
-		for name, action := range p.Actions {
-			if !verbName.MatchString(name) || len(action.Args) > 64 || len(action.Outputs) > 16 {
-				return false
-			}
-			files := ProgramFiles{Inputs: p.Inputs, Outputs: action.Outputs}
-			if !files.validNames() {
-				return false
-			}
-			for _, output := range action.Outputs {
-				lower := strings.ToLower(output)
-				if previous, ok := outputs[lower]; ok && previous != output {
-					return false
-				}
-				outputs[lower] = output
-			}
-		}
-		return len(outputs) <= 16
+		return p.invalidAction()
 	}
-	return false
+	return "adapter"
+}
+
+func (p *Program) invalidAction() string {
+	if len(p.Actions) < 1 || len(p.Actions) > 32 {
+		return "actions"
+	}
+	outputs := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(p.Actions)) {
+		action := p.Actions[name]
+		files := ProgramFiles{Inputs: p.Inputs, Outputs: action.Outputs}
+		if !verbName.MatchString(name) || len(action.Args) > 64 || !files.validNames() {
+			return "actions." + name
+		}
+		for _, output := range action.Outputs {
+			lower := strings.ToLower(output)
+			if previous, ok := outputs[lower]; ok && previous != output {
+				return "actions." + name
+			}
+			outputs[lower] = output
+		}
+	}
+	if len(outputs) > 16 {
+		return "actions"
+	}
+	return ""
 }
 
 func (p *Program) appOffer(public string) *AppOffer {

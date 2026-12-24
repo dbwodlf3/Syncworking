@@ -6,7 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"net"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
@@ -22,41 +23,53 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
-const (
-	guiPort  = 8385
-	syncPort = 22001
-)
+const syncPort = 22001
 
 type syncEngine struct {
-	mu                sync.Mutex
-	root              string
-	ignoreTemplate    string
-	guiPort, syncPort int
-	apiTimeout        time.Duration
-	active            *syncSession
-	deviceName        func() string
-	nearby            *nearbyDiscovery
+	mu             sync.Mutex
+	root           string
+	ignoreTemplate string
+	syncPort       int
+	apiTimeout     time.Duration // Extends polling on slow test machines.
+	active         *syncSession
+	deviceName     func() string
+	nearby         *nearbyDiscovery
+
+	activityIndexes *activityIndexes
 }
 
 type syncSession struct {
 	key, projectID, url string
 	client              *http.Client
 	selectedBinary      string
+	apiTimeout          time.Duration
 	project             projects.Project
+	unavailable         map[string]string // Folder ID to the reason it is paused.
+	folderProblems      map[string]FolderStatus
 	role                string
 	manifestDir         string
 	port                int
 	process             *os.Process
+	started             time.Time
 	done                chan struct{}
-	exitError           error
+	stopping            atomic.Bool
+	logPath             string
 	deviceID            string
 	deviceName          func() string
 	nearby              *nearbyDiscovery
-	activityStarted     time.Time
 	pausedStartup       bool
+	held                map[string]bool // Devices to leave paused after such a start; see heldDevices.
+	absent              []string        // See profileConfig.
 	activitySeedRoots   map[string]string
 	activitySeedQueue   []activitySeedItem
+	activityProblem     string // Logged once while it lasts.
+	cleanup             activityCleanup
+	changes             changeRecords
 	handoffScans        handoffScans
+	published           sync.Map     // A *publishedFolder by folder ID.
+	blocked             sync.Map     // *blockedFiles by folder ID.
+	scanning            sync.RWMutex // See withScans.
+	settings            changedSettings
 }
 
 func escapeXML(value string) string {
@@ -70,7 +83,7 @@ func projectProfilePath(root, role, entryID string) string {
 	return filepath.Join(root, hex.EncodeToString(hash[:]))
 }
 
-func (engine *syncEngine) prepareProfile(profile string) (string, error) {
+func (engine *syncEngine) prepareProfile(profile string, guiPort int) (string, error) {
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return "", err
 	}
@@ -80,7 +93,7 @@ func (engine *syncEngine) prepareProfile(profile string) (string, error) {
 	}
 	config := filepath.Join(profile, "config.xml")
 	if _, err := os.Stat(config); os.IsNotExist(err) {
-		contents := fmt.Sprintf(xmlConfig, engine.guiPort, escapeXML(key), engine.syncPort)
+		contents := fmt.Sprintf(xmlConfig, guiPort, escapeXML(key), engine.syncPort)
 		if err := atomicfile.Replace(config, profile, []byte(contents)); err != nil {
 			return "", err
 		}
@@ -120,13 +133,13 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	}
 	executable, err := locateSyncthing(binary)
 	if err != nil {
-		return SyncStatus{}, errors.New("Syncthing 2.x를 설치한 뒤 실행 파일을 선택하세요")
+		return SyncStatus{}, err
 	}
-	entries, err := app.store.Projects()
+	catalog, err := app.store.Catalog()
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	shares := projects.SharedPaths(entries)
+	shares := catalog.SharedPaths()
 	for _, f := range folders {
 		shares = append(shares, f.Path)
 	}
@@ -134,38 +147,46 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	if !ok {
 		return SyncStatus{}, errors.New("공유 폴더 밖에 설치된 Syncthing 실행 파일을 선택하세요")
 	}
-	if engine.guiPort == 0 {
-		engine.guiPort, err = freePort("127.0.0.1", 0)
+	_, portErr := freePort("0.0.0.0", engine.syncPort)
+	if portErr != nil || listeningOnLoopback(engine.syncPort) {
+		// Versions up to 1.0.13 leave their engine behind if they are ended by force.
+		return SyncStatus{}, fmt.Errorf("프로젝트의 LAN 포트 %d번이 이미 사용 중입니다. Syncworking이 강제로 종료된 뒤라면 PC를 다시 시작하세요", engine.syncPort)
+	}
+	// Only this process uses the control address, so any free port will do.
+	guiPort, err := freePort("127.0.0.1", 0)
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	profile := projectProfilePath(engine.root, role, entryID)
+	key, err := engine.prepareProfile(profile, guiPort)
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	var shared *sharedFolders
+	if folders != nil {
+		identities, err := readFolderIdentities(profile)
 		if err != nil {
 			return SyncStatus{}, err
 		}
+		prepared := engine.prepareSharedFolders(folders, identities, nil)
+		shared = &prepared
 	}
-	if listeningOnLoopback(engine.syncPort) {
-		return SyncStatus{}, fmt.Errorf("프로젝트의 LAN 포트가 이미 사용 중입니다: %d", engine.syncPort)
-	}
-	for _, address := range []string{fmt.Sprintf("127.0.0.1:%d", engine.guiPort), fmt.Sprintf("0.0.0.0:%d", engine.syncPort)} {
-		listener, err := net.Listen("tcp4", address)
-		if err != nil {
-			return SyncStatus{}, fmt.Errorf("포트를 사용할 수 없습니다: %s", address)
-		}
-		_ = listener.Close()
-	}
-	profile := projectProfilePath(engine.root, role, entryID)
-	key, err := engine.prepareProfile(profile)
+	config, err := readProfileConfig(profile)
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	allowed, err := engine.prepareSharedFolders(folders)
+	manifestDir := filepath.Join(profile, "manifest")
+	// After a guarded start, the engine takes the folder settings only once it has
+	// created the absent directories, so open can remove them then.
+	absent := config.absent(projectID)
+	paused := len(absent) > 0 || config.stale(projectID, manifestDir, shared)
+	held, err := config.heldDevices(projectID, profile, paused)
 	if err != nil {
 		return SyncStatus{}, err
 	}
-	paused, err := staleSyncFolders(profile, projectID, allowed)
-	if err != nil {
-		return SyncStatus{}, err
-	}
-	controlURL := fmt.Sprintf("https://127.0.0.1:%d", engine.guiPort)
+	controlURL := fmt.Sprintf("https://127.0.0.1:%d", guiPort)
 	auditPath := filepath.Join(profile, activityAuditFile)
-	if err := prepareActivityAudit(auditPath); err != nil {
+	if err := prepareActivityAudit(auditPath, projectID); err != nil {
 		return SyncStatus{}, err
 	}
 	args := []string{"serve", "--home=" + profile, "--gui-address=" + controlURL,
@@ -177,44 +198,68 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	// Keep the local control key out of process listings on a shared host.
 	cmd.Env = append(os.Environ(), "STGUIAPIKEY="+key, "STMONITORED=true", "GODEBUG="+syncthingGoDebug(os.Getenv("GODEBUG")))
 	process.HideWindow(cmd)
-	logFile, err := os.OpenFile(filepath.Join(profile, "launcher.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	logPath := filepath.Join(profile, "launcher.log")
+	_ = os.Rename(logPath, logPath+".old") // It can explain why the previous run ended.
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return SyncStatus{}, err
 	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	started := time.Now()
-	if err := cmd.Start(); err != nil {
+	wait, err := process.StartOwned(cmd)
+	if err != nil {
 		_ = logFile.Close()
 		return SyncStatus{}, err
 	}
 	session := &syncSession{
-		selectedBinary:  binary,
-		activityStarted: started, pausedStartup: paused,
-		key: key, projectID: projectID, role: role, manifestDir: filepath.Join(profile, "manifest"),
-		url: controlURL, client: syncthingClient(profile, engine.apiTimeout), port: engine.syncPort, process: cmd.Process,
-		done: make(chan struct{}), deviceName: engine.localDeviceName, nearby: engine.nearby,
+		selectedBinary: binary, pausedStartup: paused, started: started, held: held, absent: absent,
+		key: key, projectID: projectID, role: role, manifestDir: manifestDir,
+		url: controlURL, client: syncthingClient(profile), apiTimeout: engine.apiTimeout, port: engine.syncPort, process: cmd.Process,
+		logPath: logPath, done: make(chan struct{}), deviceName: engine.localDeviceName, nearby: engine.nearby,
 	}
 	engine.active = session
 	go func() {
-		session.exitError = cmd.Wait()
+		err := wait()
+		if !session.stopping.Load() {
+			log.Printf("the sync engine of project %s ended: %v (its log: %s)", projectID, err, logPath)
+		}
 		session.client.CloseIdleConnections()
 		_ = logFile.Close()
 		close(session.done)
 	}()
-	status, err := session.waitUntilReady(logFile.Name())
+	status, err := session.waitUntilReady()
 	if err != nil {
 		engine.stopLocked()
-		return SyncStatus{}, err
 	}
-	return status, nil
+	session.removeCreated()
+	return status, err
 }
 
-func (session *syncSession) waitUntilReady(logPath string) (SyncStatus, error) {
-	deadline := time.Now().Add(12 * time.Second)
+// removeCreated removes the directories that the engine has created in place of
+// missing folders. An empty one would keep a person from putting the folder back.
+func (session *syncSession) removeCreated() {
+	for _, directory := range session.absent {
+		if info, err := os.Lstat(directory); err == nil && info.IsDir() {
+			_ = os.Remove(directory) // Only an empty one can be removed.
+		}
+	}
+}
+
+func (engine *syncEngine) removeCreated() {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.active != nil {
+		engine.active.removeCreated()
+	}
+}
+
+func (session *syncSession) waitUntilReady() (SyncStatus, error) {
+	// The first start creates keys and a database, which antivirus scans slow down.
+	deadline := time.Now().Add(30 * time.Second)
 	for ; time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
 		select {
 		case <-session.done:
-			return SyncStatus{}, fmt.Errorf("Syncthing이 시작 중 종료됐습니다. 로그: %s", logPath)
+			return SyncStatus{}, fmt.Errorf("Syncthing이 시작 중 종료됐습니다. 로그: %s", session.logPath)
 		default:
 		}
 		var version struct{ Version string }
@@ -243,7 +288,7 @@ func (session *syncSession) waitUntilReady(logPath string) (SyncStatus, error) {
 			return status, nil
 		}
 	}
-	return SyncStatus{}, fmt.Errorf("Syncthing 응답 시간이 초과됐습니다. 로그: %s", logPath)
+	return SyncStatus{}, fmt.Errorf("Syncthing 응답 시간이 초과됐습니다. 로그: %s", session.logPath)
 }
 
 func (engine *syncEngine) stop() {
@@ -265,7 +310,8 @@ func (engine *syncEngine) stopLocked() {
 			// in the audit log for the next start.
 			_ = session.publishActivity()
 		}
-		_ = session.api(http.MethodPost, "system/shutdown", nil, nil)
+		session.stopping.Store(true)
+		_ = session.request(pollLimit, http.MethodPost, "system/shutdown", nil, nil)
 		select {
 		case <-session.done:
 		case <-time.After(5 * time.Second):
@@ -284,9 +330,16 @@ func syncthingGoDebug(inherited string) string {
 	return "tlsmlkem=1"
 }
 
+// errEngineMissing asks the user to choose an executable. Other failures to
+// prepare the engine keep their own reason.
+var errEngineMissing = codedError{"engine-missing", "Syncthing 2.x를 설치한 뒤 실행 파일을 선택하세요"}
+
 func locateSyncthing(selected string) (string, error) {
 	if selected != "" {
-		return exec.LookPath(selected)
+		if path, err := exec.LookPath(selected); err == nil {
+			return path, nil
+		}
+		return "", errEngineMissing
 	}
 	name := "syncthing"
 	if runtime.GOOS == "windows" {
@@ -294,8 +347,10 @@ func locateSyncthing(selected string) (string, error) {
 	}
 	if app, err := os.Executable(); err == nil {
 		directory := filepath.Dir(app)
-		if binary, err := bundledSyncthing(directory); binary != "" || err != nil {
-			return binary, err
+		if binary, err := bundledSyncthing(directory); err != nil {
+			return "", fmt.Errorf("앱에 포함된 Syncthing을 준비하지 못했습니다: %w", err)
+		} else if binary != "" {
+			return binary, nil
 		}
 		directories := []string{filepath.Join(directory, "syncthing"), directory}
 		if runtime.GOOS == "darwin" {
@@ -307,5 +362,8 @@ func locateSyncthing(selected string) (string, error) {
 			}
 		}
 	}
-	return exec.LookPath(name)
+	if path, err := exec.LookPath(name); err == nil {
+		return path, nil
+	}
+	return "", errEngineMissing
 }

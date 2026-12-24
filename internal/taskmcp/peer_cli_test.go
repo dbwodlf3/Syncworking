@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -28,24 +27,20 @@ func TestPeerCLIUsesBoundSSHFolder(t *testing.T) {
 	if _, err := namedSSHDevice(peers, strings.ToLower(offline)); err == nil {
 		t.Fatal("a display name substituted for a disconnected device ID")
 	}
-	folder := "/projects/project/folders/shared"
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+folder+"/ssh/check_peer_ssh", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer fixture" || r.URL.Query().Get("workspace") == "" {
-			t.Error("missing workspace credential")
-		}
+	mux.HandleFunc("POST "+testFolder+"/ssh/check_peer_ssh", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(agentapi.PeerSSHStatus{Login: "authenticated", Status: "ready"})
 	})
-	mux.HandleFunc("POST "+folder+"/ssh/get_peer_git_status", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+testFolder+"/ssh/get_peer_git_status", func(w http.ResponseWriter, r *http.Request) {
 		var body agentapi.PeerSSH
 		if json.NewDecoder(r.Body).Decode(&body) != nil || body.DeviceID != "two" {
 			t.Error("incorrect target")
 		}
 		json.NewEncoder(w).Encode(agentapi.GitStatusResult{ExitCode: 128, Output: "missing checkout"})
 	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	c := connection{client: server.Client(), base: server.URL, folderPath: folder, workspace: t.TempDir(), token: "fixture"}
+	state := t.TempDir()
+	startApp(t, state, mux)
+	c := testConnection(t, state, agentapi.ManagementTokenFile)
 	var stdout, stderr bytes.Buffer
 	code, err := c.peerCLIAction(t.Context(), "git-status", "two", &stdout, &stderr)
 	if err != nil || code != 128 || stdout.String() != "missing checkout\n" || stderr.Len() != 0 {

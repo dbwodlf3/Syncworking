@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/gitrepo"
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 )
 
 func TestProjectFolderOwnership(t *testing.T) {
@@ -28,12 +29,10 @@ func TestProjectFolderOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{root, child, filepath.Dir(root), filepath.Join(child, "planned"), checkout,
-		filepath.Join(s.FolderRoot, subject.StorageDirectory, "unused")}
 	alias := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(root, alias); err == nil {
-		paths = append(paths, alias, filepath.Join(alias, "planned"))
-	}
+	testlink.Directory(t, alias, root)
+	paths := []string{root, child, filepath.Dir(root), filepath.Join(child, "planned"), checkout,
+		filepath.Join(s.FolderRoot, subject.StorageDirectory, "unused"), alias, filepath.Join(alias, "content"), filepath.Join(alias, "planned")}
 	for _, path := range paths {
 		for _, space := range []string{DefaultSpaceID, second.ID} {
 			if _, err := s.PrepareHostProject(space, "Second", []string{path}, nil); !errors.Is(err, ErrFolderOwned) {
@@ -44,5 +43,38 @@ func TestProjectFolderOwnership(t *testing.T) {
 	sibling := filepath.Join(filepath.Dir(root), "source-backup")
 	if _, err := s.PrepareHostProject(DefaultSpaceID, "Second", []string{sibling}, nil); err != nil {
 		t.Fatal("independent sibling rejected", err)
+	}
+}
+
+func TestOnePassLooksUpEachFolderOnce(t *testing.T) {
+	base := t.TempDir()
+	path := func(name string) string { return filepath.Join(base, name) }
+	for _, name := range []string{"used", "free"} {
+		if err := os.Mkdir(path(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testlink.Directory(t, path("link"), path("used"))
+	first, second := makeSpaceTestEntry("a", DefaultSpaceID, "First"), makeSpaceTestEntry("b", DefaultSpaceID, "Second")
+	first.Project.Folders = []Folder{{ID: first.ID + "-01", Name: "used", Path: path("used")}}
+	second.Project.Folders = []Folder{{ID: second.ID + "-01", Name: "link", Path: path("link")}}
+	catalog, s := Catalog{Projects: []Entry{first, second}}, Store{}
+	pass := s.ResolvingOnce()
+	for _, entry := range catalog.Projects {
+		if err := pass.FolderOwnership(catalog, entry); !errors.Is(err, ErrFolderOwned) {
+			t.Fatal("two projects share one directory", err)
+		}
+	}
+	if err := os.Remove(path("link")); err != nil {
+		t.Fatal(err)
+	}
+	testlink.Directory(t, path("link"), path("free"))
+	if err := pass.FolderOwnership(catalog, second); !errors.Is(err, ErrFolderOwned) {
+		t.Error("looked up a folder again during one pass", err)
+	}
+	for _, next := range []Store{s, s.ResolvingOnce()} {
+		if err := next.FolderOwnership(catalog, second); err != nil {
+			t.Error("kept a location beyond its pass", err)
+		}
 	}
 }

@@ -1,84 +1,129 @@
-import { call } from './desktop.js';
-import { locale, t } from './i18n.js';
-import { el } from './ui.js';
+import { call, errorText } from './desktop.js';
+import { t } from './i18n.js';
+import { el, fill, openDialog, setOptions, setText } from './ui.js';
 
-export function createGitFolderDialog({ perform, notice, reloadProject, refreshControls }) {
-  const gitDialog = el('git-folder-dialog');
-  let gitFolder = null;
-  let gitCheckout = null;
-  let projectID = '';
+export function createGitFolderDialog({ attempt, perform, notice }) {
+  const dialog = el('git-folder-dialog');
+  const choose = el('choose-git-checkout');
+  const save = el('save-git-folder');
+  const remote = el('git-remote');
+  const branch = el('git-remote-branch');
+  const cancel = el('cancel-git-transfer');
+  const transfers = new Set(); // Folders. A transfer goes on when the dialog is closed.
+  let entry = null;
+  let folder = null;
+  let checkout = null; // The repository in the chosen folder.
+  let latest = 0;
 
-  function updateControls(entry, busy) {
-    const binding = entry?.GitFolders?.[gitFolder?.ID];
-    const remote = el('git-remote');
-    const branch = el('git-remote-branch');
-    const ready = Boolean(gitCheckout && remote.value && branch.value.trim());
-    el('save-git-folder').disabled ||= !ready;
-    el('remove-git-folder').hidden = !binding;
-    el('git-transfer').hidden = !binding;
-    const configured = ready && binding?.Path === gitCheckout.Path && binding.Remote === remote.value &&
-      binding.RemoteBranch === branch.value.trim() && binding.LocalBranch === gitCheckout.Branch;
-    el('git-pull').disabled ||= !configured;
-    el('git-push').disabled ||= !configured;
-    remote.disabled = busy || !gitCheckout?.Remotes?.length;
-    branch.disabled = busy || !gitCheckout;
+  const binding = () => entry.GitFolders?.[folder.ID];
+  const routeOf = ({ LocalBranch, Remote, RemoteBranch }) => ({ local: LocalBranch, remote: `${Remote}/${RemoteBranch}` });
+
+  // Whether a pull changes shared files: the checkout can hold the folder, be
+  // the folder or lie in it.
+  function isShared() {
+    const [one, other] = [checkout?.Path ?? '', folder.Path].map((path) => path.replaceAll('\\', '/').replace(/\/*$/, '/').toLowerCase());
+    return Boolean(checkout) && (one.startsWith(other) || other.startsWith(one));
   }
 
-  async function inspectGitFolder(path, binding) {
-    gitCheckout = null;
-    el('git-checkout-path').value = path;
-    el('git-remote').replaceChildren();
-    el('git-remote-branch').value = '';
-    el('git-local-branch').textContent = '';
-    gitCheckout = await call('InspectGitCheckout', path);
-    el('git-checkout-path').value = gitCheckout.Path;
-    el('git-local-branch').textContent = t('gitLocalBranch', { branch: gitCheckout.Branch });
-    const remotes = gitCheckout.Remotes || [];
-    el('git-remote').replaceChildren(...remotes.map((remote) => new Option(remote, remote)));
-    if (remotes.includes(binding?.Remote)) el('git-remote').value = binding.Remote;
-    else if (remotes.includes('origin')) el('git-remote').value = 'origin';
-    el('git-remote-branch').value = binding?.RemoteBranch || gitCheckout.Branch;
-    if (!remotes.length) notice('gitNoRemotes');
+  function paint() {
+    const saved = binding();
+    const same = checkout && saved?.Path === checkout.Path && saved.LocalBranch === checkout.Branch &&
+      saved.Remote === remote.value && saved.RemoteBranch === branch.value.trim();
+    el('git-target').hidden = !checkout;
+    setText(el('git-local-branch'), checkout && t('gitLocalBranch', { branch: checkout.Branch }));
+    // Pull and push follow the saved connection, so they wait until it is on screen.
+    cancel.hidden = !transfers.has(folder.ID);
+    el('git-transfer').hidden = !same && cancel.hidden;
+    setText(el('git-difference'), saved && checkout && !same ? t('gitDifference', routeOf(saved)) : '');
+    setText(el('git-route'), saved && t('gitRoute', routeOf(saved)));
+    el('git-reach').hidden = !isShared();
+    save.hidden = !checkout || same;
+    save.disabled = !remote.value || !branch.value.trim();
+    el('remove-git-folder').hidden = !saved;
   }
 
-  function open(folder, entry) {
-    projectID = entry.ID;
-    gitFolder = folder;
-    gitCheckout = null;
-    const binding = entry.GitFolders?.[folder.ID];
-    el('git-folder-name').textContent = folder.Name;
-    gitDialog.showModal();
-    perform(() => inspectGitFolder(binding?.Path || folder.Path, binding));
+  // Shows the repository in a folder and returns whether there is one.
+  async function inspect(path) {
+    const request = ++latest;
+    const found = await call('InspectGitCheckout', path);
+    if (request !== latest) return true; // The dialog shows another folder by now.
+    checkout = found.Path ? found : null;
+    if (checkout) {
+      const saved = binding();
+      const remotes = found.Remotes ?? [];
+      setOptions(remote, remotes.map((name) => [name, name]));
+      remote.value = [saved?.Remote, 'origin', remotes[0]].find((name) => remotes.includes(name)) ?? '';
+      fill(branch, saved?.RemoteBranch ?? found.Branch);
+      if (!remotes.length) notice('gitNoRemotes');
+    }
+    el('git-checkout-path').value = found.Path;
+    paint();
+    return Boolean(checkout);
   }
 
-  el('choose-git-checkout').addEventListener('click', () => perform(async () => {
-    const path = await call('ChooseFolder', locale());
-    if (path) await inspectGitFolder(path);
+  choose.addEventListener('click', () => perform(choose, async () => {
+    const path = await call('ChooseFolder', '');
+    if (path && !await inspect(path)) notice('gitNoRepository', { error: true });
   }));
-  el('git-remote').addEventListener('change', refreshControls);
-  el('git-remote-branch').addEventListener('input', refreshControls);
+  remote.addEventListener('change', paint);
+  branch.addEventListener('input', paint);
   el('git-folder-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    perform(async () => {
-      await call('SaveGitFolder', projectID, gitFolder.ID, gitCheckout.Path,
-        el('git-remote').value, el('git-remote-branch').value);
-      await reloadProject();
+    perform(save, async () => {
+      await call('SaveGitFolder', entry.ID, folder.ID, checkout.Path, remote.value, branch.value.trim());
       notice('gitSaved');
     });
   });
-  el('remove-git-folder').addEventListener('click', () => perform(async () => {
-    await call('RemoveGitFolder', projectID, gitFolder.ID);
-    await reloadProject();
+  el('remove-git-folder').addEventListener('click', ({ currentTarget }) => perform(currentTarget, async () => {
+    await call('RemoveGitFolder', entry.ID, folder.ID);
     notice('gitDisconnected');
   }));
-  for (const [id, method, done] of [['git-pull', 'PullGitFolder', 'gitPulled'], ['git-push', 'PushGitFolder', 'gitPushed']]) {
-    el(id).addEventListener('click', () => perform(async () => {
-      notice('gitWorking');
-      await call(method, projectID, gitFolder.ID);
-      notice(done);
-    }));
-  }
-  gitDialog.addEventListener('close', () => notice());
 
-  return { open, updateControls };
+  // The result names the folder once the dialog no longer shows it.
+  function transfer(control, method, done) {
+    const project = entry.ID;
+    const { ID: id, Name: name } = folder;
+    const tell = (key, options) => notice(key, { ...options, prefix: dialog.open && folder.ID === id ? '' : name });
+    perform(control, async () => {
+      transfers.add(id);
+      paint();
+      try {
+        const changed = await call(method, project, id);
+        tell(changed ? done : 'gitUpToDate');
+      } catch (error) {
+        tell('', { message: errorText(error), error: error?.cause?.code !== 'git-cancelled' });
+      } finally {
+        transfers.delete(id);
+        paint();
+      }
+    });
+  }
+  el('git-pull').addEventListener('click', ({ currentTarget }) => transfer(currentTarget, 'PullGitFolder', 'gitPulled'));
+  el('git-push').addEventListener('click', ({ currentTarget }) => transfer(currentTarget, 'PushGitFolder', 'gitPushed'));
+  cancel.addEventListener('click', () => attempt(() => call('CancelGitFolder', entry.ID, folder.ID)));
+
+  return {
+    open(item) {
+      ({ entry, folder } = item);
+      checkout = null;
+      for (const control of dialog.querySelectorAll('[data-changes]')) control.dataset.changes = 'git/' + folder.ID;
+      setText(el('git-folder-name'), folder.Name);
+      const saved = binding()?.Path ?? '';
+      el('git-checkout-path').value = saved;
+      paint();
+      openDialog(dialog);
+      attempt(async () => {
+        // The shared folder itself is only a guess. It is usually no checkout.
+        if (await inspect(saved || folder.Path) || !saved) return;
+        el('git-checkout-path').value = saved;
+        notice('gitCheckoutMissing', { error: true });
+      });
+    },
+    render({ catalog }) {
+      const saved = dialog.open && catalog?.Projects?.find(({ ID }) => ID === entry.ID);
+      if (!saved) return;
+      entry = saved;
+      paint();
+    },
+  };
 }

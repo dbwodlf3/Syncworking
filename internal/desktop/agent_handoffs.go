@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path/filepath"
-	"strings"
+	"slices"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 )
@@ -17,37 +17,40 @@ func (d *Desktop) registerHandoffRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(handoffs+handoff.AdvertiseWorkerTool, handoffEndpoint(d, (*handoff.Session).Advertise))
 	mux.HandleFunc(handoffs+handoff.ListWorkersTool, handoffEndpoint(d, (*handoff.Session).ListWorkers))
 	mux.HandleFunc(handoffs+handoff.RequestHandoffTool, handoffEndpoint(d, (*handoff.Session).Request))
-	mux.HandleFunc(handoffs+handoff.ListHandoffsTool, handoffEndpoint(d, (*handoff.Session).List))
+	mux.HandleFunc(handoffs+handoff.ListHandoffsTool, handoffEndpoint(d, listFolderHandoffs))
 	mux.HandleFunc(handoffs+handoff.GetHandoffTool, handoffEndpoint(d, (*handoff.Session).Lookup))
 	mux.HandleFunc(handoffs+handoff.ReportHandoffTool, handoffEndpoint(d, (*handoff.Session).Report))
 	mux.HandleFunc(handoffs+handoff.ReplyHandoffTool, handoffEndpoint(d, (*handoff.Session).Reply))
+	mux.HandleFunc(handoffs+handoff.CancelHandoffTool, handoffEndpoint(d, (*handoff.Session).Cancel))
 	mux.HandleFunc(handoffs+handoff.OpenAppTool, handoffEndpoint(d, (*handoff.Session).OpenApp))
 	mux.HandleFunc(handoffs+handoff.RunAppTool, handoffEndpoint(d, (*handoff.Session).RunApp))
 	mux.HandleFunc(handoffs+handoff.GetAppTool, handoffEndpoint(d, (*handoff.Session).GetApp))
 	mux.HandleFunc(handoffs+handoff.StopAppTool, handoffEndpoint(d, (*handoff.Session).StopApp))
 }
 
+// listFolderHandoffs shows open requests first, like the other lists for agents.
+func listFolderHandoffs(s *handoff.Session, ctx context.Context, in agentapi.HandoffFilter) (agentapi.HandoffList, error) {
+	var page agentapi.HandoffList
+	list, err := s.List(ctx, in.Filter)
+	if err != nil {
+		return page, err
+	}
+	slices.SortStableFunc(list.Handoffs, func(a, b handoff.Summary) int { return openFirst(finishedHandoff(a), finishedHandoff(b)) })
+	var ok bool
+	if page.Handoffs, page.ListRange, ok = agentapi.Page(list.Handoffs, in.ListPage); !ok {
+		return page, &handoff.Rejection{Kind: handoff.Invalid, Message: errListRange.Error()}
+	}
+	return page, nil
+}
+
 func (d *Desktop) handoffSession(ws *taskWorkspace) *handoff.Session {
 	manifestDir := d.projectManifestDir(ws.entry)
 	catalog := handoff.OpenCatalog(manifestDir, ws.folder.ID)
-	session := catalog.Bind(ws.folder.Path, ws.relative, &d.agentMu, d.activityDeviceName, func() bool {
-		current, problem := d.resolveTaskWorkspace(ws.workingDir)
-		return problem == nil && current.entry.ID == ws.entry.ID && current.folder.ID == ws.folder.ID &&
-			current.folder.Path == ws.folder.Path && current.relative == ws.relative
-	})
+	session := catalog.Bind(ws.folder.Path, ws.relative, &d.agentMu, d.activityDeviceName, func() error { return d.stillShared(ws) })
 	session.SharedPaths = d.registeredProgramRoots
-	workerEngine := func() *syncEngine {
-		app := d.supervisedGuest
-		if app == nil {
-			app = d.lookup(ws.entry.ID)
-		}
-		if app == nil {
-			return nil
-		}
-		return app.engine
-	}
+	session.State = d.stateDir
 	session.LocalDeviceID = func() string {
-		engine := workerEngine()
+		engine := d.projectEngine(ws.entry.ID)
 		if engine == nil {
 			return ""
 		}
@@ -59,7 +62,7 @@ func (d *Desktop) handoffSession(ws *taskWorkspace) *handoff.Session {
 		return ""
 	}
 	session.ConnectedDevices = func() (map[string]bool, error) {
-		engine := workerEngine()
+		engine := d.projectEngine(ws.entry.ID)
 		if engine == nil {
 			return nil, nil
 		}
@@ -86,6 +89,8 @@ func (d *Desktop) handoffSession(ws *taskWorkspace) *handoff.Session {
 		folderID := ws.folder.ID
 		if root == manifestDir {
 			folderID = ws.entry.Project.ID + "-manifest"
+		} else if engine.replaced(ws.folder) {
+			return
 		}
 		engine.scanHandoff(folderID, relative)
 	}
@@ -111,7 +116,7 @@ func handoffEndpoint[In, Out any](d *Desktop, handle func(*handoff.Session, cont
 		if err != nil {
 			var problem *handoff.Rejection
 			if errors.As(err, &problem) {
-				writeAgentJSON(w, handoffStatus(problem.Kind), map[string]string{"error": "handoff_rejected", "message": problem.Message})
+				writeAgentRefusal(w, handoffStatus(problem.Kind), "handoff_rejected", problem.Message)
 			} else {
 				writeAgentError(w, http.StatusInternalServerError, "handoff_store_unavailable")
 			}
@@ -137,59 +142,45 @@ func handoffStatus(kind handoff.RejectionKind) int {
 }
 
 func (d *Desktop) agentProjectHandoffs(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := d.agentProjectEntry(w, id); !ok {
+	entry, ok := d.agentProjectEntry(w, r.PathValue("id"))
+	if !ok {
 		return
 	}
-	rows, err := d.ProjectHandoffs(id)
+	rows, err := d.projectHandoffs(entry)
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "handoff_store_unavailable")
 		return
 	}
-	writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": id, "handoffs": rows})
+	writeListPage(w, r, entry.ID, "handoffs", rows)
 }
 
-// ProjectHandoffs supplies the selected desktop project's read-only task list.
-// It reads synced metadata without opening or hashing any artifacts.
-func (d *Desktop) ProjectHandoffs(id string) ([]handoff.Summary, error) {
-	entry, err := d.registry().Read(id)
-	if err != nil {
-		return nil, err
-	}
-	result := []handoff.Summary{}
-	directory := d.projectManifestDir(entry)
-	for _, folder := range entry.Project.Folders {
-		if !filepath.IsAbs(folder.Path) {
-			continue
-		}
-		catalog := handoff.OpenCatalog(directory, folder.ID)
-		list, err := catalog.List(context.Background(), handoff.Filter{})
-		if err != nil {
-			return nil, err
-		}
-		for i := range list.Handoffs {
-			row := &list.Handoffs[i]
-			if strings.HasPrefix(row.Service, "app.") && !row.AppStopping && row.Status != "completed" && row.Status != "declined" && catalog.CanStopApp(row.ID) {
-				row.StopFolder = folder.ID
-			}
-		}
-		result = append(result, list.Handoffs...)
-	}
-	return result, nil
-}
-
-func (d *Desktop) StopProjectAppSession(projectID, folderID, sessionID string) error {
+// CancelAgentHandoff ends a request, for the PC that sent it or the one that
+// runs it. A running program or app session ends with its helpers.
+func (d *Desktop) CancelAgentHandoff(projectID, folderID, requestID string) error {
 	entry, err := d.registry().Read(projectID)
 	if err != nil {
 		return err
 	}
 	folder, ok := entry.Project.FolderByID(folderID)
 	if !ok {
-		return errors.New("the shared folder is unavailable")
+		return errors.New("현재 프로젝트의 공유 폴더를 선택하세요")
 	}
 	ws, problem := d.resolveTaskWorkspace(folder.Path)
 	if problem != nil || ws.entry.ID != projectID || ws.folder.ID != folderID {
-		return errors.New("the shared folder registration changed")
+		return errors.New("폴더를 찾을 수 없습니다. 드라이브 연결과 경로를 확인하세요")
 	}
-	return d.handoffSession(ws).StopLocalApp(sessionID)
+	err = d.handoffSession(ws).CancelLocal(requestID)
+	var rejection *handoff.Rejection
+	if !errors.As(err, &rejection) {
+		return err
+	}
+	if rejection.Kind == handoff.Missing {
+		return errors.New("요청을 찾을 수 없습니다. 목록을 새로 고치세요")
+	}
+	return errors.New("이 PC에서는 이 요청을 취소할 수 없습니다. 요청한 PC나 실행 중인 PC에서 취소하세요")
+}
+
+// StopProjectAppSession is the older name for ending an app session.
+func (d *Desktop) StopProjectAppSession(projectID, folderID, sessionID string) error {
+	return d.CancelAgentHandoff(projectID, folderID, sessionID)
 }

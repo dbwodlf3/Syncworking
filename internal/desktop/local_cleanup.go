@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -9,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 	"github.com/dbwodlf3/Syncworking/internal/recycle"
 )
 
@@ -20,8 +23,8 @@ import (
 type LocalCopy struct{ Path, Identity string }
 
 var errCopyChanged = errors.New("로컬 폴더가 변경되었습니다. 폴더를 다시 선택하세요")
-var errCopyActive = errors.New("이 폴더를 사용하는 SyncWorking 프로젝트의 연결을 먼저 해제하세요")
-var errOtherInstance = errors.New("다른 SyncWorking 창에서 이 프로젝트의 동기화를 먼저 중지하세요")
+var errCopyActive = errors.New("이 폴더를 사용하는 Syncworking 프로젝트의 연결을 먼저 해제하세요")
+var errOtherInstance = errors.New("다른 Syncworking 창에서 이 프로젝트의 동기화를 먼저 중지하세요")
 
 func (d *Desktop) copyAt(relative string) (LocalCopy, error) {
 	path, err := recycle.ProjectPath(d.joinRoot, relative)
@@ -60,6 +63,10 @@ func (d *Desktop) checkCopyProfiles(path string, needHistory bool) (bool, error)
 	if err != nil {
 		return false, err
 	}
+	physical, err := realpath.Resolve(path)
+	if err != nil {
+		return false, err
+	}
 	known := make(map[string]bool)
 	for _, dir := range dirs {
 		if !dir.IsDir() || len(dir.Name()) != sha256.Size*2 {
@@ -73,14 +80,14 @@ func (d *Desktop) checkCopyProfiles(path string, needHistory bool) (bool, error)
 		if !active && !needHistory {
 			continue
 		}
-		folders, err := readProfileFolders(profile)
+		config, err := readProfileConfig(profile)
 		if err != nil {
 			if active {
 				return false, err
 			}
 			continue
 		}
-		for _, f := range folders {
+		for _, f := range config.Folders {
 			if !filepath.IsAbs(f.Path) {
 				if active {
 					return false, errCopyActive
@@ -89,13 +96,11 @@ func (d *Desktop) checkCopyProfiles(path string, needHistory bool) (bool, error)
 			}
 			location := filepath.Clean(f.Path)
 			if active {
-				physical, err := filepath.EvalSymlinks(location)
-				if err == nil {
-					location = physical
-				} else if !os.IsNotExist(err) {
+				used, err := projects.ResolveFolderPath(location)
+				if err != nil {
 					return false, err
 				}
-				if projects.FoldersOverlap(path, location) {
+				if projects.FoldersOverlap(physical, used) {
 					return false, errCopyActive
 				}
 			}
@@ -126,9 +131,17 @@ func (d *Desktop) previewDetachedCopy(path string) (LocalCopy, error) {
 	if !recycle.Supported || !filepath.IsAbs(path) {
 		return LocalCopy{}, errors.New("프로젝트 저장 폴더를 선택하세요")
 	}
+	// A person can choose the folder through a linked home directory. The copy
+	// that was offered already has the resolved path.
 	relative, err := filepath.Rel(d.joinRoot, path)
-	if err != nil {
-		return LocalCopy{}, err
+	if err != nil || !filepath.IsLocal(relative) {
+		root, err := realpath.ResolveKeepingDrive(d.joinRoot)
+		if err != nil {
+			return LocalCopy{}, err
+		}
+		if relative, err = filepath.Rel(root, path); err != nil {
+			return LocalCopy{}, err
+		}
 	}
 	copy, err := d.copyAt(relative)
 	if err != nil {
@@ -165,6 +178,10 @@ func (d *Desktop) previewDetachedCopy(path string) (LocalCopy, error) {
 }
 
 func (d *Desktop) RecycleLocalCopy(confirmed LocalCopy) (recycle.Result, error) {
+	// Client settings leave the folder first. Their setup can hold it open.
+	if monitor := d.connections(); monitor != nil {
+		monitor.scan(context.Background(), time.Now())
+	}
 	store := d.registry()
 	release, err := store.LockFolderChanges()
 	if err != nil {

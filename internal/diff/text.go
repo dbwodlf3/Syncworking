@@ -7,13 +7,12 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
-
-	"github.com/pmezard/go-difflib/difflib"
 )
 
 const (
 	MaxTextBytes = 512 * 1024
 	maxLines     = 4000
+	contextLines = 3 // Shown before and after a change.
 )
 
 type Preview struct {
@@ -120,9 +119,7 @@ func compareText(original, copyText string) Comparison {
 		return Comparison{Mode: "large"}
 	}
 	left, right := strings.Split(original, "\n"), strings.Split(copyText, "\n")
-	// Keep only the displayed context around the changed span. Otherwise the
-	// matcher's frequent-line heuristic can mark a long repeated suffix as edited.
-	const contextLines = 3
+	// Align only the changed span and its context.
 	n := min(len(left), len(right))
 	start, end := 0, 0
 	for start < n && left[start] == right[start] {
@@ -132,26 +129,62 @@ func compareText(original, copyText string) Comparison {
 		end++
 	}
 	start, end = max(0, start-contextLines), max(0, end-contextLines)
-	left, right = left[start:len(left)-end], right[start:len(right)-end]
-	comparison := Comparison{Mode: "diff"}
-	matcher := difflib.NewMatcher(left, right)
-	for _, group := range matcher.GetGroupedOpCodes(contextLines) {
-		var lines []Line
-		for _, op := range group {
-			if op.Tag == 'e' {
-				for i := op.I1; i < op.I2; i++ {
-					lines = append(lines, Line{start + i + 1, start + op.J1 + i - op.I1 + 1, "context", left[i]})
-				}
-				continue
-			}
-			for i := op.I1; i < op.I2; i++ {
-				lines = append(lines, Line{start + i + 1, 0, "original", left[i]})
-			}
-			for j := op.J1; j < op.J2; j++ {
-				lines = append(lines, Line{0, start + j + 1, "copy", right[j]})
+	lines := align(left[start:len(left)-end], right[start:len(right)-end], start)
+	return Comparison{Mode: "diff", Hunks: hunks(lines)}
+}
+
+// align keeps as many lines as possible as context, in the order of both sides.
+func align(left, right []string, start int) []Line {
+	// For each pair of positions, the most lines that the rest of both sides
+	// can have in common.
+	width := len(right) + 1
+	common := make([]uint16, (len(left)+1)*width)
+	for i := len(left) - 1; i >= 0; i-- {
+		for j := len(right) - 1; j >= 0; j-- {
+			if at := i*width + j; left[i] == right[j] {
+				common[at] = common[at+width+1] + 1
+			} else {
+				common[at] = max(common[at+width], common[at+1])
 			}
 		}
-		comparison.Hunks = append(comparison.Hunks, lines)
 	}
-	return comparison
+	// Repeated lines can leave a choice. Then the sides take turns, so that an
+	// edited line stays next to its replacement.
+	var lines, removed, added []Line
+	for i, j := 0, 0; i < len(left) || j < len(right); {
+		at := i*width + j
+		switch {
+		case i < len(left) && j < len(right) && left[i] == right[j]:
+			lines = append(append(lines, removed...), added...)
+			lines = append(lines, Line{start + i + 1, start + j + 1, "context", left[i]})
+			removed, added = removed[:0], added[:0]
+			i, j = i+1, j+1
+		case i < len(left) && (j == len(right) || common[at+width] > common[at+1] ||
+			common[at+width] == common[at+1] && len(removed) <= len(added)):
+			removed = append(removed, Line{start + i + 1, 0, "original", left[i]})
+			i++
+		default:
+			added = append(added, Line{0, start + j + 1, "copy", right[j]})
+			j++
+		}
+	}
+	return append(append(lines, removed...), added...)
+}
+
+// hunks leaves out what lies between distant changes. The given lines start
+// and end near a change.
+func hunks(lines []Line) [][]Line {
+	var hunks [][]Line
+	start, end := 0, 0
+	for i, line := range lines {
+		if line.Kind == "context" {
+			continue
+		}
+		if i-contextLines > end {
+			hunks = append(hunks, lines[start:end])
+			start = i - contextLines
+		}
+		end = min(len(lines), i+contextLines+1)
+	}
+	return append(hunks, lines[start:end])
 }

@@ -43,8 +43,8 @@ func ServerTLS(dir string) (*tls.Config, error) {
 			}
 		}
 	}
-	if identity.Leaf == nil || time.Until(identity.Leaf.NotAfter) < 24*time.Hour {
-		cert, err := newLocalIdentity()
+	if identity.Leaf == nil || time.Now().Before(identity.Leaf.NotBefore) || time.Until(identity.Leaf.NotAfter) < 24*time.Hour {
+		cert, err := newLocalIdentity(time.Now())
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +66,7 @@ func ServerTLS(dir string) (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{identity}, MinVersion: tls.VersionTLS13}, nil
 }
 
-func newLocalIdentity() ([]byte, error) {
+func newLocalIdentity(now time.Time) ([]byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -75,10 +75,11 @@ func newLocalIdentity() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	// Clients trust this one certificate, not its dates. Allow for a clock that
+	// is corrected after the first start.
 	template := &x509.Certificate{
 		SerialNumber: serial, Subject: pkix.Name{CommonName: "Syncworking local API"},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(5, 0, 0),
+		NotBefore: now.AddDate(-1, 0, 0), NotAfter: now.AddDate(5, 0, 0),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, BasicConstraintsValid: true,
 	}

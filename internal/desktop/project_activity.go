@@ -1,13 +1,15 @@
 package desktop
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
+	"log"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +46,9 @@ func (d *Desktop) activityDeviceName() string {
 		d.nearby.mu.Unlock()
 		return name
 	}
+	if d.supervisedGuest != nil {
+		return d.supervisedGuest.engine.localDeviceName() // The other PCs find its work by this name.
+	}
 	name, _ := os.Hostname()
 	return name
 }
@@ -66,91 +71,173 @@ func (file ActivityFile) valid(projectID string) bool {
 	return projects.ValidFolderID(projectID, file.FolderID) && !file.Time.IsZero() && validActivityPath(file.Path)
 }
 
-func (d *Desktop) ProjectActivity(id string, days int) ([]ProjectContributor, error) {
-	directory, projectID, since, err := d.activityQuery(id, days)
-	if err != nil {
-		return nil, err
-	}
-	return readProjectActivity(directory, projectID, since)
-}
-
 func validActivityDays(days int) bool {
 	return days == 0 || days == 7 || days == 30
 }
 
-func (d *Desktop) activityQuery(id string, days int) (string, string, time.Time, error) {
-	if !validActivityDays(days) {
-		return "", "", time.Time{}, errors.New("파일 활동 기간을 확인하세요")
-	}
+type activitySource struct {
+	directory, projectID string
+	folders              []string // IDs of the folders that belong to the project now.
+}
+
+func (d *Desktop) activitySource(id string) (activitySource, error) {
 	entry, err := d.registry().Read(id)
 	if err != nil {
-		return "", "", time.Time{}, err
+		return activitySource{}, err
 	}
-	var since time.Time
-	if days != 0 {
-		since = time.Now().AddDate(0, 0, -days)
+	source := activitySource{directory: d.projectManifestDir(entry), projectID: entry.Project.ID, folders: []string{}}
+	for _, folder := range entry.Project.Folders {
+		source.folders = append(source.folders, folder.ID)
 	}
-	return d.projectManifestDir(entry), entry.Project.ID, since, nil
+	return source, nil
 }
 
-func visitProjectActivity(manifestDir, projectID, deviceID string, since time.Time, visit func(string, string, ActivityFile)) error {
-	entries, err := os.ReadDir(manifestDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(manifestDir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		match := activityBatchName.FindStringSubmatch(entry.Name())
-		if match == nil || !entry.Type().IsRegular() || (deviceID != "" && match[1] != deviceID) {
-			continue
-		}
-		batch, err := readActivityBatch(root, projectID, entry.Name(), match[1])
-		if err != nil {
-			return err
-		}
-		for _, change := range batch.Files {
-			if !change.Time.Before(since) {
-				visit(batch.DeviceID, batch.Name, change)
-			}
-		}
-	}
-	return nil
+// While Indexing is set, a report lacks recent changes, or all of them at first.
+// Each further request indexes some more of the history.
+type ProjectActivityReport struct {
+	Contributors []ProjectContributor
+	Indexing     bool
 }
 
-func readActivityBatch(root *os.Root, projectID, name, device string) (ProjectContributor, error) {
-	var empty ProjectContributor
-	f, info, err := atomicfile.OpenRegular(root, name)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
-		return empty, nil
+func (d *Desktop) ProjectActivity(id string, days int) (ProjectActivityReport, error) {
+	report := ProjectActivityReport{Contributors: []ProjectContributor{}}
+	source, err := d.activitySource(id)
+	if err != nil {
+		return report, err
+	}
+	changes, indexing, err := d.readActivity(source, activityPage{days: days, limit: -1})
+	report.Indexing = indexing
+	people := make(map[string]int)
+	signed := make(map[string]bool)
+	for _, change := range changes {
+		index, known := people[change.DeviceID]
+		if !known {
+			index = len(report.Contributors)
+			people[change.DeviceID] = index
+			report.Contributors = append(report.Contributors, ProjectContributor{DeviceID: change.DeviceID})
+		}
+		person := &report.Contributors[index]
+		person.Files = append(person.Files, ActivityFile(change.agentFileChange))
+		// The newest name counts, but any member can write an unsigned report.
+		if change.AuthorVerified && !signed[change.DeviceID] {
+			signed[change.DeviceID], person.Name = true, ""
+		}
+		if person.Name == "" && change.AuthorVerified == signed[change.DeviceID] {
+			person.Name = change.Device
+		}
+	}
+	slices.SortFunc(report.Contributors, func(a, b ProjectContributor) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.DeviceID, b.DeviceID))
+	})
+	return report, err
+}
+
+// RecentChange is the last recorded change that a device made to a file.
+type RecentChange struct {
+	ActivityFile
+	DeviceID, Device string
+}
+
+type RecentChangesReport struct {
+	Changes  []RecentChange
+	Indexing bool
+}
+
+// RecentChanges lists the newest changes of the last week. The project page asks
+// for them again and again, so they come without the rest of the history.
+func (d *Desktop) RecentChanges(id string, limit int) (RecentChangesReport, error) {
+	report := RecentChangesReport{Changes: []RecentChange{}}
+	source, err := d.activitySource(id)
+	if err != nil {
+		return report, err
+	}
+	changes, indexing, err := d.readActivity(source, activityPage{days: 7, limit: min(max(limit, 0), 100)})
+	report.Indexing = indexing
+	for _, change := range changes {
+		// The list of the devices shows their present names too.
+		name := cmp.Or(recordedDeviceName(source.directory, change.DeviceID), change.Device)
+		report.Changes = append(report.Changes, RecentChange{ActivityFile(change.agentFileChange), change.DeviceID, name})
+	}
+	return report, err
+}
+
+// FileHistory lists the recorded changes of one file, the newest first.
+type FileHistory struct {
+	Versions []ActivityFile
+	Indexing bool
+}
+
+func (d *Desktop) ProjectFileHistory(id, deviceID, folderID, name string, days int) (FileHistory, error) {
+	history := FileHistory{Versions: []ActivityFile{}}
+	source, err := d.activitySource(id)
+	if err != nil {
+		return history, err
+	}
+	target := fileHistoryTarget{deviceID: deviceID, folderID: folderID, path: name}
+	if !target.validFor(source.projectID) {
+		return history, errActivityVersion
+	}
+	changes, indexing, err := d.readActivity(source, activityPage{days: days, limit: -1, history: &target})
+	history.Indexing = indexing
+	for _, change := range changes {
+		history.Versions = append(history.Versions, ActivityFile(change.agentFileChange))
+	}
+	return history, err
+}
+
+// readActivity serves the window. It waits its turn while an agent is reading the
+// same history, and has the window ask again if that takes long.
+func (d *Desktop) readActivity(source activitySource, page activityPage) (changes []agentDeviceChange, indexing bool, err error) {
+	if !validActivityDays(page.days) {
+		return nil, false, errors.New("파일 활동 기간을 확인하세요")
+	}
+	result, err := d.queryActivity(context.Background(), source, page)
+	for until := time.Now().Add(5 * time.Second); errors.Is(err, errActivityBusy); {
+		if time.Now().After(until) {
+			return nil, true, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+		result, err = d.queryActivity(context.Background(), source, page)
+	}
+	changes = make([]agentDeviceChange, len(result.changes))
+	for i, body := range result.changes {
+		err = errors.Join(err, json.Unmarshal(body, &changes[i]))
 	}
 	if err != nil {
-		return empty, err
+		log.Printf("reading the file activity of project %s: %v", source.projectID, err)
+		return nil, false, errors.New("파일 활동을 불러오지 못했습니다. 잠시 후 다시 시도하세요")
 	}
-	defer f.Close()
-	if info.Size() > activityBatchLimit {
-		return empty, nil
+	return changes, !result.current, nil
+}
+
+// loadActivityBatch returns a batch as its author signed it, or an empty one if it
+// cannot be used.
+func loadActivityBatch(root *os.Root, projectID, name string) (batch activityBatch, verified bool, err error) {
+	match := activityBatchName.FindStringSubmatch(name)
+	if match == nil {
+		return batch, false, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(f, activityBatchLimit+1))
-	if err != nil || len(data) > activityBatchLimit {
-		return empty, err
+	data, _, err := atomicfile.ReadRegularAt(root, name, activityBatchLimit)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrInvalid) || errors.Is(err, atomicfile.ErrTooLarge) {
+		return batch, false, nil
 	}
-	var batch activityBatch
-	if json.Unmarshal(data, &batch) != nil || batch.DeviceID != device || len(batch.Files) > activityBatchSize {
-		return empty, nil
+	if err != nil {
+		return batch, false, err
+	}
+	if json.Unmarshal(data, &batch) != nil || batch.DeviceID != match[1] {
+		return activityBatch{}, false, nil
 	}
 	verified, ok := batch.verify(projectID, name)
 	if !ok {
-		return empty, nil
+		return activityBatch{}, false, nil
+	}
+	return batch, verified, nil
+}
+
+func readActivityBatch(root *os.Root, projectID, name string) (ProjectContributor, error) {
+	batch, verified, err := loadActivityBatch(root, projectID, name)
+	if err != nil {
+		return ProjectContributor{}, err
 	}
 	files := batch.Files[:0]
 	for _, change := range batch.Files {
@@ -179,64 +266,4 @@ func readActivityBatch(root *os.Root, projectID, name, device string) (ProjectCo
 	}
 	batch.Files = files
 	return batch.ProjectContributor, nil
-}
-
-func readProjectActivity(manifestDir, projectID string, since time.Time) ([]ProjectContributor, error) {
-	type fileKey struct{ folder, path string }
-	type contributor struct {
-		name         string
-		verifiedName bool
-		namedAt      time.Time
-		files        map[fileKey]ActivityFile
-	}
-	contributors := make(map[string]*contributor)
-	err := visitProjectActivity(manifestDir, projectID, "", since, func(id, name string, change ActivityFile) {
-		person := contributors[id]
-		if person == nil {
-			person = &contributor{files: make(map[fileKey]ActivityFile)}
-			contributors[id] = person
-		}
-		if change.AuthorVerified && !person.verifiedName {
-			person.name, person.namedAt, person.verifiedName = "", time.Time{}, true
-		}
-		if projects.ValidLabel(name) && person.verifiedName == change.AuthorVerified && change.Time.After(person.namedAt) {
-			person.name, person.namedAt = name, change.Time
-		}
-		key := fileKey{change.FolderID, change.Path}
-		if previous, ok := person.files[key]; !ok || (!previous.AuthorVerified && change.AuthorVerified) ||
-			(previous.AuthorVerified == change.AuthorVerified && change.Time.After(previous.Time)) {
-			person.files[key] = change
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]ProjectContributor, 0, len(contributors))
-	for device, person := range contributors {
-		item := ProjectContributor{DeviceID: device, Name: person.name, Files: make([]ActivityFile, 0, len(person.files))}
-		for _, file := range person.files {
-			item.Files = append(item.Files, file)
-		}
-		sort.Slice(item.Files, func(i, j int) bool {
-			left, right := item.Files[i], item.Files[j]
-			if !left.Time.Equal(right.Time) {
-				return left.Time.After(right.Time)
-			}
-			if left.Folder != right.Folder {
-				return left.Folder < right.Folder
-			}
-			if left.Path != right.Path {
-				return left.Path < right.Path
-			}
-			return left.FolderID < right.FolderID
-		})
-		result = append(result, item)
-	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].Name != result[j].Name {
-			return result[i].Name < result[j].Name
-		}
-		return result[i].DeviceID < result[j].DeviceID
-	})
-	return result, nil
 }

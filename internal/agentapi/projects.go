@@ -1,7 +1,11 @@
 // Package agentapi defines project request bodies shared by HTTP and MCP.
 package agentapi
 
-import "github.com/dbwodlf3/Syncworking/internal/hostload"
+import (
+	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/hostload"
+)
 
 type CreateSpace struct {
 	Name string `json:"name" jsonschema:"Unique name for a project space on this computer."`
@@ -103,18 +107,25 @@ type Admission struct {
 }
 
 type Versions struct {
-	Before string `json:"before" jsonschema:"Recorded before hash from file history."`
-	After  string `json:"after" jsonschema:"Recorded after hash from file history."`
+	Before string `json:"before" jsonschema:"Version ID in the before field of file history. It is not the file's SHA-256."`
+	After  string `json:"after" jsonschema:"Version ID in the after field of file history. It is not the file's SHA-256."`
 }
 
 type ConflictPair struct {
 	Original string `json:"original" jsonschema:"Original path exactly as listed by this connection."`
 	Copy     string `json:"copy" jsonschema:"Copy path listed alongside this original."`
+
+	OriginalMissing bool `json:"original_missing,omitempty" jsonschema:"There is no file at the original path, for example because its deletion won over an edit. The copy can hold the only version, so ask the user before you delete it."`
 }
 
 type FileComparison struct {
 	Mode  string       `json:"mode"`
 	Hunks [][]DiffLine `json:"hunks"`
+
+	// These tell the two versions of a conflict apart.
+	OriginalSavedAt time.Time `json:"original_saved_at,omitzero"`
+	CopySavedAt     time.Time `json:"copy_saved_at,omitzero"`
+	ReplacedBy      string    `json:"replaced_by,omitempty" jsonschema:"The PC whose version took the original path when the copy was made. The device ID in the name of the copy is its own."`
 }
 
 type DiffLine struct {

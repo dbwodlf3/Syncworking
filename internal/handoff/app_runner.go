@@ -3,8 +3,8 @@ package handoff
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,22 +43,21 @@ func (s *Session) cancelPendingAppStep(key string, job Job, cause error) error {
 func (s *Session) watchApp(ctx context.Context, cancel context.CancelCauseFunc, p *Program, job Job, steps chan<- Job) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	checked := time.Now()
 	seen := job.App.Sequence
 	unreadable := 0
-	for {
+	for n := 1; ; n++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		if !s.stillBound() {
-			cancel(errors.New("The receiver unregistered this shared folder."))
+		if n%10 == 0 && errors.Is(s.checkOffered(p), programWithdrawn) {
+			cancel(programWithdrawn)
 			return
 		}
 		r, err := s.job(job.ID)
 		if err == nil && (!s.validAppRequest(r) || !sameAppSession(job, r.Value)) {
-			cancel(errors.New("The session's signed request changed unexpectedly."))
+			cancel(controlsChanged)
 			return
 		}
 		var stopping bool
@@ -72,26 +71,19 @@ func (s *Session) watchApp(ctx context.Context, cancel context.CancelCauseFunc, 
 			if unreadable < 4 {
 				continue
 			}
-			cancel(errors.New("The receiver could not read the session controls."))
+			cancel(controlsUnreadable)
 			return
 		}
 		unreadable = 0
 		if stopping {
-			cancel(errAppStopped)
+			cancel(appStopped)
 			return
-		}
-		if time.Since(checked) >= 5*time.Second {
-			if !s.programOffered(p) {
-				cancel(errProgramWithdrawn)
-				return
-			}
-			checked = time.Now()
 		}
 		if r.Value.App.Sequence == seen {
 			continue
 		}
 		if r.Value.App.Sequence != seen+1 {
-			cancel(errors.New("The app sequence is out of order."))
+			cancel(controlsChanged)
 			return
 		}
 		seen++
@@ -103,57 +95,85 @@ func (s *Session) watchApp(ctx context.Context, cancel context.CancelCauseFunc, 
 	}
 }
 
+// persist writes a record of a live app again while another program, such as a
+// virus scanner or a backup, keeps the earlier one open. The app and the unsaved
+// work in it would be lost otherwise.
+func persist(ctx context.Context, write func() error) error {
+	for deadline := time.Now().Add(time.Minute); ; {
+		err := write()
+		if _, held := errors.AsType[*os.LinkError](err); !held || ctx.Err() != nil || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func (s *Session) receiveApp(ctx context.Context, key string, service LocalService, d Detail) error {
 	job, p := d.Request, service.Program
 	progress := Progress{ID: job.ID, WorkerKey: key, Revision: d.Report.Revision}
-	report := func(status, note string) error {
-		progress.Status, progress.Note = status, note
+	report := func(why reason) error {
 		var evidence *Evidence
-		if status == "completed" {
+		if why.status() == "completed" {
 			evidence = &Evidence{Inputs: job.Inputs}
 		}
-		r, err := s.report(ctx, progress, evidence, nil)
-		if err == nil {
-			progress.Revision = r.Revision
+		return persist(ctx, func() error {
+			r, err := s.report(ctx, progress.because(why), evidence, nil)
+			if err == nil {
+				progress.Revision = r.Revision
+			}
+			return err
+		})
+	}
+	answer := func(result AppResult) error {
+		return persist(ctx, func() error { return s.writeAppResult(key, d, result) })
+	}
+	// Any error without a reason leaves the session to the next pass.
+	settle := func(err error) error {
+		if why, ok := errors.AsType[reason](err); ok {
+			return report(why)
 		}
 		return err
 	}
 	local := p.appOffer(appPublic(s.folderID, key))
 	if job.App == nil || job.App.WorkerPublic != local.PublicKey || !local.accepts(fileNames(job.Inputs)) {
-		return report("declined", "The session does not match this computer's app profile.")
+		return report(appMismatch)
 	}
 	stopping, err := s.stopPending(job)
 	if err != nil {
 		return err
 	}
 	if stopping && d.Report.Status != "working" {
-		return report("declined", "The session was cancelled before the app opened.")
+		return report(cancelledBeforeOpen)
 	}
-	if !s.programOffered(p) {
-		return report("declined", errProgramWithdrawn.Error())
+	if d.Report.Status == "issue" && !d.retryIssue(time.Now()) {
+		return nil
 	}
-	lock, err := lockRunner(filepath.Join(p.directory, "app-runner.local.lock"))
+	lock, err := lockRunner(filepath.Join(p.directory, appLock))
 	if err != nil || lock == nil {
 		return err
 	}
 	defer lock.Close()
 	if stopping {
-		return report("completed", errAppStopped.Error())
+		return report(appStopped)
+	}
+	if err := s.checkOffered(p); err != nil {
+		return settle(err)
 	}
 	claim := filepath.Join(p.directory, s.folderID+"-"+job.ID+".app.local")
 	if _, err := os.Stat(claim); err == nil || job.App.Sequence != 0 {
-		return report("declined", "The previous app process ended. Open a new session to continue from a saved file.")
+		return report(appInterrupted)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	for _, f := range job.Inputs {
-		if service.Indexed == nil || !service.Indexed(f) {
-			return report("issue", waitingInputs)
-		}
+	if !service.inputsIndexed(job) {
+		return report(waitingInputs)
 	}
-	dir, err := os.MkdirTemp(p.directory, "app-")
+	dir, err := os.MkdirTemp(p.directory, appPrefix)
 	if err != nil {
-		return err
+		return report(storageProblem)
 	}
 	defer os.RemoveAll(dir)
 	workspace, err := s.openProgramWorkspace(dir, p)
@@ -161,46 +181,41 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 		return err
 	}
 	defer workspace.close()
-	if issue, err := workspace.stageInputs(ctx, job.Inputs); err != nil {
-		return err
-	} else if issue != "" {
-		return report("issue", issue)
+	if err := workspace.stageInputs(ctx, job.Inputs); err != nil {
+		return settle(err)
 	}
-	if err := report("working", "Opening the app on the receiving PC."); err != nil {
+	if err := report(openingApp); err != nil {
 		if errors.Is(err, errInputsPending) {
-			return report("issue", waitingInputs)
+			return report(waitingInputs)
 		}
 		return err
 	}
-	if !s.programOffered(p) {
-		return report("declined", errProgramWithdrawn.Error())
+	if err := s.checkOffered(p); err != nil {
+		return settle(err)
 	}
 	stopping, err = s.stopPending(job)
 	if err != nil {
 		return err
 	}
 	if stopping {
-		return report("completed", errAppStopped.Error())
-	}
-	if err := claimExecution(claim); err != nil {
-		return err
+		return report(appStopped)
 	}
 	if err := s.cacheStop(job.ID, key); err != nil {
 		return err
 	}
+	if err := claimExecution(claim); err != nil {
+		return err
+	}
 	live, cancel := context.WithCancelCause(ctx)
 	steps := make(chan Job, 1)
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		s.watchApp(live, cancel, p, job, steps)
-	}()
+	var watching sync.WaitGroup
+	watching.Go(func() { s.watchApp(live, cancel, p, job, steps) })
 	app := appRuntime{profile: p, dir: dir, authorize: func() error {
-		if s.programOffered(p) {
-			return nil
+		if errors.Is(s.checkOffered(p), programWithdrawn) {
+			cancel(programWithdrawn)
+			return programWithdrawn
 		}
-		cancel(errProgramWithdrawn)
-		return errProgramWithdrawn
+		return nil
 	}}
 	release := sync.OnceFunc(func() {
 		cancel(context.Canceled)
@@ -210,9 +225,14 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 		if app.done != nil {
 			<-app.done
 		}
-		<-watched
+		watching.Wait()
 	})
 	defer release()
+	// The app and its helpers are gone before the session counts as ended.
+	end := func(why reason) error {
+		release()
+		return report(why)
+	}
 	ended := func() error {
 		if ctx.Err() != nil {
 			// The durable claim prevents replay after Syncworking restarts.
@@ -223,34 +243,31 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 		if err := s.cancelPendingAppStep(key, job, why); err != nil {
 			return err
 		}
-		if errors.Is(why, errAppStopped) {
-			return report("completed", why.Error())
-		}
-		return report("declined", publicAppError(why))
+		return report(asReason(why))
 	}
 	timeout := time.Duration(p.TimeoutSeconds) * time.Second
 	if err := app.start(live); err != nil {
-		return report("declined", publicAppError(err))
+		return end(asReason(err))
 	}
 	ready := AppResult{Status: "ready", Log: "The app workspace is ready."}
 	if app.done != nil {
-		startup, stop := context.WithTimeout(live, timeout)
+		startup, stop := context.WithTimeoutCause(live, timeout, openTimedOut)
 		ready.Log, err = app.waitReply(startup, 0)
 		stop()
 		if live.Err() != nil {
 			return ended()
 		}
 		if err != nil {
-			return report("declined", publicAppError(err))
+			return end(asReason(err))
 		}
 	}
 	if live.Err() != nil || app.authorize() != nil {
 		return ended()
 	}
-	if err := s.writeAppResult(key, d, ready); err != nil {
+	if err := answer(ready); err != nil {
 		return err
 	}
-	if err := report("working", "The app is ready for scripts."); err != nil {
+	if err := report(appReady); err != nil {
 		return err
 	}
 	const idleLimit = 15 * time.Minute
@@ -264,20 +281,20 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 			if live.Err() != nil {
 				return ended()
 			}
-			return report("declined", "Blender closed before the session was stopped.")
+			return end(blenderClosed)
 		case <-idle.C:
-			return report("declined", "The app session closed after 15 minutes without a script.")
+			return end(closedIdle)
 		case next := <-steps:
 			idle.Stop()
 			d.Request = next
-			run, stop := context.WithTimeout(live, timeout)
+			run, stop := context.WithTimeoutCause(live, timeout, scriptTimedOut)
 			result, names := app.run(run, next.App.Script)
 			if run.Err() == nil && len(names) > 0 {
 				result.Outputs, err = workspace.publish(run, s.stepID(job.ID, next.App.Sequence), names)
-				if errors.Is(err, errProgramWithdrawn) {
+				if errors.Is(err, programWithdrawn) {
 					cancel(err)
 				} else if err != nil {
-					result.Status, result.Error = "error", "The receiving PC could not publish the declared result files."
+					result.Status, result.Error = "error", publishError(err)
 				}
 			}
 			expired := errors.Is(run.Err(), context.DeadlineExceeded)
@@ -287,19 +304,26 @@ func (s *Session) receiveApp(ctx context.Context, key string, service LocalServi
 				return ended()
 			}
 			if expired {
-				result.Status, result.Error = "error", "The script exceeded the receiving PC's time limit."
+				result.Status, result.Error = "error", scriptTimedOut.note
 			}
-			if err := s.writeAppResult(key, d, result); err != nil {
+			if err := answer(result); err != nil {
 				return err
 			}
 			if expired {
-				release()
-				return report("declined", result.Error)
+				return end(scriptTimedOut)
 			}
-			if err := report("working", fmt.Sprintf("App step %d returned %s.", next.App.Sequence, result.Status)); err != nil {
+			if err := report(appStepReturned(next.App.Sequence, result.Status)); err != nil {
 				return err
 			}
 			idle.Reset(idleLimit)
 		}
 	}
+}
+
+func publishError(err error) string {
+	if why, ok := errors.AsType[reason](err); ok {
+		return why.note
+	}
+	log.Printf("app result: %v", err)
+	return "The receiving PC could not publish the declared result files."
 }

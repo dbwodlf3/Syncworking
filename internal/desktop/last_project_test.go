@@ -20,16 +20,16 @@ func TestRestoreLastProjectOnLogin(t *testing.T) {
 		return &Desktop{
 			ignoreTemplate: testIgnoreTemplate(t),
 			root:           filepath.Join(base, "profiles"), library: library,
-			sessions: make(map[string]*App), failures: make(map[string]string), done: make(chan struct{}),
+			sessions: make(map[string]*App), failures: make(map[string]sessionFailure), done: make(chan struct{}),
 			lastProjectPath: filepath.Join(base, "last-project.json"), loginLaunch: login,
 		}
 	}
 	previous := newDesktop(false)
 	t.Cleanup(previous.shutdown)
-	if _, err := previous.CreateProject("Earlier project", []string{t.TempDir()}, binary); err != nil {
+	if _, err := createTestProject(previous, "Earlier project", []string{t.TempDir()}, binary); err != nil {
 		t.Fatal(err)
 	}
-	last, err := previous.CreateProject("Last project", []string{t.TempDir()}, binary)
+	last, err := createTestProject(previous, "Last project", []string{t.TempDir()}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestRestoreLastProjectOnLogin(t *testing.T) {
 	if err != nil || state.Entry == nil || state.Entry.ID != last.Entry.ID || !state.Sync.Running || state.Sync.DeviceID != last.Sync.DeviceID {
 		t.Fatalf("login did not resume the last project with its existing profile: %+v, %v", state, err)
 	}
-	if list, err := login.Projects(); err != nil || len(list.Open) != 1 || list.Open[0] != last.Entry.ID {
+	if list, err := login.Projects(); err != nil || len(list.States) != 1 || list.States[last.Entry.ID] == "" {
 		t.Fatalf("unexpected open projects after login: %+v, %v", list, err)
 	}
 	if state, err := login.RestoreLoginProject(); err != nil || state.Entry != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
@@ -70,7 +69,7 @@ func (d *Desktop) serveActivityPage(w http.ResponseWriter, r *http.Request, hist
 	if !ok {
 		return
 	}
-	directory, project, since, err := d.activityQuery(id, page.days)
+	source, err := d.activitySource(id)
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "activity_unavailable")
 		return
@@ -78,47 +77,27 @@ func (d *Desktop) serveActivityPage(w http.ResponseWriter, r *http.Request, hist
 	if history {
 		query := r.URL.Query()
 		page.history = &fileHistoryTarget{deviceID: query.Get("device_id"), folderID: query.Get("folder_id"), path: query.Get("path")}
-		if !page.history.validFor(project) {
+		if !page.history.validFor(source.projectID) {
 			writeAgentError(w, http.StatusBadRequest, "invalid_history_target")
 			return
 		}
 	}
-	idx, err := d.activityIndexes.acquire(directory)
-	if err != nil {
-		w.Header().Set("Retry-After", "1")
-		writeAgentError(w, http.StatusTooManyRequests, "activity_busy")
-		return
-	}
-	defer d.activityIndexes.release(idx)
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	ready, err := idx.advance(ctx, directory, project)
-	if errors.Is(err, os.ErrNotExist) {
-		writeAgentJSON(w, http.StatusOK, map[string]any{"changes": []any{}, "offset": 0, "total": 0})
-		return
-	}
-	if err != nil {
-		writeActivityQueryError(w, ctx)
-		return
-	}
-	if !ready && !idx.hasSnapshot {
-		writeAgentJSON(w, http.StatusAccepted, map[string]any{"status": "indexing", "retry_after_ms": 250})
-		return
-	}
-	changes, total, err := idx.page(ctx, since, page)
-	if err != nil {
-		writeActivityQueryError(w, ctx)
-		return
-	}
-	writeAgentJSON(w, http.StatusOK, map[string]any{"changes": changes, "offset": min(page.offset, total), "total": total, "refreshing": !ready})
-}
-
-func writeActivityQueryError(w http.ResponseWriter, ctx context.Context) {
-	if ctx.Err() != nil {
+	result, err := d.queryActivity(ctx, source, page)
+	switch {
+	case errors.Is(err, errActivityBusy):
+		w.Header().Set("Retry-After", "1")
+		writeAgentError(w, http.StatusTooManyRequests, "activity_busy")
+	case err != nil && ctx.Err() != nil:
 		writeAgentError(w, http.StatusServiceUnavailable, "activity_query_interrupted")
-		return
+	case err != nil:
+		writeAgentError(w, http.StatusInternalServerError, "activity_unavailable")
+	case !result.complete:
+		writeAgentJSON(w, http.StatusAccepted, map[string]any{"status": "indexing", "retry_after_ms": 250})
+	default:
+		writeAgentJSON(w, http.StatusOK, map[string]any{"changes": result.changes, "offset": min(page.offset, result.total), "total": result.total, "refreshing": !result.current})
 	}
-	writeAgentError(w, http.StatusInternalServerError, "activity_unavailable")
 }
 
 func (d *Desktop) agentActivityVersion(w http.ResponseWriter, r *http.Request) {
@@ -154,5 +133,5 @@ func (d *Desktop) agentActivityDiff(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusConflict, "activity_version_unavailable")
 		return
 	}
-	writeAgentDiff(w, result)
+	writeAgentJSON(w, http.StatusOK, agentComparison(result))
 }

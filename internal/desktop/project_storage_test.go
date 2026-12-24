@@ -167,7 +167,7 @@ func TestDefaultSpaceUsesDefaultNameForDisplayAndStorage(t *testing.T) {
 
 	entry := makeSpaceTestEntry("a", projects.DefaultSpaceID, "Design")
 	folder := projects.Folder{ID: entry.Project.ID + "-01", Name: "Docs"}
-	if err := d.registry().AssignFolderPath(&entry, &folder, false); err != nil {
+	if err := d.registry().AssignFolderPath(&entry, &folder); err != nil {
 		t.Fatal(err)
 	}
 	want := filepath.Join(d.joinRoot, "Default", "Design", "Docs")
@@ -195,13 +195,13 @@ func TestManagedFoldersUseSpaceAndProjectDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := projects.Folder{ID: entry.Project.ID + "-01", Name: "문서"}
-	if err := d.registry().AssignFolderPath(&entry, &folder, false); err != nil {
+	if err := d.registry().AssignFolderPath(&entry, &folder); err != nil {
 		t.Fatal(err)
 	}
 	if folder.Path != filepath.Join(projectDir, "문서") {
 		t.Fatalf("unexpected managed folder: %s", folder.Path)
 	}
-	if err := d.registry().AssignFolderPath(&entry, &folder, false); err == nil {
+	if err := d.registry().AssignFolderPath(&entry, &folder); err == nil {
 		t.Fatal("reused an existing folder without explicitly linking it")
 	}
 	if err := os.WriteFile(filepath.Join(folder.Path, "notes.txt"), []byte("keep"), 0600); err != nil {
@@ -213,5 +213,57 @@ func TestManagedFoldersUseSpaceAndProjectDirectory(t *testing.T) {
 	}
 	if entry.Project.Folders[0].Path != folder.Path || filepath.Dir(entry.Project.Folders[1].Path) != projectDir {
 		t.Fatalf("unexpected received folders: %+v", entry.Project.Folders)
+	}
+}
+
+func TestFailedAttemptsLeaveNoDirectories(t *testing.T) {
+	d, fake := testDesktop(t), startFakeEngine(t)
+	engine := filepath.Join(t.TempDir(), "syncthing.exe")
+	putFixture(t, engine, "not a program")
+	for range 2 {
+		if _, err := d.CreateProjectWithFolders(projects.DefaultSpaceID, "Studio", nil, []string{"Docs"}, engine); err == nil {
+			t.Fatal("created a project without an engine")
+		}
+	}
+	storage := filepath.Join(d.joinRoot, "Default", "Studio")
+	if path, err := d.ProjectStorage("", projects.DefaultSpaceID, "Studio"); err != nil || path != storage {
+		t.Fatalf("the next attempt gets %q, %v", path, err)
+	}
+
+	entry := makeSpaceTestEntry("a", projects.DefaultSpaceID, "Studio")
+	if err := d.registry().Save(entry); err != nil {
+		t.Fatal(err)
+	}
+	openFakeSession(t, d, fake, entry)
+	fake.Close()
+	if _, err := d.AddProjectFolder(entry.ID, "Docs"); err == nil {
+		t.Fatal("added a folder without the engine")
+	}
+	if _, err := os.Lstat(storage); !os.IsNotExist(err) {
+		t.Fatal("left a directory of a folder that was not added", err)
+	}
+}
+
+func TestFolderArrivesAfterStorageWasDeleted(t *testing.T) {
+	d, fake := testDesktop(t), startFakeEngine(t)
+	entry := makeSpaceTestEntry("a", projects.DefaultSpaceID, "Studio")
+	entry.Role, entry.StorageDirectory = "guest", filepath.Join("Default", "Studio")
+	if err := d.registry().Save(entry); err != nil {
+		t.Fatal(err)
+	}
+	ws := openFakeSession(t, d, fake, entry)
+	session := ws.engine.active
+	session.project, session.manifestDir = entry.Project, t.TempDir()
+	const changeID = "0123456789abcdef01234567"
+	folder := projects.Folder{ID: entry.Project.ID + "-" + changeID, Name: "Textures"}
+	if err := session.publishChange(changeID, projectChange{Folder: &folder}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.refreshProject(); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(d.joinRoot, "Default", "Studio", "Textures")
+	if folders := ws.active.Project.Folders; len(folders) != 1 || folders[0].Path != want {
+		t.Fatalf("folders = %+v", folders)
 	}
 }

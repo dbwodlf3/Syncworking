@@ -41,7 +41,7 @@ func openTestApp(t *testing.T) (a, b *Session, service LocalService, key, id str
 		}}
 	state := t.TempDir()
 	writeProgramConfig(t, state, folder, []Program{p})
-	services, err := LoadPrograms(state, folder, []string{b.root})
+	services, _, err := LoadPrograms(state, folder, []string{b.root})
 	if err != nil || len(services) != 1 {
 		t.Fatal(services, err)
 	}
@@ -132,6 +132,50 @@ func waitForAppTest(t *testing.T, ready func() bool) {
 	}
 }
 
+// Another program can read a record for longer than a write waits.
+func TestHeldRecordDoesNotEndTheApp(t *testing.T) {
+	a, b, service, key, id := openTestApp(t)
+	done := make(chan error, 1)
+	go func() { done <- b.Receive(t.Context(), "B", service, id) }()
+	reported := func(code string) func() bool {
+		return func() bool {
+			d, err := b.detail(id)
+			return err == nil && d.Report.Code == code
+		}
+	}
+	waitForAppTest(t, reported("working.ready"))
+	copyRecord(t, b, a, "app-result", b.stepID(id, 0))
+	if _, err := a.RunApp(t.Context(), AppScript{SessionKey: key, Script: "log()"}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(b.path("report", id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	copyRecord(t, a, b, "request", id)
+	waitForAppTest(t, func() bool {
+		_, err := os.Stat(b.path("app-result", b.stepID(id, 1)))
+		return err == nil
+	})
+	select {
+	case err := <-done:
+		t.Fatal("the session ended because its record was open elsewhere", err)
+	case <-time.After(1200 * time.Millisecond):
+	}
+	reader.Close()
+	waitForAppTest(t, reported("working.step"))
+	if err := b.StopLocalApp(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if row := onlyRow(t, b); row.Code != "completed.app" {
+		t.Fatalf("listed as %+v", row)
+	}
+}
+
 func TestStopExecutingAppAndPreserveInterruptedClaim(t *testing.T) {
 	for _, mode := range []string{"stop", "restart", "withdraw", "withdraw-after-action"} {
 		t.Run(mode, func(t *testing.T) {
@@ -155,12 +199,12 @@ func TestStopExecutingAppAndPreserveInterruptedClaim(t *testing.T) {
 				receiveErr = b.Receive(ctx, "B", p, id)
 			}()
 			t.Cleanup(func() { cancel(); <-done })
-			readyID := b.stepID(id, 0)
+			// Until it has reported this, the receiver reads the request that changes below.
 			waitForAppTest(t, func() bool {
-				_, err := os.Stat(b.path("app-result", readyID))
-				return err == nil
+				d, err := b.detail(id)
+				return err == nil && d.Report.Code == "working.ready"
 			})
-			copyRecord(t, b, a, "app-result", readyID)
+			copyRecord(t, b, a, "app-result", b.stepID(id, 0))
 			if _, err := a.RunApp(ctx, AppScript{SessionKey: key, Script: script}); err != nil {
 				t.Fatal(err)
 			}
@@ -196,8 +240,12 @@ func TestStopExecutingAppAndPreserveInterruptedClaim(t *testing.T) {
 			state, err := b.GetApp(t.Context(), AppLookup{ID: id})
 			if err != nil || (mode == "stop" && (state.State != "completed" || state.Result == nil || state.Result.Status != "cancelled")) ||
 				(mode == "restart" && (state.State != "declined" || !strings.Contains(state.Note, "previous app process"))) ||
-				(strings.HasPrefix(mode, "withdraw") && (state.State != "declined" || state.Note != errProgramWithdrawn.Error())) {
+				(strings.HasPrefix(mode, "withdraw") && (state.State != "declined" || state.Note != programWithdrawn.note)) {
 				t.Fatal(state, err)
+			}
+			codes := map[string]string{"stop": "completed.app", "restart": "interrupted.app", "withdraw": "declined.withdrawn", "withdraw-after-action": "declined.withdrawn"}
+			if row := onlyRow(t, b); row.Code != codes[mode] || b.CanCancel(row) {
+				t.Fatalf("listed as %+v", row)
 			}
 			if mode == "withdraw-after-action" && (state.Result == nil || state.Result.Status != "cancelled" || state.Result.Log != "" || len(state.Result.Outputs) != 0) {
 				t.Fatal("revoked action published its result", state.Result)

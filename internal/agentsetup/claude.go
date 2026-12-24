@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,15 +30,9 @@ func (c claudeScope) lookup() (server, bool, error) {
 	raw := c.Servers.Syncworking
 	ok := len(raw) > 0
 	var s server
-	if slices.Contains(c.Disabled, "syncworking") {
-		return s, ok, errDisabled
-	}
-	if ok && json.Unmarshal(raw, &s) != nil {
-		return s, true, ErrConflict
-	}
 	if ok {
 		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
+		if json.Unmarshal(raw, &s) != nil || json.Unmarshal(raw, &fields) != nil {
 			return s, true, ErrConflict
 		}
 		for k, v := range fields {
@@ -45,6 +40,9 @@ func (c claudeScope) lookup() (server, bool, error) {
 				s.custom = true
 			}
 		}
+	}
+	if slices.Contains(c.Disabled, "syncworking") {
+		return s, ok, errDisabled
 	}
 	return s, ok, nil
 }
@@ -103,13 +101,69 @@ func readClaudeConfig(file string) (claudeConfig, error) {
 	return doc, nil
 }
 
-func (doc claudeConfig) local(folder string) (server, bool, error) {
-	for path, scope := range doc.Projects {
-		if samePath(filepath.FromSlash(path), folder) {
-			return scope.lookup()
+// local returns the registration of the folder. The file can hold the folder
+// under several spellings, such as another case of the drive letter.
+func (doc claudeConfig) local(ep Endpoint) (server, bool, error) {
+	var result server
+	found := false
+	for _, path := range slices.Sorted(maps.Keys(doc.Projects)) {
+		if !samePath(filepath.FromSlash(path), ep.Folder) {
+			continue
+		}
+		s, ok, err := doc.Projects[path].lookup()
+		if err != nil {
+			return s, ok, err
+		}
+		if ok && (!found || ep.serves(s)) {
+			result, found = s, true
 		}
 	}
-	return server{}, false, nil
+	return result, found, nil
+}
+
+// sharedServer returns the server of the folder's .mcp.json, which is meant for
+// everybody who works there.
+func sharedServer(folder *os.Root) (server, bool, error) {
+	project, err := readConfig(folder, ".mcp.json")
+	if err != nil {
+		return server{}, false, err
+	}
+	var scope claudeScope
+	if len(project.data) > 0 && json.Unmarshal(project.data, &scope) != nil {
+		return server{}, false, ErrConflict
+	}
+	return scope.lookup()
+}
+
+// general returns the server that a folder without a registration of its own
+// uses: the one of its .mcp.json or the one for all folders.
+func (doc claudeConfig) general(folder *os.Root) (server, bool, error) {
+	if s, ok, err := sharedServer(folder); ok || err != nil {
+		return s, ok, err
+	}
+	return doc.claudeScope.lookup()
+}
+
+// sharedHooks returns the hooks of the settings that a folder can share. They
+// apply here too, and a manual setup can already supply some or all of the four
+// events.
+func sharedHooks(dir *settings) (map[string]any, error) {
+	shared, err := dir.read("settings.json")
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Hooks       map[string]any `json:"hooks"`
+		Disabled    bool           `json:"disableAllHooks"`
+		DisabledMCP []string       `json:"disabledMcpServers"`
+	}
+	if len(shared.data) > 0 && json.Unmarshal(shared.data, &doc) != nil {
+		return nil, ErrConflict
+	}
+	if doc.Disabled || slices.Contains(doc.DisabledMCP, "syncworking") {
+		return doc.Hooks, errDisabled
+	}
+	return doc.Hooks, nil
 }
 
 func runClaude(ctx context.Context, exe, folder string, args ...string) error {
@@ -122,105 +176,119 @@ func runClaude(ctx context.Context, exe, folder string, args ...string) error {
 	return cmd.Run()
 }
 
-func configureClaude(ctx context.Context, root, dir *os.Root, folder, cli, privateFile string, ep Endpoint, previous *Endpoint, shares []string) error {
-	hooks, err := readConfig(dir, "settings.local.json")
+var claudeFiles = []string{"settings.local.json"}
+
+func configureClaude(ctx context.Context, dir *settings, cli, privateFile string, ep, previous Endpoint, shares []string) error {
+	previous.Folder = ep.Folder // Claude Code keeps the registration of a moved folder at its old place.
+	hooks, err := dir.read("settings.local.json")
 	if err != nil {
 		return err
 	}
-	// Shared hooks also apply in this project. A manual setup can already
-	// supply some or all of the four events.
-	shared, err := readConfig(dir, "settings.json")
+	shared, err := sharedHooks(dir)
 	if err != nil {
 		return err
 	}
-	var settings struct {
-		Hooks       map[string]any `json:"hooks"`
-		Disabled    bool           `json:"disableAllHooks"`
-		DisabledMCP []string       `json:"disabledMcpServers"`
-	}
-	if len(shared.data) > 0 && json.Unmarshal(shared.data, &settings) != nil {
-		return ErrConflict
-	}
-	if settings.Disabled || slices.Contains(settings.DisabledMCP, "syncworking") {
-		return errDisabled
-	}
-	want, err := ep.handler("claude")
+	next, err := mergedHooks(hooks.data, shared, ep, previous, "claude")
 	if err != nil {
 		return err
 	}
-	var old map[string]any
-	if previous != nil {
-		old, _ = previous.handler("claude")
-	}
-	next, err := mergedHooks(hooks.data, settings.Hooks, want, old, "claude")
-	if err != nil {
-		return err
-	}
-	expected := ep.server("claude", folder)
 	doc, err := readClaudeConfig(privateFile)
 	if err != nil {
 		return err
 	}
-	existing, found, err := doc.local(folder)
+	existing, local, err := doc.local(ep)
 	if err != nil {
 		return err
 	}
+	found := local
 	if !found {
-		project, err := readConfig(root, ".mcp.json")
-		if err != nil {
+		if existing, found, err = doc.claudeScope.lookup(); err != nil {
 			return err
 		}
-		var scope claudeScope
-		if len(project.data) > 0 && json.Unmarshal(project.data, &scope) != nil {
+	}
+	outdated := found && !ep.serves(existing)
+	if outdated && !(local && previous.wrote(existing)) {
+		return ErrConflict
+	}
+	hookUpdate := update{hooks, next}
+	if err := dir.checkGit(ctx, shares, hookUpdate); err != nil {
+		return err
+	}
+	if outdated {
+		if err := unregisterClaude(ctx, cli, privateFile, previous); err != nil {
 			return ErrConflict
 		}
-		existing, found, err = scope.lookup()
-		if err != nil {
+	}
+	// Claude Code prefers .mcp.json to a registration for all folders, but not to
+	// one for this folder.
+	_, shadowed, err := sharedServer(dir.folder)
+	if outdated || !local && (!found || shadowed || err != nil) {
+		if err := registerClaude(ctx, cli, privateFile, ep); err != nil {
 			return err
 		}
-		if !found {
-			existing, found, err = doc.claudeScope.lookup()
-			if err != nil {
-				return err
-			}
-		}
-		if found && !existing.compatible(expected) {
-			return ErrConflict
-		}
 	}
-	if found && !existing.compatible(expected) {
-		if previous == nil || !sameGenerated(existing, previous.server("claude", folder)) {
-			return ErrConflict
-		}
-		if err = runClaude(ctx, cli, folder, "mcp", "remove", "--scope", "local", "syncworking"); err != nil {
-			return ErrConflict
-		}
-		found = false
-	}
-	if !found {
-		err = runClaude(ctx, cli, folder, "mcp", "add-json", "--scope", "local", "syncworking", quoted(expected))
-		// Some versions report a local write error without a failing exit
-		// code. A retry may also find the same registration already present.
-		doc, readErr := readClaudeConfig(privateFile)
-		if readErr != nil {
-			return readErr
-		}
-		saved, ok, readErr := doc.local(folder)
-		if readErr != nil {
-			return readErr
-		}
-		if !ok || !saved.compatible(expected) {
-			if err != nil {
-				return err
-			}
-			return ErrConflict
-		}
-	}
-	return saveConfigs(ctx, dir, shares, configUpdate{hooks, next})
+	return dir.save(claudeFiles, hookUpdate)
 }
 
-func sameGenerated(a, b server) bool {
-	return !a.custom && a.compatible(b) && len(a.Args) == len(b.Args)
+func registerClaude(ctx context.Context, cli, privateFile string, ep Endpoint) error {
+	failed := runClaude(ctx, cli, ep.Folder, "mcp", "add-json", "--scope", "local", "syncworking", quoted(ep.server("claude")))
+	// Some versions report a local write error without a failing exit
+	// code. A retry may also find the same registration already present.
+	doc, err := readClaudeConfig(privateFile)
+	if err != nil {
+		return err
+	}
+	saved, ok, err := doc.local(ep)
+	if err != nil {
+		return err
+	}
+	if ok && ep.serves(saved) {
+		return nil
+	}
+	if failed != nil {
+		return failed
+	}
+	return ErrConflict
+}
+
+func unregisterClaude(ctx context.Context, cli, privateFile string, ep Endpoint) error {
+	_ = runClaude(ctx, cli, ep.Folder, "mcp", "remove", "--scope", "local", "syncworking")
+	doc, err := readClaudeConfig(privateFile) // It shows whether the entry is gone.
+	if err != nil {
+		return err
+	}
+	if saved, ok, _ := doc.local(ep); !ok || !ep.wrote(saved) {
+		return nil
+	}
+	return ErrRegistered
+}
+
+func removeClaude(ctx context.Context, dir *settings, cli, privateFile string, ep Endpoint) error {
+	hooks, err := dir.read("settings.local.json")
+	if err != nil {
+		return err
+	}
+	shared, _ := sharedHooks(dir)
+	next, kept := withoutHooks(hooks.data, ep, "claude")
+	if err := dir.withdraw(update{hooks, next}); err != nil {
+		return err
+	}
+	doc, err := readClaudeConfig(privateFile)
+	if err != nil {
+		return err
+	}
+	existing, local, _ := doc.local(ep)
+	if local && ep.wrote(existing) {
+		if err := unregisterClaude(ctx, cli, privateFile, ep); err != nil {
+			return err
+		}
+		local = false
+	}
+	_, general, _ := doc.general(dir.folder)
+	if kept || local || general || reportsTasks(shared) {
+		return ErrKept
+	}
+	return nil
 }
 
 var errClaudeRoot = errors.New("Claude Code would use another Git checkout as its project")

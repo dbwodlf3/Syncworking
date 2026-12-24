@@ -24,3 +24,30 @@ func TestIsPeerIPv4(t *testing.T) {
 		}
 	}
 }
+
+func TestReachableAddressComesFirst(t *testing.T) {
+	var addresses []Address
+	for _, tc := range []struct {
+		name, cidr string
+		adapter    lanAdapter
+	}{
+		{"Unplugged", "169.254.1.1/16", lanAdapter{kind: "ethernet", gateway: true}},
+		{"Hotspot", "192.0.2.1/24", lanAdapter{kind: "wifi"}},
+		{"Virtual switch", "192.0.2.65/26", lanAdapter{kind: "ethernet"}},
+		{"VPN", "203.0.113.1/24", lanAdapter{gateway: true}},
+		{"Office", "198.51.100.2/24", lanAdapter{kind: "ethernet", gateway: true}},
+		{"Wi-Fi", "198.51.100.3/24", lanAdapter{kind: "wifi", gateway: true}},
+	} {
+		ip, subnet, err := net.ParseCIDR(tc.cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addresses = append(addresses, adapterAddresses(tc.name, tc.adapter, []net.Addr{&net.IPNet{IP: ip, Mask: subnet.Mask}})...)
+	}
+	sortAddresses(addresses)
+	for i, want := range []string{"Wi-Fi", "Office", "Hotspot", "Virtual switch", "VPN", "Unplugged"} {
+		if got := addresses[i]; got.Adapter != want || got.Recommended != (i < 2) {
+			t.Errorf("address %d is %+v, want %s", i, got, want)
+		}
+	}
+}

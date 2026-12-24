@@ -47,9 +47,13 @@ func TestMCPPeerDesktop(t *testing.T) {
 	}
 	direct := link{true, "tcp-client", host + ":22000"}
 	var links atomic.Value
-	var revoked atomic.Bool
+	var revoked, failing atomic.Bool
 	links.Store(map[string]link{device: direct})
 	syncthing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing.Load() {
+			http.Error(w, "", http.StatusInternalServerError)
+			return
+		}
 		switch r.URL.Path {
 		case "/rest/system/connections":
 			_ = json.NewEncoder(w).Encode(map[string]any{"connections": links.Load()})
@@ -174,6 +178,17 @@ func TestMCPPeerDesktop(t *testing.T) {
 	if first.PID <= 0 || first.Reused || first.Viewer != "Moonlight" || !again.Reused || again.PID != first.PID {
 		t.Fatalf("initial and existing viewers: %+v, %+v", first, again)
 	}
+	// A status request that fails says nothing about the peer.
+	failing.Store(true)
+	if err := app.refresh(); err == nil {
+		t.Fatal("the engine did not fail")
+	}
+	rejectedTool(t, client, "open_peer_desktop", args)
+	failing.Store(false)
+	mcpCall(t, client, "open_peer_desktop", args, &again)
+	if !again.Reused || again.PID != first.PID {
+		t.Fatalf("a failed status request closed the viewer: %+v", again)
+	}
 	waitForExit := func(pid int) {
 		t.Helper()
 		awaitPeerFor(t, 5*time.Second, "viewer process to exit", func() bool {
@@ -226,6 +241,7 @@ func TestMCPPeerDesktop(t *testing.T) {
 	if !again.Pairing || !again.Reused || again.PID != pair.PID || starts.Load() != 2 {
 		t.Fatal("opening the peer did not reuse its pairing window")
 	}
+	rejectedTool(t, folderClient, "open_peer_desktop", directArgs)
 	if _, err := writer.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
@@ -266,16 +282,12 @@ func TestPeerDesktopMoonlightCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cmd.Path != resolved || cmd.Dir != filepath.Dir(resolved) || !slices.Equal(cmd.Args[1:], []string{"stream", host, "Desktop", "--display-mode", "windowed", "--absolute-mouse", "--no-quit-after"}) {
+	if cmd.Path != path || cmd.Dir != dir || !slices.Equal(cmd.Args[1:], []string{"stream", host, "Desktop", "--display-mode", "windowed", "--absolute-mouse", "--no-quit-after"}) {
 		t.Fatalf("unexpected viewer command: %v in %s", cmd.Args, cmd.Dir)
 	}
 	for _, action := range []string{"list", "pair"} {
 		cmd, err := d.moonlightCommand(t.Context(), host, action)
-		if err != nil || cmd.Path != resolved || !slices.Equal(cmd.Args[1:], []string{action, host}) {
+		if err != nil || cmd.Path != path || !slices.Equal(cmd.Args[1:], []string{action, host}) {
 			t.Fatalf("unexpected %s command: %v, %v", action, cmd, err)
 		}
 	}

@@ -11,8 +11,9 @@ import (
 )
 
 type lastProject struct {
-	ID     string
-	Binary string `json:",omitempty"`
+	ID        string
+	Binary    string `json:",omitempty"`
+	JoinError string `json:",omitempty"` // Only kept for an update, which can follow at once.
 }
 
 func (d *Desktop) readLastProject() (lastProject, error) {

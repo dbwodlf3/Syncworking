@@ -29,25 +29,35 @@ func Addresses() []Address {
 			continue
 		}
 		addrs, _ := iface.Addrs()
-		adapter := adapters[iface.Index]
-		for _, addr := range addrs {
-			subnet, ok := addr.(*net.IPNet)
-			if !ok || subnet.IP.To4() == nil {
-				continue
-			}
-			local := subnet.IP.IsLinkLocalUnicast()
-			if !local && !subnet.IP.IsGlobalUnicast() {
-				continue
-			}
-			addresses = append(addresses, Address{
-				IP: subnet.IP.String(), Adapter: iface.Name, Kind: adapter.kind, LinkLocal: local,
-				Recommended: !local && (adapter.kind == "wifi" || (adapter.kind == "ethernet" && adapter.gateway)),
-				subnet:      subnet,
-			})
-		}
+		addresses = append(addresses, adapterAddresses(iface.Name, adapters[iface.Index], addrs)...)
 	}
-	sort.SliceStable(addresses, func(i, j int) bool { return priority(addresses[i]) < priority(addresses[j]) })
+	sortAddresses(addresses)
 	return addresses
+}
+
+func adapterAddresses(name string, adapter lanAdapter, addrs []net.Addr) []Address {
+	var addresses []Address
+	for _, addr := range addrs {
+		subnet, ok := addr.(*net.IPNet)
+		if !ok || subnet.IP.To4() == nil {
+			continue
+		}
+		local := subnet.IP.IsLinkLocalUnicast()
+		if !local && !subnet.IP.IsGlobalUnicast() {
+			continue
+		}
+		addresses = append(addresses, Address{
+			IP: subnet.IP.String(), Adapter: name, Kind: adapter.kind, LinkLocal: local,
+			// The network of this PC's own hotspot or virtual switch has no gateway.
+			Recommended: !local && adapter.gateway && adapter.kind != "",
+			subnet:      subnet,
+		})
+	}
+	return addresses
+}
+
+func sortAddresses(addresses []Address) {
+	sort.SliceStable(addresses, func(i, j int) bool { return priority(addresses[i]) < priority(addresses[j]) })
 }
 
 // IsPeerIPv4 accepts a different machine on a local subnet or a routed private LAN.
@@ -72,12 +82,12 @@ func priority(address Address) int {
 	switch {
 	case address.LinkLocal:
 		return 3
+	case !address.Recommended:
+		return 2
 	case address.Kind == "wifi":
 		return 0
-	case address.Recommended:
-		return 1
 	default:
-		return 2
+		return 1
 	}
 }
 

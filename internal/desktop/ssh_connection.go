@@ -133,7 +133,7 @@ func sshIdentityFile(path string, roots []string) (string, error) {
 	pub, ok := process.LocalFile(path, roots)
 	identity, hasSuffix := strings.CutSuffix(pub, ".pub")
 	if ok && hasSuffix {
-		if private, ok := process.LocalFile(identity, roots); ok && private == identity {
+		if _, ok := process.LocalFile(identity, roots); ok {
 			return identity, nil
 		}
 	}
@@ -175,32 +175,57 @@ func availableSSHIdentities(shared []string) map[string]string {
 	return result
 }
 
-func (d *Desktop) requestPeerSSH(projectID, folderID, deviceID, identity string, renew bool) error {
+// installSSHClient reports whether this PC had no Windows SSH client before.
+func (d *Desktop) installSSHClient() (bool, error) {
+	if d.prepareSSHClient == nil {
+		return false, nil
+	}
+	d.installMu.Lock()
+	defer d.installMu.Unlock()
+	return d.prepareSSHClient()
+}
+
+func (d *Desktop) requestPeerSSH(ctx context.Context, projectID, folderID, deviceID, identity string, renew bool) (string, error) {
 	d.sshPairMu.Lock()
 	defer d.sshPairMu.Unlock()
 	host, err := d.sshPeer(projectID, folderID, deviceID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if d.prepareSSHClient != nil {
-		d.remoteSetupMu.Lock()
-		installed, err := d.prepareSSHClient()
-		d.remoteSetupMu.Unlock()
+	installed, err := d.installSSHClient()
+	if err != nil {
+		return "", err
+	}
+	if installed {
+		if host, err = d.sshPeer(projectID, folderID, deviceID); err != nil {
+			return "", err
+		}
+	}
+	return host.askApproval(ctx, folderID, identity, renew)
+}
+
+// askApproval returns "requested" once a person on the other PC has to decide.
+// It returns the login state instead if an approval exists that a new request
+// would not improve. To replace that approval, renew or name an identity.
+func (h sshPeerHost) askApproval(ctx context.Context, folderID, identity string, renew bool) (string, error) {
+	if identity != "" {
+		return "requested", h.request(identity, true, nil)
+	}
+	_, _, err := h.pairedArgs(false, false)
+	answered := !errors.Is(err, errSSHNeedsPairing) && !errors.Is(err, errSSHAwaiting)
+	if answered && !renew {
+		status, err := h.check(ctx, folderID)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if installed {
-			host, err = d.sshPeer(projectID, folderID, deviceID)
-			if err != nil {
-				return err
-			}
+		switch status.Login {
+		case "revoked", "invalid_pairing", "host_key_mismatch", "permission_denied":
+			renew = true // The other PC does not show an answered request again.
+		default:
+			return status.Login, nil
 		}
 	}
-	var candidates map[string]string
-	if identity == "" {
-		candidates = availableSSHIdentities(host.shared)
-	}
-	return host.request(identity, renew, candidates)
+	return "requested", h.request("", renew, availableSSHIdentities(h.shared))
 }
 
 func (h sshPeerHost) reviewRequest(id string) (*sshPairRequest, error) {
@@ -216,7 +241,7 @@ func (h sshPeerHost) reviewRequest(id string) (*sshPairRequest, error) {
 
 var errSSHNeedsPairing = errors.New("이 PC에서 SSH 연결을 요청하고 상대 PC의 Syncworking에서 승인하세요")
 var errSSHAwaiting = errors.New("상대 PC에서 SSH 요청 승인을 기다리고 있습니다")
-var errSSHPairRevoked = errors.New("상대 PC에서 SSH 승인을 취소했습니다")
+var errSSHPairRevoked = errors.New("상대 PC에서 SSH 요청을 거절했거나 승인을 취소했습니다. 필요하면 다시 요청하세요")
 
 func sshConfigPath(name string) (string, error) {
 	if !filepath.IsAbs(name) || strings.ContainsAny(name, "\"\r\n\x00") || strings.Contains(name, "${") {

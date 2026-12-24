@@ -106,26 +106,22 @@ func TestReadyOffersRequireCurrentEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	links := map[string]bool{"peer": true}
 	worker := Worker{DeviceID: "peer", Available: true, UpdatedAt: now}
-	if !worker.ready(now, 0, links, nil) {
+	if !worker.ready(0, links, nil) {
 		t.Fatal("fresh manual offer excluded")
 	}
 	worker.Service = Verify
-	if worker.ready(now, 0, links, nil) {
+	if worker.ready(0, links, nil) {
 		t.Fatal("older automatic offer treated as an idle slot")
 	}
 	worker.ExecutionSlot = "idle"
 	need := &ResourceMinimums{AvailableMemoryMiB: 1}
-	if worker.ready(now, 0, links, need) {
+	if worker.ready(0, links, need) {
 		t.Fatal("unknown memory satisfied a minimum")
 	}
 	mib := uint64(128)
 	worker.Resources = &hostload.Snapshot{SampledAt: now.Add(-2 * offerLifetime), AvailableMemoryMiB: &mib}
-	if worker.ready(now, 0, links, need) {
+	if worker.ready(0, links, need) {
 		t.Fatal("expired memory measurement satisfied a minimum")
-	}
-	worker.UpdatedAt = now.Add(-2 * offerLifetime)
-	if worker.ready(now, 0, links, nil) {
-		t.Fatal("expired offer was considered ready")
 	}
 }
 

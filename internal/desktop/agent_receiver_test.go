@@ -39,12 +39,17 @@ func TestScopeAndCheckpointThroughMCP(t *testing.T) {
 	}
 	update := map[string]any{"task_key": key, "note": "First pass finished", "checkpoint": agentapi.Checkpoint{ChangedPaths: []string{"docs/notes.md"}, NextStep: "Review the guide"}}
 	mcpCall(t, client, "update_task", update, &task)
+	update["revision"] = 1 // The first response was lost.
 	mcpCall(t, client, "update_task", update, &task)
 	if task.Revision != 2 || task.Checkpoint == nil || task.Checkpoint.NextStep != "Review the guide" {
 		t.Fatal(task)
 	}
-	update["checkpoint"] = agentapi.Checkpoint{ChangedPaths: []string{"../outside"}}
-	rejectedTool(t, client, "update_task", update)
+	for _, c := range []agentapi.Checkpoint{{ChangedPaths: []string{"../outside"}}, {ChangedPaths: slices.Repeat([]string{"docs/a.md"}, 33)}, {NextStep: strings.Repeat("a", 1025)}} {
+		update["checkpoint"] = c
+		if message := rejectedTool(t, client, "update_task", update); !strings.Contains(message, "32 changed_paths") {
+			t.Fatal("a checkpoint limit was not named", message)
+		}
+	}
 	restarted := &Desktop{root: d.root, library: d.library}
 	rows, err := restarted.ProjectTasks(entry.ID)
 	if err != nil || !slices.ContainsFunc(rows, func(row ProjectTask) bool {
@@ -52,6 +57,34 @@ func TestScopeAndCheckpointThroughMCP(t *testing.T) {
 	}) {
 		t.Fatal(rows, err)
 	}
+}
+
+func TestOpenReportCanChangeItsPaths(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Paths")
+	client := mcpSession(t, d, entry.Project.Folders[0].Path)
+	key := strings.Repeat("a", 32)
+	start := map[string]any{"task_key": key, "agent": "Editor", "title": "Edit docs", "paths": []string{"docs"}}
+	var task TaskReport
+	mcpCall(t, client, "start_task", start, &task)
+	mcpCall(t, client, "update_task", map[string]any{"task_key": key, "note": "The parser needs a fix",
+		"checkpoint": agentapi.Checkpoint{ChangedPaths: []string{"src/parser.go"}}}, nil)
+	var peer TaskReport
+	mcpCall(t, client, "start_task", map[string]any{"task_key": strings.Repeat("b", 32), "agent": "Peer", "title": "Rewrite parser", "paths": []string{"src/parser.go"}}, &peer)
+	if len(peer.Overlaps) != 1 || !slices.Equal(peer.Overlaps[0].Paths, []string{"src/parser.go"}) {
+		t.Fatal("a file reported as changed was not claimed", peer.Overlaps)
+	}
+	start["title"], start["paths"] = "Edit docs and parser", []string{"docs", "src"}
+	for range 2 {
+		var widened TaskReport
+		mcpCall(t, client, "start_task", start, &widened)
+		if widened.ID != task.ID || widened.Revision != 3 || widened.Scope != "docs\nsrc" || widened.Note != "The parser needs a fix" || len(widened.Overlaps) != 1 {
+			t.Fatal("the open report did not take the new paths once", widened)
+		}
+	}
+	mcpCall(t, client, "complete_task", map[string]any{"task_key": key, "note": "Fixed and tested"}, nil)
+	start["title"] = "Another assignment"
+	rejectedTool(t, client, "start_task", start)
 }
 
 func TestQuestionWithInsufficientEvidenceWaitsForCheckpoint(t *testing.T) {
@@ -94,6 +127,33 @@ func TestQuestionWithInsufficientEvidenceWaitsForCheckpoint(t *testing.T) {
 	}
 	if err := r.answer(t.Context(), ws, q); err != nil || calls != 2 {
 		t.Fatal("answered question was dispatched again", calls, err)
+	}
+}
+
+// An agent can sign out while work that was given to it waits or runs.
+func TestWorkKeepsTheAgentsOfItsPass(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Inbox")
+	client := mcpSession(t, d, entry.Project.Folders[0].Path)
+	var task TaskReport
+	mcpCall(t, client, "start_task", map[string]any{"task_key": strings.Repeat("a", 32), "agent": "Claude", "title": "Draft"}, &task)
+	mcpCall(t, client, "ask_task", agentapi.AskTask{TaskID: task.ID, Question: "Which check passed?"}, nil)
+	calls := 0
+	signedIn := []agentworker.Agent{{Name: "claude", Run: func(context.Context, string, any) (string, error) {
+		calls++
+		return "The preview passed.", nil
+	}}}
+	r := folderReceiver{desktop: d, secret: "local", currentAgents: func() []agentworker.Agent { return signedIn }}
+	work, err := r.collect(t.Context())
+	if err != nil || len(work) != 1 || work[0].lane != modelLane {
+		t.Fatal(work, err)
+	}
+	signedIn = nil
+	if later, err := r.collect(t.Context()); err != nil || len(later) != 0 {
+		t.Fatal("asks an agent that signed out", later, err)
+	}
+	if err := work[0].run(t.Context()); err != nil || calls != 1 {
+		t.Fatal("a later pass changed the work of an earlier one", calls, err)
 	}
 }
 

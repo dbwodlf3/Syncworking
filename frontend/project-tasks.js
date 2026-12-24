@@ -1,223 +1,232 @@
-import { call } from './desktop.js';
-import { locale, t, translateError } from './i18n.js';
-import { projectName } from './project.js';
-import { el, setMessage } from './ui.js';
+import { call, errorText } from './desktop.js';
+import { dateFormat, locale, t, timeAgo, translateError, translates } from './i18n.js';
+import { overlapText } from './project-members.js';
+import { isStopped, projectName } from './project.js';
+import { closeAfter, confirmChange, el, focusHeading, nameActions, openDialog, setMessage, setText, updateRows } from './ui.js';
+import { openQuestions, sortWork, workFilters, workState } from './work.js';
 
-const dialog = el('project-tasks-dialog');
-const filters = el('project-task-filters');
-const list = el('project-task-list');
-let current = null;
+const emptyTexts = { working: 'tasksNoneWorking', issue: 'tasksNoIssues', finished: 'tasksNoneFinished' };
+const olderEntries = 30;
 
-const states = { working: 'tasksWorking', completed: 'tasksCompleted', requested: 'handoffRequested', issue: 'handoffIssue', declined: 'handoffDeclined' };
-const currentCheck = task => task.status === 'working' && task.questions?.find(q => q.kind === 'completion' && q.task_revision === task.revision);
-const awaitingOwner = task => {
-  const check = currentCheck(task);
-  return check && (!check.answer || check.answer.outcome === 'unknown');
-};
-const active = task => !task.needs_confirmation && !awaitingOwner(task) && ['working', 'requested', 'issue'].includes(task.status);
-const needsAttention = task => task.needs_confirmation || awaitingOwner(task) || task.status === 'issue' || task.app_step?.status === 'error';
+const formatTime = (value) => dateFormat().format(new Date(value));
+const pathsOf = (paths) => paths?.map((path) => path === '.' ? t('wholeFolder') : path).join('\n');
 
-function statusLabel(task) {
-  if (task.app_stopping) return 'appStopping';
-  if (task.app_step?.status === 'error') return 'appScriptError';
-  const check = currentCheck(task);
-  if (check) {
-    if (!check.answer) return 'taskCheckingOwner';
-    if (check.answer.outcome === 'unknown') return 'taskEvidencePending';
-    if (check.answer.outcome === 'working' && !task.needs_confirmation) return 'taskOwnerWorking';
-  }
-  if (task.awaiting_report) return 'taskAwaitingReport';
-  return task.needs_confirmation ? 'taskUnconfirmed' : states[task.status];
+// Texts that Syncworking wrote itself come with a code. Agents and other
+// versions write their own text.
+function noteOf(work) {
+  const { app_step: step, code, params, note } = work;
+  if (step?.error && workState(work).open) return step.line ? t('appErrorLine', { line: step.line, error: step.error }) : step.error;
+  return translates('job-' + code) ? t('job-' + code, params) : note;
 }
 
-function taskRow(task, dates) {
-  const item = el('project-task-row').content.firstElementChild.cloneNode(true);
-  item.dataset.status = needsAttention(task) ? 'issue' : task.status;
-  item.querySelector('h3').textContent = task.title;
-  item.querySelector('.task-state').textContent = t(statusLabel(task));
-  const owner = [task.agent, task.device].filter(Boolean).join(' · ');
-  const worker = [task.worker_agent, task.worker_device].filter(Boolean).join(' · ');
-  item.querySelector('.task-owner').textContent = worker ? owner + ' → ' + worker : owner;
-  const time = item.querySelector('time');
-  time.dateTime = task.updated_at;
-  time.textContent = t('taskUpdatedAt', { time: dates.format(new Date(task.updated_at)) });
-  const scope = item.querySelector('.task-scope');
-  const showInputs = task.service && !task.output_paths?.length;
-  if (task.worker_id) scope.previousElementSibling.dataset.i18n = showInputs ? 'handoffInputs' : 'handoffOutputs';
-  if (task.service?.startsWith('app.')) scope.previousElementSibling.dataset.i18n = 'appInputs';
-  scope.textContent = showInputs ? task.input_paths?.join('\n') : task.output_paths?.join('\n') ?? task.scope;
-  const note = item.querySelector('.task-note');
-  const step = task.app_step;
-  note.textContent = step?.error
-    ? (step.line ? t('appErrorLine', { line: step.line, error: step.error }) : step.error)
-    : task.note;
-  note.parentElement.hidden = !note.textContent;
-  const reply = item.querySelector('.task-reply');
-  reply.textContent = task.reply ?? '';
-  reply.parentElement.hidden = !task.reply;
-  const fields = [
-    ['.task-changes', task.checkpoint?.changed_paths?.join('\n')],
-    ['.task-next', task.status === 'working' && task.checkpoint?.next_step],
-  ];
-  if (task.worker_id && task.output_paths?.length && task.status === 'completed') {
-    const text = task.delivery
-      ? t('handoffVerifiedDelivery', { time: dates.format(new Date(task.delivery.verified_at)) })
-      : t('handoffCheckingDelivery');
-    fields.push(['.task-delivery', text]);
+function answerText({ code, report, text }) {
+  const lines = report ? [t('lastReport', {
+    state: t(report.status === 'completed' ? 'work-completed' : 'work-working'), time: formatTime(report.updated_at),
+  }), report.note] : [];
+  if (translates('answer-' + code)) lines.push(t('answer-' + code));
+  return lines.filter(Boolean).join('\n') || text;
+}
+
+const questionText = ({ kind, code, question }) => translates('question-' + (code ?? kind)) ? t('question-' + (code ?? kind)) : question;
+
+// What somebody has to answer stands in the list itself. The details keep every
+// question with its answer.
+const askedOf = (task) => openQuestions(task).filter(({ automatic }) => !automatic)
+  .map((asked) => t('taskAsked', { device: asked.device, question: questionText(asked) })).join('\n');
+
+function questionsOf(task) {
+  const checked = new Set(); // A completion check is asked again until the owner answers.
+  return (task.questions ?? []).filter(({ kind, task_revision: revision }) => {
+    if (kind !== 'completion') return true;
+    if (checked.has(revision)) return false;
+    return checked.add(revision);
+  }).flatMap(({ kind, code, device, question, answer }) => [
+    [t('taskQuestionFrom', { device }), questionText({ kind, code, question })],
+    [t('taskOwnerAnswer'), answer ? [answer.source === 'interactive' ? t('taskOwnerAgent') : answer.source, answerText(answer)]
+      .filter(Boolean).join(' · ') : t('taskAnswerPending')],
+  ]);
+}
+
+function fieldsOf(work, folder) {
+  const { checkpoint, delivery, worker_id: worker, output_paths: outputs, input_paths: inputs, service } = work;
+  const { open } = workState(work);
+  // A task that no agent has described yet covers no known files.
+  let scope = [t('taskScope'), !work.provisional && pathsOf(work.scope?.split('\n'))];
+  if (service?.startsWith('app.')) scope = [t('appInputs'), pathsOf(inputs)];
+  else if (outputs?.length) scope = [t('handoffOutputs'), pathsOf(outputs)];
+  else if (worker) scope = [t('handoffInputs'), pathsOf(inputs)];
+  const returned = outputs?.length && work.state === 'completed';
+  return [
+    [t('activityFolder'), folder],
+    scope,
+    [t('handoffReply'), work.reply],
+    [t('taskChangedFiles'), pathsOf(checkpoint?.changed_paths)],
+    [t('taskNextStep'), open && checkpoint?.next_step],
+    [t('handoffDelivery'), returned && (delivery ?
+      t('handoffVerifiedDelivery', { time: formatTime(delivery.verified_at) }) : t('handoffCheckingDelivery'))],
+    ...questionsOf(work),
+  ].filter(([, text]) => text);
+}
+
+export function createProjectTasks({ perform }) {
+  const dialog = el('project-tasks-dialog');
+  const filters = el('project-task-filters');
+  const results = el('project-tasks-results');
+  const older = el('older-project-tasks');
+  const completion = el('task-completion-dialog');
+  const note = el('task-completion-note');
+  let view = null; // The project in the open dialog, with its work once loaded.
+  let completing = null;
+
+  function setup(row) {
+    const [complete, close, cancel] = ['complete', 'close', 'cancel'].map((action) => row.querySelector(`[data-action="${action}"]`));
+    close.dataset.changes = cancel.dataset.changes = 'task/' + row.item.id;
+    complete.addEventListener('click', () => {
+      completing = row.item;
+      setText(el('task-completion-title'), titleOf(completing));
+      note.value = '';
+      openDialog(completion);
+    });
+    close.addEventListener('click', async () => {
+      const { id, revision } = row.item;
+      if (!await confirmChange({ action: t('closeTask'), name: titleOf(row.item), effect: t('closeTaskEffect') })) return;
+      perform(close, () => change('CloseProjectTask', id, revision));
+    });
+    cancel.addEventListener('click', async () => {
+      const { folder_id: folder, id, service } = row.item;
+      const effect = t(service ? 'cancelHandoffEffect' : 'cancelAgentRequestEffect');
+      // "Cancel" beside "Cancel request" would read like the same thing.
+      const dismiss = service?.startsWith('app.') ? t('cancel') : t('keepRequest');
+      if (!await confirmChange({ action: cancel.textContent, name: titleOf(row.item), effect, danger: true, dismiss })) return;
+      perform(cancel, () => change('CancelAgentHandoff', folder, id));
+    });
   }
-  for (const [selector, text] of fields) {
-    const field = item.querySelector(selector);
-    field.textContent = text || '';
-    field.parentElement.hidden = !text;
+
+  const titleOf = (work) => work.provisional ? t('taskUntitled') : work.title;
+  // Paths are relative to their folder, so a project with several names it.
+  const folderOf = (work) => view.folders.length > 1 && view.folders.find(({ ID }) => ID === work.folder_id)?.Name;
+
+  async function change(method, ...args) {
+    await call(method, view.id, ...args);
+    await load();
   }
-  const messages = item.querySelector('.task-questions');
-  const revisions = new Set();
-  for (const question of task.questions ?? []) {
-    const verification = question.kind === 'completion';
-    if (verification && revisions.has(question.task_revision)) continue;
-    if (verification) revisions.add(question.task_revision);
-    const line = el('task-question-row').content.cloneNode(true);
-    line.querySelector('dt').textContent = t('taskQuestionFrom', { device: question.device });
-    line.querySelector('.question-text').textContent = verification ? t('taskCompletionQuestion') : question.question;
-    const answer = question.answer;
-    const source = answer?.source === 'interactive' ? t('taskOwnerAgent') : answer?.source;
-    const reply = answer?.outcome === 'superseded' ? t('taskCheckSuperseded') : answer?.text;
-    line.querySelector('.question-answer').textContent = answer ? [source, reply].filter(Boolean).join(' · ') : t('taskAnswerPending');
-    messages.append(line);
+
+  function paint(row, work) {
+    const { label, tone, help } = workState(work);
+    row.querySelector('.state').dataset.state = tone;
+    setText(row.querySelector('h3'), titleOf(work));
+    const state = row.querySelector('.task-state');
+    state.dataset.state = tone;
+    setText(state, t(label));
+    const people = [[work.agent, work.device], [work.worker_agent, work.worker_device]];
+    setText(row.querySelector('.task-owner'), people.map((names) => names.filter(Boolean).join(' · ')).filter(Boolean).join(' → '));
+    const time = row.querySelector('time');
+    time.dateTime = work.updated_at;
+    time.title = t('taskUpdatedAt', { time: formatTime(work.updated_at) });
+    setText(time, timeAgo(work.updated_at));
+    setText(row.querySelector('.task-note'), work.inputs_changed ? '' : noteOf(work));
+    setText(row.querySelector('.task-question'), help === 'help-question' ? askedOf(work) : '');
+    setText(row.querySelector('.task-help'), translates(help) ? t(help) : '');
+    setText(row.querySelector('.task-overlap'), overlapText(work));
+    const fields = fieldsOf(work, folderOf(work));
+    row.querySelector('details').hidden = !fields.length;
+    updateRows(row.querySelector('.task-fields'), fields.map(([name, text], index) => ({ id: String(index), name, text })),
+      'task-field', () => {}, (field, { name, text }) => {
+        setText(field.querySelector('dt'), name);
+        setText(field.querySelector('dd'), text);
+      });
+    row.querySelector('[data-action="complete"]').hidden = !work.can_complete;
+    row.querySelector('[data-action="close"]').hidden = !work.can_close;
+    const cancel = row.querySelector('[data-action="cancel"]');
+    setText(cancel, work.can_cancel && t(work.service?.startsWith('app.') ? 'stopAppSession' : 'cancelHandoff'));
+    nameActions(row, titleOf(work));
   }
-  const complete = item.querySelector('.complete-task');
-  complete.hidden = !task.can_complete;
-  if (task.can_complete) complete.addEventListener('click', () => showCompletion(task));
-  const stop = item.querySelector('.stop-app-session');
-  stop.hidden = !task.stop_folder;
-  if (task.stop_folder) stop.addEventListener('click', async () => {
-    const view = current;
-    stop.disabled = true;
-    try {
-      await call('StopProjectAppSession', view.id, task.stop_folder, task.id);
-      await refreshProjectTasks();
-    } catch (error) {
-      if (current === view) setMessage('project-tasks-message', translateError(error?.message || String(error)));
-    } finally {
-      stop.disabled = false;
+
+  function renderList() {
+    const { work, finished, error } = view;
+    const states = work?.map((item) => workState(item)) ?? [];
+    const count = (filter) => states.filter(workFilters[filter]).length;
+    const omitted = work ? finished - states.filter(({ open }) => !open).length : 0; // Only the latest finished work is loaded.
+    for (const label of filters.querySelectorAll('label')) {
+      const filter = label.control.value;
+      const total = count(filter) + (['all', 'finished'].includes(filter) ? omitted : 0);
+      setText(label.querySelector('.task-count'), work && total.toLocaleString(locale()));
     }
+    const filter = filters.querySelector(':checked').value;
+    const visible = work?.filter((_, index) => workFilters[filter](states[index])) ?? [];
+    updateRows(el('project-task-list'), visible, 'project-task-row', setup, paint);
+    older.hidden = !omitted || !['all', 'finished'].includes(filter);
+    let message = '';
+    if (error) message = t('tasksLoadFailed', { error: translateError(error) });
+    else if (!work) message = t('tasksLoading');
+    else if (!visible.length) message = t(work.length ? emptyTexts[filter] : 'tasksEmpty');
+    setMessage('project-tasks-message', message, Boolean(error));
+    if (view.wanted) showWanted();
+  }
+
+  async function load() {
+    const current = view;
+    if (!dialog.open || current.pending || document.hidden) return;
+    current.pending = true;
+    try {
+      const { tasks, handoffs, finished } = await call('ProjectWork', current.id, current.limit);
+      current.work = sortWork({ tasks, handoffs });
+      current.finished = finished;
+      current.error = '';
+    } catch (error) {
+      current.error = errorText(error);
+    } finally {
+      current.pending = false;
+    }
+    // A request for a closed dialog can answer after another project has opened.
+    if (current === view && dialog.open) renderList();
+  }
+
+  function showWanted() {
+    const row = [...el('project-task-list').children].find(({ dataset }) => dataset.id === view.wanted);
+    if (!row) return;
+    view.wanted = '';
+    row.querySelector('details').open = true;
+    row.scrollIntoView({ block: 'nearest' });
+    focusHeading(row);
+  }
+
+  filters.addEventListener('change', () => {
+    renderList();
+    results.scrollTop = 0;
   });
-  for (const label of item.querySelectorAll('[data-i18n]')) {
-    label.textContent = t(label.dataset.i18n);
-  }
-  return item;
+  older.addEventListener('click', () => perform(older, () => {
+    const shown = view.work.filter((item) => !workState(item).open).length; // More than asked for if many ended today.
+    view.limit = Math.max(view.limit, shown) + olderEntries;
+    return load();
+  }));
+  el('task-completion-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const { id, revision } = completing;
+    perform(el('task-completion-submit'), async () => {
+      const close = closeAfter(completion);
+      await call('CompleteProjectTask', view.id, id, revision, note.value.trim());
+      close();
+      await load();
+    });
+  });
+
+  return {
+    load,
+    render({ id, state }) {
+      if (!dialog.open || view.id !== id || !state?.Entry) return;
+      setText(el('project-tasks-project'), projectName(state.Entry));
+      el('project-tasks-offline').hidden = !isStopped(state);
+      view.folders = state.Entry.Project.Folders ?? [];
+    },
+    // Opens the list, or one task of it, with what the page knows already.
+    open(project, { wanted = '', filter = 'all' } = {}) {
+      view = { id: project.id, limit: olderEntries, folders: [], wanted };
+      filters.querySelector(`[value="${filter}"]`).checked = true;
+      openDialog(dialog);
+      this.render(project);
+      renderList();
+      load();
+    },
+  };
 }
-
-function render() {
-  const { tasks, error } = current;
-  const filter = filters.querySelector(':checked').value;
-  const key = JSON.stringify([locale(), filter, tasks, error]);
-  if (key === current.rendered) return;
-  current.rendered = key;
-
-  const total = tasks?.length ?? 0;
-  const counts = { all: total, working: 0, issue: 0, completed: 0 };
-  for (const task of tasks ?? []) {
-    if (active(task)) counts.working++;
-    if (needsAttention(task)) counts.issue++;
-    if (task.status === 'completed') counts.completed++;
-  }
-  for (const label of filters.querySelectorAll('label')) {
-    label.querySelector('.task-count').textContent = tasks ? counts[label.control.value].toLocaleString(locale()) : '';
-  }
-  const visible = (tasks ?? []).filter(task => filter === 'all' || (filter === 'working' ? active(task) : filter === 'issue' ? needsAttention(task) : task.status === filter));
-  const dates = new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeStyle: 'short' });
-  const rows = document.createDocumentFragment();
-  for (const task of visible) rows.append(taskRow(task, dates));
-  list.replaceChildren(rows);
-
-  let message = '';
-  if (error) message = t('tasksLoadFailed', { error: translateError(error) });
-  else if (!tasks) message = t('tasksLoading');
-  else if (!total) message = t('tasksEmpty');
-  else if (!visible.length) message = t({working: 'tasksNoneWorking', issue: 'tasksNoIssues', completed: 'tasksNoneCompleted'}[filter]);
-  el('project-tasks-message').dataset.error = Boolean(error);
-  setMessage('project-tasks-message', message);
-}
-
-export async function refreshProjectTasks() {
-  const view = current;
-  if (!dialog.open || !view || view.pending || document.hidden) return;
-  view.pending = true;
-  try {
-    const [tasks, handoffs] = await Promise.all([call('ProjectTasks', view.id), call('ProjectHandoffs', view.id)]);
-    view.tasks = [...tasks, ...handoffs].sort((a, b) => Number(active(b)) - Number(active(a)) || Date.parse(b.updated_at) - Date.parse(a.updated_at));
-    view.error = '';
-  } catch (error) {
-    view.error = error?.message || String(error);
-  } finally {
-    view.pending = false;
-    // A request for a closed dialog can resolve after another project opens.
-    if (view === current && dialog.open) render();
-  }
-}
-
-const completion = el('task-completion-dialog');
-let selectedTask = null;
-function showCompletion(task) {
-  selectedTask = { project: current.id, task };
-  el('task-completion-title').textContent = task.title;
-  el('task-completion-note').value = '';
-  el('task-completion-submit').disabled = false;
-  setMessage('task-completion-error', '');
-  completion.showModal();
-}
-
-el('task-completion-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const selection = selectedTask;
-  const { project, task } = selection;
-  const note = el('task-completion-note').value.trim();
-  if (!note || new TextEncoder().encode(note).length > 2048) {
-    setMessage('task-completion-error', t('taskResultLength'));
-    return;
-  }
-  const submit = el('task-completion-submit');
-  submit.disabled = true;
-  try {
-    await call('CompleteProjectTask', project, task.id, task.revision, note);
-    if (selection === selectedTask && completion.open) completion.close();
-    await refreshProjectTasks();
-  } catch (error) {
-    if (selection === selectedTask) setMessage('task-completion-error', translateError(error?.message || String(error)));
-  } finally {
-    if (selection === selectedTask) submit.disabled = false;
-  }
-});
-el('cancel-task-completion').addEventListener('click', () => completion.close());
-
-export function updateTaskDialog(entry, running) {
-  if (!dialog.open) return;
-  if (entry?.ID !== current?.id) {
-    if (completion.open) completion.close();
-    dialog.close();
-    return;
-  }
-  el('project-tasks-project').textContent = projectName(entry);
-  el('project-tasks-offline').hidden = running;
-  render();
-}
-
-export function showProjectTasks(entry, running) {
-  if (!entry) return;
-  current = { id: entry.ID, tasks: null, error: '', pending: false, rendered: '' };
-  filters.querySelector('[value="all"]').checked = true;
-  dialog.showModal();
-  updateTaskDialog(entry, running);
-  el('project-tasks-results').scrollTop = 0;
-  void refreshProjectTasks();
-}
-
-filters.addEventListener('change', () => {
-  render();
-  el('project-tasks-results').scrollTop = 0;
-});
-el('refresh-project-tasks').addEventListener('click', refreshProjectTasks);
-dialog.addEventListener('close', () => {
-  if (!dialog.open) current = null;
-});

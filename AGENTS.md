@@ -6,6 +6,8 @@ Syncworking shares saved edits and keeps `.git` local to each PC. A folder recei
 
 ## Before every commit
 
+Run the [tests](docs/build-and-release.md#tests) that cover the change. Some need another program on this PC and skip themselves without it.
+
 Review `git status --short`, `git diff --cached --name-status` and `git diff --cached` immediately before committing. Check every staged path and hunk against the requested Syncworking change, including new files and renames. Stage only the intended changes. Preserve other contributors' work if the index contains unrelated edits.
 
 Check the proposed commit message, trailers, author and committer for personal details. Use an identity intended for publication. Git shows the effective identities with `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`.

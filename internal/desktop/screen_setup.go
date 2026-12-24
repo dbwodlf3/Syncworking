@@ -25,22 +25,23 @@ var screenTools = []screenTool{
 	{"Sunshine", "LizardByte.Sunshine", "Sunshine", "sunshine.exe"},
 }
 
-// Only the interactive installer's explicit selections start a download on launch.
-// Consume them once so reloading the webview does not replay setup.
-func (d *WindowService) TakeRemoteInstallSelection() []string {
+const openSSHTool = "OpenSSH"
+
+// InstallerSelection reads the tools chosen in the interactive installer.
+// Only these explicit choices start a setup when the app opens.
+func InstallerSelection(args []string) []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
 	var selected []string
-	d.remoteSetupOnce.Do(func() {
-		if runtime.GOOS == "windows" {
-			for _, tool := range screenTools {
-				if slices.Contains(os.Args[1:], "--install-"+tool.name+"=1") {
-					selected = append(selected, tool.name)
-				}
-			}
-			if slices.Contains(os.Args[1:], "--setup-ssh-server=1") {
-				selected = append(selected, "OpenSSH")
-			}
+	for _, tool := range screenTools {
+		if slices.Contains(args, "--install-"+tool.name+"=1") {
+			selected = append(selected, tool.name)
 		}
-	})
+	}
+	if slices.Contains(args, "--setup-ssh-server=1") {
+		selected = append(selected, openSSHTool)
+	}
 	return selected
 }
 
@@ -50,11 +51,11 @@ func (d *WindowService) InstallScreenTool(name string) error {
 	}
 	index := slices.IndexFunc(screenTools, func(tool screenTool) bool { return tool.name == name })
 	if index < 0 {
-		return errors.New("unknown remote screen tool")
+		return errors.New("설치할 수 없는 원격 화면 도구입니다")
 	}
 	tool := screenTools[index]
-	d.remoteSetupMu.Lock()
-	defer d.remoteSetupMu.Unlock()
+	d.installMu.Lock()
+	defer d.installMu.Unlock()
 	path, err := d.screenToolPath(tool.directory, tool.executable)
 	if err != nil {
 		return err

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 )
 
+var ErrTooLarge = errors.New("file exceeds the size limit")
+
 // ReadRegular bounds the read even if the file grows. Reject links and files
 // that were replaced between selecting the directory entry and opening it.
 func ReadRegular(path string, limit int64) ([]byte, error) {
@@ -28,11 +30,11 @@ func ReadRegularAt(root *os.Root, name string, limit int64) ([]byte, os.FileInfo
 	}
 	defer file.Close()
 	if info.Size() > limit {
-		return nil, nil, errors.New("file exceeds the size limit")
+		return nil, nil, ErrTooLarge
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if int64(len(data)) > limit {
-		return nil, nil, errors.New("file exceeds the size limit")
+		return nil, nil, ErrTooLarge
 	}
 	return data, info, err
 }

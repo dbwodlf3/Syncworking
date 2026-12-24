@@ -2,19 +2,18 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
+	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
+	"slices"
+	"sync"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/agentsetup"
 	"github.com/dbwodlf3/Syncworking/internal/agentworker"
-	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
-	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
 
 type detectedClient struct {
@@ -47,7 +46,6 @@ type setupAttempt struct {
 	path   string
 	client agentworker.Installation
 	status string
-	retry  time.Time
 }
 
 // The registry is populated only after local project creation or approved
@@ -58,9 +56,14 @@ type connectionMonitor struct {
 	state, program string
 	detect         func(...string) []agentworker.Installation
 	login          func(agentworker.Installation, context.Context, string) string
-	probeAt        time.Time
-	clients        map[string]detectedClient
-	attempts       map[clientFolder]setupAttempt
+	wake           chan struct{}
+
+	mu       sync.Mutex // Held for a whole pass and for a change by a person.
+	roots    []string
+	probeAt  time.Time
+	interval time.Duration
+	clients  map[string]detectedClient
+	attempts map[clientFolder]setupAttempt
 }
 
 func newConnectionMonitor(d *Desktop, state string) (*connectionMonitor, error) {
@@ -68,14 +71,14 @@ func newConnectionMonitor(d *Desktop, state string) (*connectionMonitor, error) 
 	if err != nil {
 		return nil, err
 	}
-	program, err = filepath.EvalSymlinks(program)
+	program, err = realpath.ResolveKeepingDrive(program)
 	if err != nil {
 		return nil, err
 	}
 	return &connectionMonitor{
 		desktop: d, state: state, program: program, setupEnabled: true,
 		detect: agentworker.Installations, login: agentworker.Installation.Login,
-		attempts: make(map[clientFolder]setupAttempt),
+		wake: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -88,85 +91,165 @@ func (m *connectionMonitor) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-m.wake:
+			m.mu.Lock()
+			m.probeAt, m.interval = time.Time{}, 0
+			m.mu.Unlock()
 		}
 	}
 }
 
 func (m *connectionMonitor) scan(ctx context.Context, now time.Time) {
-	entries, err := m.desktop.registry().Projects()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pass(ctx, now)
+}
+
+// pass follows the project list at once. Looking for clients and their logins
+// starts other programs, so while nothing changes it happens less and less.
+func (m *connectionMonitor) pass(ctx context.Context, now time.Time) {
+	catalog, err := m.desktop.registry().Catalog()
 	if err != nil {
 		return
 	}
-	roots := projects.SharedPaths(entries)
-	if len(roots) == 0 {
-		m.clients = nil
-		m.probeAt = time.Time{}
-	} else if !now.Before(m.probeAt) {
-		m.clients = map[string]detectedClient{}
-		for _, i := range m.detect(roots...) {
-			if ctx.Err() != nil {
-				return
-			}
-			state := "unsafe-program"
-			if i.Outside(roots) {
-				state = m.login(i, ctx, m.state)
-			}
-			m.clients[i.Name] = detectedClient{i, state}
+	roots := catalog.SharedPaths()
+	former := sync.OnceValue(func() []setupReceipt { return m.unregistered(roots) })
+	due := !now.Before(m.probeAt) || !slices.Equal(roots, m.roots)
+	clients := m.clients
+	var left []setupReceipt
+	if due {
+		// A project whose file cannot be read may own any of the other folders.
+		if m.setupEnabled && len(catalog.Unreadable) == 0 {
+			left = former()
 		}
-		m.probeAt = now.Add(time.Minute)
+		clients = nil
+		if len(roots)+len(left) > 0 {
+			clients = m.probe(ctx, roots)
+		}
 	}
 	statuses := make(map[string]map[string][]agentsetup.Status)
 	attempts := make(map[clientFolder]setupAttempt)
-	var active []agentworker.Agent
-	// Recheck paths even between authentication probes when a new share
-	// appears. Only executables outside every share may run on this PC.
-	for _, name := range []string{"codex", "claude"} {
-		i, ok := m.clients[name]
-		if os.Getenv("SYNCWORKING_ALLOW_MODEL_REVIEW") == "1" && ok && i.login == "signed-in" && i.Outside(roots) {
-			active = append(active, i.Agent())
+	for _, e := range catalog.Projects {
+		if !m.setupEnabled {
+			break
 		}
-	}
-	if !m.setupEnabled {
-		m.desktop.publishAgentConnections(nil, active)
-		return
-	}
-	safeProgram := (agentworker.Installation{Path: m.program}).Outside(roots)
-	for _, e := range entries {
-		byFolder := make(map[string][]agentsetup.Status)
+		statuses[e.ID] = make(map[string][]agentsetup.Status)
 		for _, f := range e.Project.Folders {
 			for _, name := range []string{"codex", "claude"} {
 				if ctx.Err() != nil {
 					return
 				}
-				key := clientFolder{e.ID, f.ID, name}
-				a := m.folderAttempt(ctx, now, key, f, safeProgram, roots)
+				key, client := clientFolder{e.ID, f.ID, name}, clients[name]
+				a, known := m.attempts[key]
+				if due || !known || a.path != f.Path || a.client != client.Installation {
+					a = setupAttempt{f.Path, client.Installation, m.setUp(ctx, e.ID, f, name, client, roots, former())}
+				}
 				attempts[key] = a
-				state := a.status
-				byFolder[f.ID] = append(byFolder[f.ID], agentsetup.Status{Client: name, State: state})
+				statuses[e.ID][f.ID] = append(statuses[e.ID][f.ID], agentsetup.Status{Client: name, State: a.status})
 			}
 		}
-		statuses[e.ID] = byFolder
 	}
-	m.attempts = attempts
-	m.desktop.publishAgentConnections(statuses, active)
+	for _, receipt := range left {
+		m.withdraw(ctx, receipt, clients[receipt.Client])
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if due {
+		m.interval = min(2*m.interval, time.Hour)
+		if m.interval == 0 || !maps.Equal(clients, m.clients) || !maps.Equal(attempts, m.attempts) {
+			m.interval = time.Minute
+		}
+		m.probeAt = now.Add(m.interval)
+	}
+	m.roots, m.clients, m.attempts = roots, clients, attempts
+	m.desktop.publishAgentConnections(statuses, m.reviewers(roots))
 }
 
-func (m *connectionMonitor) folderAttempt(ctx context.Context, now time.Time, key clientFolder, folder projects.Folder, safeProgram bool, roots []string) setupAttempt {
-	client, ok := m.clients[key.client]
-	if !ok {
-		return setupAttempt{status: "not-found"}
+func (m *connectionMonitor) probe(ctx context.Context, roots []string) map[string]detectedClient {
+	clients := make(map[string]detectedClient)
+	for _, i := range m.detect(roots...) {
+		login := "unsafe-program"
+		if i.Outside(roots) && ctx.Err() == nil {
+			login = m.login(i, ctx, m.state)
+		}
+		clients[i.Name] = detectedClient{i, login}
 	}
-	if client.login != "signed-in" {
-		return setupAttempt{status: client.login}
+	return clients
+}
+
+// reviewers lists the clients for background work. Only executables outside
+// every share may run on this PC. The list is never nil, even without a client.
+func (m *connectionMonitor) reviewers(roots []string) []agentworker.Agent {
+	active := []agentworker.Agent{}
+	if !m.desktop.modelReviewAllowed() {
+		return active
 	}
-	if !safeProgram || !client.Outside(roots) {
-		return setupAttempt{status: "unsafe-program"}
+	for _, name := range []string{"codex", "claude"} {
+		if i, ok := m.clients[name]; ok && i.login == "signed-in" && i.Outside(roots) {
+			active = append(active, i.Agent())
+		}
 	}
-	if last := m.attempts[key]; last.path == folder.Path && last.client == client.Installation && now.Before(last.retry) {
-		return last
+	return active
+}
+
+func (m *connectionMonitor) setUp(ctx context.Context, entryID string, folder projects.Folder, name string, client detectedClient, roots []string, former []setupReceipt) string {
+	physical, err := realpath.ResolveKeepingDrive(folder.Path)
+	if err != nil {
+		return "folder-unavailable"
 	}
-	state := m.connect(ctx, key.entry, folder, client.Installation, roots)
-	return setupAttempt{folder.Path, client.Installation, state, now.Add(time.Minute)}
+	receipt, receiptErr := m.receiptHere(name, folder.ID, physical, former)
+	switch {
+	case receipt.Removed:
+		return "removed"
+	case client.Path == "":
+		return "not-found"
+	case client.login != "signed-in" && !client.AppLogin: // The setup itself needs no login.
+		return client.login
+	case !client.Outside(roots) || !(agentworker.Installation{Path: m.program}).Outside(roots):
+		return "unsafe-program"
+	}
+	if problem := m.protectFolder(entryID, folder, physical); problem != "" {
+		return problem
+	}
+	if receiptErr != nil {
+		return "setup-failed"
+	}
+	next := setupReceipt{Client: name, Endpoint: m.endpoint(folder.ID, physical), Moves: receipt.Moves}
+	// Setup can wait for Git and for the client. It leaves the project library
+	// open to others. A folder that they remove meanwhile is withdrawn next.
+	state := agentsetup.Configure(ctx, client.Installation, next.Endpoint, receipt.Endpoint, roots...)
+	if state == "configured" && receipt != next && m.saveReceipt(next) != nil {
+		return "setup-failed"
+	}
+	return state
+}
+
+func (m *connectionMonitor) endpoint(folderID, physical string) agentsetup.Endpoint {
+	ep := agentsetup.Endpoint{Program: m.program, StateDir: m.state, FolderID: folderID, Folder: physical}
+	if usual, err := agentapi.DefaultState(); err == nil && filepath.Clean(m.state) == usual {
+		ep.StateDir = ""
+	}
+	return ep
+}
+
+// protectFolder confirms the registration. The same required Syncthing
+// defaults used on enrollment exclude both client settings directories before
+// any machine-specific path is written.
+func (m *connectionMonitor) protectFolder(entryID string, folder projects.Folder, physical string) (problem string) {
+	release, err := m.desktop.registry().LockFolderChanges()
+	if err != nil {
+		return "setup-failed"
+	}
+	defer release()
+	ws, refused := m.desktop.resolveTaskWorkspace(folder.Path)
+	if refused != nil || ws.entry.ID != entryID || ws.folder.ID != folder.ID || ws.folder.Path != physical || ws.relative != "." {
+		return "folder-unavailable"
+	}
+	if m.desktop.ignoreTemplate == "" || prepareIgnores(physical, m.desktop.ignoreTemplate) != nil {
+		return "ignore-required"
+	}
+	return ""
 }
 
 func (d *Desktop) publishAgentConnections(statuses map[string]map[string][]agentsetup.Status, active []agentworker.Agent) {
@@ -186,51 +269,4 @@ func (d *Desktop) publishAgentConnections(statuses map[string]map[string][]agent
 	}
 	d.agentConnections = statuses
 	d.signedInAgents = active
-}
-
-func (m *connectionMonitor) connect(ctx context.Context, entryID string, folder projects.Folder, i agentworker.Installation, roots []string) string {
-	store := m.desktop.registry()
-	release, err := store.LockFolderChanges()
-	if err != nil {
-		return "setup-failed"
-	}
-	defer release()
-	ws, problem := m.desktop.resolveTaskWorkspace(folder.Path)
-	if problem != nil || ws.entry.ID != entryID || ws.folder.ID != folder.ID || ws.relative != "." {
-		return "folder-unavailable"
-	}
-	// The same required Syncthing defaults used on enrollment exclude both
-	// client settings directories before any machine-specific path is written.
-	if m.desktop.ignoreTemplate == "" || prepareIgnores(ws.folder.Path, m.desktop.ignoreTemplate) != nil {
-		return "ignore-required"
-	}
-	dir := filepath.Join(m.state, "agent-connections")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "setup-failed"
-	}
-	physical := ws.folder.Path // resolveTaskWorkspace already resolved the physical root.
-	if runtime.GOOS == "windows" {
-		physical = strings.ToLower(physical)
-	}
-	receipt := filepath.Join(dir, manifest.ScopedID("client-setup", i.Name, physical)+".json")
-	var previous *agentsetup.Endpoint
-	data, err := os.ReadFile(receipt)
-	if err == nil {
-		if json.Unmarshal(data, &previous) != nil {
-			return "setup-failed"
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "setup-failed"
-	}
-	ep := agentsetup.Endpoint{Program: m.program, FolderID: folder.ID, StateDir: m.state}
-	if config, err := os.UserConfigDir(); err == nil && filepath.Clean(m.state) == filepath.Join(config, "Syncworking") {
-		ep.StateDir = ""
-	}
-	result := agentsetup.Configure(ctx, ws.folder.Path, i, ep, previous, roots...)
-	if result == "configured" && (previous == nil || *previous != ep) {
-		if err := atomicfile.WriteJSON(receipt, ep); err != nil {
-			return "setup-failed"
-		}
-	}
-	return result
 }

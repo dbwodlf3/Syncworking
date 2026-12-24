@@ -11,30 +11,29 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 )
 
+var errPeerMismatch = errors.New("연결 대상의 인증서를 확인할 수 없습니다")
+
 func verifyPinnedPeer(usage x509.ExtKeyUsage, matchesPin func(*x509.Certificate) bool) func(tls.ConnectionState) error {
 	return func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 || !matchesPin(state.PeerCertificates[0]) {
-			return errors.New("연결 대상의 인증서를 확인할 수 없습니다")
+			return errPeerMismatch
 		}
 		// The exact pinned leaf establishes identity even without a DNS name.
-		// X.509 still checks its validity period, usage and extensions.
+		// X.509 still checks its usage and extensions. Its dates are skipped,
+		// because they would compare the clocks of two PCs.
 		leaf := state.PeerCertificates[0]
 		roots := x509.NewCertPool()
 		roots.AddCert(leaf)
-		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{usage}})
+		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{usage}, CurrentTime: leaf.NotBefore})
 		return err
 	}
 }
 
-func syncthingClient(profile string, timeout time.Duration) *http.Client {
-	if timeout == 0 {
-		timeout = 1500 * time.Millisecond
-	}
+func syncthingClient(profile string) *http.Client {
 	// Load the private profile's current trust anchor on each new connection.
 	// Syncthing can generate or renew it after the client is constructed.
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -51,7 +50,6 @@ func syncthingClient(profile string, timeout time.Duration) *http.Client {
 		return dialer.DialContext(ctx, network, address)
 	}
 	return &http.Client{
-		Timeout:       timeout,
 		Transport:     &http.Transport{DialTLSContext: dial},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

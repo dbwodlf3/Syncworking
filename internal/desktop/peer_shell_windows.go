@@ -15,32 +15,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// terminalCommand returns the arguments for a Windows PowerShell console. The
+// console closes with the session, but keeps the message of a failed connection
+// on screen. SSH uses exit code 255 for its own errors.
+func terminalCommand(args []string) string {
+	return "-NoLogo -NoProfile -Command " + windows.EscapeArg(powerShellSSHCommand(args)+"; if ($LASTEXITCODE -eq 255) { pause }")
+}
+
 func openSSHTerminal(args []string) error {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
-	client := filepath.Join(system, "OpenSSH", "ssh.exe")
-	if info, err := os.Stat(client); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Stat(filepath.Join(system, "OpenSSH", "ssh.exe")); err != nil || !info.Mode().IsRegular() {
 		return errors.New("Windows 선택적 기능에서 이 PC에 OpenSSH 클라이언트를 설치하세요")
 	}
-	for i := range args {
-		args[i] = windows.EscapeArg(args[i])
-	}
 	// ShellExecute supplies a new interactive console when called from the GUI.
-	path, err := windows.UTF16PtrFromString(client)
-	if err != nil {
-		return err
-	}
-	params, err := windows.UTF16PtrFromString(strings.Join(args, " "))
-	if err != nil {
-		return err
-	}
-	dir, err := windows.UTF16PtrFromString(system)
-	if err != nil {
-		return err
-	}
-	return windows.ShellExecute(0, nil, path, params, dir, windows.SW_SHOWNORMAL)
+	shell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+	return shellExecute(shell, terminalCommand(args), system)
 }
 
 //go:embed openssh_setup.ps1

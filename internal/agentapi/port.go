@@ -13,6 +13,12 @@ import (
 const DefaultPort = 22255
 const portFile = "agent-api-port"
 
+// DefaultState is the state directory of a desktop instance.
+func DefaultState() (string, error) {
+	config, err := os.UserConfigDir()
+	return filepath.Join(config, "Syncworking"), err
+}
+
 func Port(state string) (int, error) {
 	b, err := atomicfile.ReadRegular(filepath.Join(state, portFile), 64)
 	if errors.Is(err, os.ErrNotExist) {

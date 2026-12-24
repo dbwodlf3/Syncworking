@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,31 +47,20 @@ func runUpdateFixture() error {
 	if err != nil {
 		return err
 	}
-	http.DefaultTransport = fixtureTransport(next, next, &atomic.Int32{})
+	http.DefaultTransport = &releaseServer{tag: "v1.2.3", image: next}
 	host := &testHost{}
-	m, err := New("v1.0.1", updater.New(host))
+	m, err := New("v1.0.1", updater.New(host), nil)
 	if err != nil {
 		return err
 	}
 	defer m.Close()
-	// No window or button click. The first pass represents an admission
-	// still in progress; the next one uses the real Windows swap helper.
-	attempts := 0
-	timeout := time.AfterFunc(15*time.Second, m.cancel)
-	defer timeout.Stop()
-	m.monitor(func(version string) error {
-		attempts++
-		if attempts == 1 {
-			return ErrDeferred
-		}
-		err = m.Restart(version, func() error { return nil })
-		if err != nil {
-			m.cancel()
-		}
+	version, err := m.Prepare()
+	if err != nil {
 		return err
-	}, time.Hour, time.Millisecond, 10*time.Millisecond)
-	if err != nil || !host.quit || attempts != 2 {
-		return fmt.Errorf("automatic restart: %v (attempts %d, quit %t)", err, attempts, host.quit)
+	}
+	// Hand over to the real Windows swap helper.
+	if err := m.Restart(version, func() error { return nil }); err != nil || !host.quit {
+		return fmt.Errorf("restart into %s: %v (quit %t)", version, err, host.quit)
 	}
 	return nil
 }
