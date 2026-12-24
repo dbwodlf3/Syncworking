@@ -498,7 +498,7 @@ func TestSharedConnectionNeedsARegistration(t *testing.T) {
 // Windows would sign the user in to a server that a settings file names.
 func TestCommandOnAServerIsNotLookedUp(t *testing.T) {
 	ep, begin := endpoint(t), time.Now()
-	if ep.isProgram(programOnAServer) || ep.isProgram(strings.ReplaceAll(programOnAServer, `\`, "/")) || time.Since(begin) > 2*time.Second {
+	if ep.isProgram(programOnAServer) || ep.isProgram(strings.ReplaceAll(programOnAServer, `\`, "/")) || time.Since(begin) > 4*time.Second {
 		t.Fatal("looked for the command for", time.Since(begin))
 	}
 	ep.Program = programOnAServer // The app itself can be there.

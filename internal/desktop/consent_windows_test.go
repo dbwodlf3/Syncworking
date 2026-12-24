@@ -79,7 +79,7 @@ func TestAskHere(t *testing.T) {
 		short, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
 		var once sync.Once
 		early := func(window uintptr) { once.Do(func() { press(delay, 1)(window) }) }
-		if got, took := ask(short, early); got != unanswered || took < 2*time.Second {
+		if got, took := ask(short, early); got != unanswered || short.Err() == nil {
 			t.Errorf("OK %v after the question appeared: %v after %v", delay, got, took)
 		}
 		cancel()

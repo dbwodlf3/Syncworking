@@ -62,7 +62,7 @@ func TestCacheReadsOnlyChangedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("removed", []string{"uno", "three"}, nil)
-	now := time.Now()
+	now := time.Now().Add(time.Minute) // It stays recent for the rest of the test.
 	write("c", `"3rd__"`, now)
 	check("recent", []string{"uno", "3rd__"}, []string{"c"})
 	write("c", `"trois"`, now) // The same size within the same tick.

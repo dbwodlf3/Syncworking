@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestExchangeKeepsALaterVersion(t *testing.T) {
@@ -64,17 +63,25 @@ func TestExchangeKeepsALaterVersion(t *testing.T) {
 func TestReplaceWaitsForAReader(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "record.json")
-	for _, content := range []string{"first", "second"} {
-		reader, err := os.Open(file)
-		if err == nil {
-			time.AfterFunc(20*time.Millisecond, func() { reader.Close() })
+	if err := Replace(file, dir, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	attempts := 0
+	if err := write(file, dir, []byte("second"), true, func(staged, name string) error {
+		if attempts++; attempts == 6 {
+			reader.Close()
 		}
-		if err := Replace(file, dir, []byte(content)); err != nil {
-			t.Fatal("a reader made the replacement fail", err)
-		}
-		if got, err := os.ReadFile(file); err != nil || string(got) != content {
-			t.Fatalf("file = %q, %v", got, err)
-		}
+		return os.Rename(staged, name)
+	}); err != nil {
+		t.Fatal("a reader made the replacement fail", err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "second" {
+		t.Fatalf("file = %q, %v", got, err)
 	}
 	exists := Create(file, []byte("third"))
 	if !errors.Is(exists, os.ErrExist) {

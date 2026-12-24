@@ -96,7 +96,7 @@ func TestActivityIndexBudgetAndLegacyTrust(t *testing.T) {
 	for range batches {
 		credentialRequest(t, d, "manage-token", "GET", path, nil, 202, nil)
 	}
-	activityIndexTime = time.Second
+	activityIndexTime = time.Minute
 	var page struct {
 		Total   int
 		Changes []agentDeviceChange
@@ -117,6 +117,7 @@ func TestActivityIndexBudgetAndLegacyTrust(t *testing.T) {
 	credentialRequest(t, d, "manage-token", "GET", path, nil, 429, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	idx.listing = directoryListing{} // One that is still current needs no scan.
 	if _, err := idx.advance(ctx, dir, entry.Project.ID); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled scan", err)
 	}

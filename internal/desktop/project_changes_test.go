@@ -240,9 +240,9 @@ func TestChangeRecordsAreReadAgainOnlyAfterAChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	merge(2)
-	// The coarse time of a directory that has just changed proves nothing. The next
+	// The coarse time of a directory proves nothing right after a change. The next
 	// merge has to read the records again.
-	session.changes.records = nil
+	session.changes.records, session.changes.read = nil, session.changes.modified.Add(time.Second)
 	merge(2)
 }
 

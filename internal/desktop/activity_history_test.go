@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -27,7 +28,8 @@ func verifyActivityHistorySync(t *testing.T, host *App, guest *Desktop, state De
 	const name = "baseline.txt"
 	prior := "already here"
 	for revision, text := range []string{"first recorded edit", "second recorded edit"} {
-		if err := os.WriteFile(filepath.Join(folder.Path, name), []byte(text), 0600); err != nil {
+		// In one step, because the engine records what it finds in between.
+		if err := atomicfile.Replace(filepath.Join(folder.Path, name), t.TempDir(), []byte(text)); err != nil {
 			t.Fatal(err)
 		}
 		if err := host.engine.active.api(http.MethodPost, "db/scan?folder="+folder.ID, nil, nil); err != nil {

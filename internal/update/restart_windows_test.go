@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -93,7 +94,9 @@ func TestWindowsUpdateRestartsIntoVerifiedImage(t *testing.T) {
 	want := fmt.Sprintf("%x", sha256.Sum256(image))
 	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); {
 		data, err := os.ReadFile(filepath.Join(dir, "restarted"))
-		if err == nil && string(data) == want && os.Remove(target) == nil {
+		// Windows keeps the file of a program that still runs, also of the helper.
+		programs, _ := filepath.Glob(target + "*")
+		if err == nil && string(data) == want && !slices.ContainsFunc(programs, func(name string) bool { return os.Remove(name) != nil }) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

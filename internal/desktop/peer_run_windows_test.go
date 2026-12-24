@@ -504,17 +504,20 @@ func TestPeerRunWaitsForTheOpenQuestion(t *testing.T) {
 	for _, word := range []string{"given up", "first", "second"} {
 		in := command("echo " + word)
 		in.SkipSync = true
+		began := time.Now()
 		run, err := pcs.borrower.runOnPeer(t.Context(), pcs.ws, in)
 		// It returns early, so that the agent can tell the user.
 		if err != nil || run.Status != agentapi.RunNeedsApproval || !strings.Contains(run.Message, "Tell the user") || run.Seconds > 10 {
 			t.Fatalf("%+v, %v", run, err)
 		}
 		// The other PC hears a little later in whole seconds how long that is.
-		closes := pcs.lender.lent.question.closes
-		if !slices.ContainsFunc([]int{-1, 0, 1}, func(seconds int) bool {
-			return strings.Contains(run.Message, closes.Add(time.Duration(seconds)*time.Second).Format(time.TimeOnly))
-		}) {
-			t.Errorf("%q, but the window closes at %v", run.Message, closes)
+		closes, late := pcs.lender.lent.question.closes, time.Since(began)
+		shown := false
+		for off := -time.Second; off <= late+time.Second; off += time.Second {
+			shown = shown || strings.Contains(run.Message, closes.Add(off).Format(time.TimeOnly))
+		}
+		if !shown {
+			t.Errorf("%q after %v, but the window closes at %v", run.Message, late, closes)
 		}
 		runs = append(runs, run)
 	}
@@ -1469,8 +1472,12 @@ func TestPeerRunReasons(t *testing.T) {
 // normally allows for an answer.
 func TestPeerRunOnABusyPC(t *testing.T) {
 	pcs := testRunPCs(t)
-	// It is also the limit for the handshake.
-	pcs.lender.nearby.direct.Load().server.WriteTimeout = time.Second
+	inbox := pcs.lender.nearby.direct.Load().server
+	answer := inbox.Handler
+	inbox.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+		answer.ServeHTTP(w, r)
+	})
 	find := pcs.lender.lent.find
 	pcs.lender.lent.find = func(offer runOffer, nearby, address string) (secretPeer, bool) {
 		time.Sleep(1500 * time.Millisecond)
@@ -1767,9 +1774,8 @@ func TestShortageHint(t *testing.T) {
 	}
 	peer := pcs.pc.peer
 	pcs.pc.peer = nil
-	if got := pcs.borrower.shortageHint(pcs.ws, short); got != "" {
-		t.Error("nobody can help: ", got)
-	}
+	// The hint also comes if the PC takes too long to find out.
+	await(t, "silence although nobody can help", func() bool { return pcs.borrower.shortageHint(pcs.ws, short) == "" })
 	pcs.pc.peer = peer
 	// The engine of a busy PC can take long, and so can opening a project.
 	stuck := make(chan struct{})

@@ -60,8 +60,9 @@ func TestFinishedRequestIsReadOnce(t *testing.T) {
 		}
 		setTime(t, report, at)
 	}
-	// A second write within the resolution of a timestamp has to be noticed.
-	recent, old := time.Now().Add(time.Second), time.Now().Add(-time.Hour)
+	// A second write within the resolution of a timestamp has to be noticed. A time
+	// that is more than two seconds ahead counts as old.
+	recent, old := time.Now().Add(1900*time.Millisecond), time.Now().Add(-time.Hour)
 	replace(data, recent)
 	if rows() != 1 {
 		t.Fatal("missing the finished request")

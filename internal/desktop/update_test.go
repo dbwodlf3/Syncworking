@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -65,50 +64,59 @@ func TestUpdateRollbackRestoresInTheNextProcess(t *testing.T) {
 }
 
 func TestFailedUpdateIsRetriedLessAndLess(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		d := &Desktop{library: t.TempDir(), lastProjectPath: filepath.Join(t.TempDir(), "last-project.json")}
-		entry := registerAgentProject(t, d, "Blocked update")
-		entry.Role = "guest"
-		if err := d.registry().Save(entry); err != nil {
+	d := &Desktop{library: t.TempDir(), lastProjectPath: filepath.Join(t.TempDir(), "last-project.json")}
+	entry := registerAgentProject(t, d, "Blocked update")
+	entry.Role = "guest"
+	if err := d.registry().Save(entry); err != nil {
+		t.Fatal(err)
+	}
+	due := func(version string) bool {
+		t.Helper()
+		due, err := d.automaticUpdateDue(version)
+		if err != nil {
 			t.Fatal(err)
 		}
-		due := func(version string) bool {
-			t.Helper()
-			due, err := d.automaticUpdateDue(version)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return due
-		}
-		for _, wait := range []time.Duration{30 * time.Minute, 6 * time.Hour, 24 * time.Hour} {
-			if !due("v1.2.3") {
-				t.Fatal("no attempt before waiting", wait)
-			}
-			if _, err := d.saveUpdateProjects("v1.2.3", true); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(wait - time.Second)
-			if due("v1.2.3") {
-				t.Fatal("next attempt came before", wait)
-			}
-			time.Sleep(time.Second)
-		}
-		// Postponing an attempt does not forget the earlier ones.
-		if err := d.postponeUpdate("v1.2.3", time.Hour); err != nil {
+		return due
+	}
+	pass := func(duration time.Duration) {
+		t.Helper()
+		later, err := d.readPostponedUpdate("v1.2.3")
+		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Hour)
+		later.Until = later.Until.Add(-duration)
+		if err := atomicfile.WriteJSON(d.postponedUpdatePath(), later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, wait := range []time.Duration{30 * time.Minute, 6 * time.Hour, 24 * time.Hour} {
+		if !due("v1.2.3") {
+			t.Fatal("no attempt before waiting", wait)
+		}
 		if _, err := d.saveUpdateProjects("v1.2.3", true); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(365 * 24 * time.Hour)
-		if due("v1.2.3") || !due("v1.2.4") {
-			t.Fatal("did not stop after the last attempt, or stopped for a newer release too")
+		pass(wait - time.Minute)
+		if due("v1.2.3") {
+			t.Fatal("next attempt came before", wait)
 		}
-		if _, err := d.saveUpdateProjects("v1.2.3", false); err != nil {
-			t.Fatal("a person can still try", err)
-		}
-	})
+		pass(time.Minute)
+	}
+	// Postponing an attempt does not forget the earlier ones.
+	if err := d.postponeUpdate("v1.2.3", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	pass(time.Hour)
+	if _, err := d.saveUpdateProjects("v1.2.3", true); err != nil {
+		t.Fatal(err)
+	}
+	pass(365 * 24 * time.Hour)
+	if due("v1.2.3") || !due("v1.2.4") {
+		t.Fatal("did not stop after the last attempt, or stopped for a newer release too")
+	}
+	if _, err := d.saveUpdateProjects("v1.2.3", false); err != nil {
+		t.Fatal("a person can still try", err)
+	}
 }
 
 func TestDamagedUpdateNotesDoNotBlockUpdates(t *testing.T) {

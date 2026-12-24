@@ -3,6 +3,7 @@ package peerrun
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -198,12 +199,13 @@ func TestLimitAfterTheEnd(t *testing.T) {
 			t.Errorf("%q: %v", output.text.String(), err)
 			return
 		}
+		// This helper runs until Execute has seen the end of the command.
 		for deadline := time.Now().Add(30 * time.Second); !process.Exited(pid) && time.Now().Before(deadline); {
 			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(300 * time.Millisecond)
 	}()
-	exit, err := Execute(ctx, Command{Shell: PowerShell, Line: "$PID; exit 3", Dir: t.TempDir()}, testMemory, &output)
+	const line = "(Start-Process ping -ArgumentList '-n','60','127.0.0.1' -NoNewWindow -RedirectStandardOutput ping.txt -PassThru).Id; exit 3"
+	exit, err := Execute(ctx, Command{Shell: PowerShell, Line: line, Dir: t.TempDir()}, testMemory, &output)
 	if err != nil || exit.Code != 3 {
 		t.Errorf("%+v, %v", exit, err)
 	}
@@ -344,7 +346,8 @@ func startWaitingCommand(t *testing.T, ctx context.Context, line string) *toldCo
 
 // startHungryCommand starts one that takes 600 MB and keeps them until it has to end.
 func startHungryCommand(t *testing.T, memoryLimit uint64) *toldCommand {
-	return startToldCommand(t, t.Context(), memoryLimit, "await take; $x = New-Object byte[] 600MB; $null > allocated; await end; exit 3")
+	return startToldCommand(t, t.Context(), memoryLimit,
+		"await take; $code = 1; try {$x = New-Object byte[] 600MB; $null > allocated; $code = 3} catch {}; await end; exit $code")
 }
 
 func (c *toldCommand) await(t *testing.T, what string) {
@@ -379,6 +382,12 @@ func (c *toldCommand) tell(t *testing.T, what string) {
 	}
 }
 
+func refusedMemory() bool {
+	commands.mu.Lock()
+	defer commands.mu.Unlock()
+	return slices.Contains(slices.Collect(maps.Values(commands.refused)), true)
+}
+
 func TestCommandsShareTheMemoryLimit(t *testing.T) {
 	// It started when much more was free.
 	idle := startHungryCommand(t, 8*testMemory)
@@ -386,6 +395,10 @@ func TestCommandsShareTheMemoryLimit(t *testing.T) {
 	first.tell(t, "take")
 	first.await(t, "allocated")
 	second.tell(t, "take")
+	// Windows reports a refusal a little later.
+	for deadline := time.Now().Add(time.Minute); !refusedMemory() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	second.tell(t, "end")
 	if exit := <-second.exit; exit.Code != 1 || !exit.MemoryLimited {
 		t.Errorf("both have got the memory that was free for one: %+v", exit)

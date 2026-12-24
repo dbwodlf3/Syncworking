@@ -90,13 +90,32 @@ func TestConnectionFollowsTheApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+	tools := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
 		ToolListChangedHandler: func(_ context.Context, _ *mcp.ToolListChangedRequest) { changes <- struct{}{} },
-	}).Connect(ctx, ct, nil)
+	})
+	subscribed := make(chan struct{}, 8)
+	tools.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			if method == "notifications/subscriptions/acknowledged" {
+				subscribed <- struct{}{}
+			}
+			return next(ctx, method, request)
+		}
+	})
+	client, err := tools.Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	await := func(event <-chan struct{}, missing string) {
+		t.Helper()
+		select {
+		case <-event:
+		case <-time.After(time.Minute):
+			t.Fatal(missing)
+		}
+	}
+	await(subscribed, "the client does not follow the tools")
 	has := func(name string) bool {
 		t.Helper()
 		list, err := client.ListTools(ctx, nil)
@@ -127,11 +146,7 @@ func TestConnectionFollowsTheApp(t *testing.T) {
 	if text, ok := call("list_tasks"); !ok {
 		t.Fatal("the app started later:", text)
 	}
-	select {
-	case <-changes:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the client was not told about the tools of the running app")
-	}
+	await(changes, "the client was not told about the tools of the running app")
 	if !has("request_peer_ssh") {
 		t.Fatal("missing the tools of the running app")
 	}

@@ -156,9 +156,13 @@ func TestJoinCanStopWhileTheManagerIsSilent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer silent.Close()
-	reached := make(chan net.Conn, 1)
+	reached := make(chan net.Conn, 10)
 	go func() {
-		if conn, err := silent.Accept(); err == nil {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
 			reached <- conn
 		}
 	}()
@@ -170,10 +174,9 @@ func TestJoinCanStopWhileTheManagerIsSilent(t *testing.T) {
 		result <- err
 	}()
 	conn := <-reached
-	started := time.Now()
 	guest.Stop() // A request to another PC must not hold the project.
-	if waited := time.Since(started); waited > time.Second {
-		t.Fatalf("stopping waited %v for the Manager", waited)
+	if len(reached) != 0 {
+		t.Fatal("stopping waited for the Manager")
 	}
 	silent.Close()
 	conn.Close()

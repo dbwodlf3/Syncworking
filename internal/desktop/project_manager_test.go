@@ -39,6 +39,7 @@ type membershipEngine struct {
 	config       map[string]any
 	connected    map[string]string // The folder state that each connected device reports.
 	stalled      string            // Requests with this in their address get no answer in time.
+	answers      int               // So many of them still get one.
 	address      string            // Of the connected devices.
 	synced       []string          // Devices whose files were seen here.
 	deletions    int               // Local deletions that those devices have not received.
@@ -119,10 +120,22 @@ func (engine *membershipEngine) setConnected(state string, ids ...string) {
 	}
 }
 
-func (engine *membershipEngine) stall(address string) {
+func (engine *membershipEngine) stall(address string) { engine.stallAfter(0, address) }
+
+func (engine *membershipEngine) stallAfter(answers int, address string) {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	engine.stalled = address
+	engine.answers, engine.stalled = answers, address
+}
+
+func (engine *membershipEngine) isBusy(r *http.Request) bool {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.stalled == "" || !strings.Contains(r.URL.String(), engine.stalled) {
+		return false
+	}
+	engine.answers--
+	return engine.answers < 0
 }
 
 func (engine *membershipEngine) shares(id string) bool {
@@ -140,12 +153,6 @@ func (engine *membershipEngine) setFolders(scanStatus, deletions int) {
 func (engine *membershipEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	if engine.stalled != "" && strings.Contains(r.URL.String(), engine.stalled) {
-		engine.mu.Unlock()
-		<-r.Context().Done()
-		engine.mu.Lock()
-		return
-	}
 	endpoint := strings.TrimPrefix(r.URL.Path, "/rest/")
 	if id, ok := strings.CutPrefix(endpoint, "config/devices/"); ok && r.Method == http.MethodDelete {
 		engine.config["devices"] = slices.DeleteFunc(engine.config["devices"].([]any), func(device any) bool {
@@ -273,7 +280,7 @@ func openMember(t *testing.T, d *Desktop, entry projects.Entry, devices ...strin
 	}}
 	api := httptest.NewServer(engine)
 	t.Cleanup(api.Close)
-	session.url, session.client = api.URL, api.Client()
+	session.url, session.client = api.URL, &http.Client{Transport: impatientClient{api.Client().Transport, engine.isBusy}}
 	ws := &App{store: d.registry(), active: &entry, engine: &syncEngine{
 		root: d.root, active: session, syncPort: 22001, ignoreTemplate: d.ignoreTemplate, activityIndexes: &d.activityIndexes,
 	}}
@@ -1616,7 +1623,8 @@ func TestProjectContinuesAfterManagerLeaves(t *testing.T) {
 	former, manager, guest := testDesktop(t), testDesktop(t), testDesktop(t)
 	wait := func(description string, check func() bool) {
 		t.Helper()
-		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
+		// The engine pauses for a minute after another program has held a file.
+		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
 			if check() {
 				return
 			}
@@ -1637,17 +1645,10 @@ func TestProjectContinuesAfterManagerLeaves(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, path := range paths {
-			data, _ := os.ReadFile(path)
+			data, _ := atomicfile.ReadRegular(path, 1<<20) // It lets the engine replace the file meanwhile.
 			files[filepath.Base(path)] = string(data)
 		}
 		return files
-	}
-	// Three engines share this PC, so each one gets more time to answer.
-	allowTime := func(d *Desktop, id string) {
-		engine := d.lookup(id).engine
-		engine.mu.Lock()
-		defer engine.mu.Unlock()
-		engine.apiTimeout, engine.active.apiTimeout = time.Minute, time.Minute
 	}
 	status := func(d *Desktop, id string) DesktopState {
 		t.Helper()
@@ -1692,9 +1693,9 @@ func TestProjectContinuesAfterManagerLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		allowTime(member, memberID)
 		approve(host, id, member, memberID)
 		member.refreshSession(memberID, member.lookup(memberID))
+		awaitPorts(t, member)
 		return memberID, admitted(member, memberID)
 	}
 
@@ -1707,7 +1708,7 @@ func TestProjectContinuesAfterManagerLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectID := created.Entry.Project.ID
-	allowTime(former, projectID)
+	awaitPorts(t, former)
 	writer, err := manifest.WriterID(former.projectManifestDir(*created.Entry))
 	if err != nil {
 		t.Fatal(err)

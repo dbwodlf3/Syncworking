@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 )
 
 func TestTildeDirectorySync(t *testing.T) {
@@ -74,7 +76,8 @@ func TestTildeDirectorySync(t *testing.T) {
 	waitFor := func(root, name, want string) {
 		t.Helper()
 		for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); {
-			if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name))); err == nil && string(data) == want {
+			// This way of reading lets the engine replace the file meanwhile.
+			if data, err := atomicfile.ReadRegular(filepath.Join(root, filepath.FromSlash(name)), 1<<20); err == nil && string(data) == want {
 				return
 			}
 			time.Sleep(150 * time.Millisecond)

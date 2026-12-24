@@ -48,7 +48,6 @@ func TestPublishFolder(t *testing.T) {
 		t.Skip("set SYNCWORKING_TEST_SYNCTHING")
 	}
 	app := testApp(t, "host", &Desktop{library: t.TempDir()})
-	app.engine.apiTimeout = time.Minute
 	pc, elsewhere := syncedPC{app: app, directory: t.TempDir()}, syncedPC{directory: t.TempDir()}
 	path := func(name string) string { return filepath.Join(pc.directory, filepath.FromSlash(name)) }
 	must := func(err error) {
@@ -87,7 +86,7 @@ func TestPublishFolder(t *testing.T) {
 		client := *session.client
 		scans = &recordedScans{RoundTripper: client.Transport}
 		client.Transport = scans
-		publisher = &syncSession{url: session.url, key: session.key, client: &client, done: session.done, started: session.started, apiTimeout: time.Minute}
+		publisher = &syncSession{url: session.url, key: session.key, client: &client, done: session.done, started: session.started}
 		noted, _ := session.published.Load(folder.ID)
 		publisher.published.Store(folder.ID, noted)
 	}

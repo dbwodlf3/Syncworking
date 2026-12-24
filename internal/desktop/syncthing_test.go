@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -49,12 +50,9 @@ func testApp(t *testing.T, name string, ports *Desktop) *App {
 
 func testSyncthingPeers(t *testing.T) (*App, *App) {
 	t.Helper()
-	// Both engines initialize their databases on the same machine. On a cold
-	// Windows builder even the first per-folder status read can take 15s.
 	// Peers keep distinct LAN ports across restarts, even while both are offline.
 	ports := &Desktop{library: t.TempDir()}
 	host, guest := testApp(t, "host", ports), testApp(t, "guest", ports)
-	host.engine.apiTimeout, guest.engine.apiTimeout = time.Minute, time.Minute
 	return host, guest
 }
 
@@ -647,7 +645,8 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(40 * time.Second)
 		for time.Now().Before(deadline) {
-			if contents, err := os.ReadFile(file); err == nil && string(contents) == want {
+			// This way of reading lets the engine replace the file meanwhile.
+			if contents, err := atomicfile.ReadRegular(file, 1<<20); err == nil && string(contents) == want {
 				return
 			}
 			time.Sleep(125 * time.Millisecond)

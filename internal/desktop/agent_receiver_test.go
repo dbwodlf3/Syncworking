@@ -241,9 +241,10 @@ func verifyResidentPeers(t *testing.T, host, guest *Desktop, a, b *mcp.ClientSes
 	mcpCall(t, b, "ask_task", agentapi.AskTask{TaskID: taskID, Question: "Latest status?", Kind: "status"}, nil)
 	awaitPeer(t, "review evidence and independent output receipt", func() bool {
 		var d, previous, verified handoff.Detail
-		mcpCall(t, a, "get_handoff", handoff.Lookup{ID: review.ID}, &d)
-		mcpCall(t, a, "get_handoff", handoff.Lookup{ID: check.ID}, &verified)
-		mcpCall(t, b, "get_handoff", handoff.Lookup{ID: jobID}, &previous)
+		if mcpTry(t, a, "get_handoff", handoff.Lookup{ID: review.ID}, &d) != "" || mcpTry(t, a, "get_handoff", handoff.Lookup{ID: check.ID}, &verified) != "" ||
+			mcpTry(t, b, "get_handoff", handoff.Lookup{ID: jobID}, &previous) != "" {
+			return false
+		}
 		return d.Report.Evidence != nil && d.Report.Status == "completed" && d.Report.Note == "Reviewed the synchronized scene text." &&
 			slices.Equal(d.Report.Evidence.Inputs, review.Inputs) && verified.Report.Evidence != nil && slices.Equal(verified.Report.Evidence.Inputs, check.Inputs) &&
 			previous.Delivery != nil && slices.Equal(previous.Delivery.Outputs, previous.Report.Outputs)

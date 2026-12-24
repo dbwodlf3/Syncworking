@@ -67,16 +67,15 @@ type Peer struct {
 	paused      bool
 }
 
-const (
-	pollLimit  = 1500 * time.Millisecond
-	applyLimit = time.Minute
-)
+const applyLimit = time.Minute
+
+var pollLimit = 1500 * time.Millisecond
 
 // api calls the local engine. A read gives up quickly, because callers poll
 // and hold the project's lock. A change waits, because abandoning it would
 // report a failure for something that the engine still completes.
 func (session *syncSession) api(method, endpoint string, data, output any) error {
-	limit := max(pollLimit, session.apiTimeout)
+	limit := pollLimit
 	if method != http.MethodGet {
 		limit = applyLimit
 	}

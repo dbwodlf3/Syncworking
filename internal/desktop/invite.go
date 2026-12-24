@@ -213,7 +213,7 @@ func (a *admissions) listen(host string, port int) (int, error) {
 		handler.HandleFunc("POST /files", a.files)
 		handler.HandleFunc("POST /decline", a.decline)
 		a.server = &http.Server{
-			Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second,
+			Handler: handler, ReadHeaderTimeout: peerLimit, ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second,
 			TLSConfig: &tls.Config{
 				MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 				Certificates: []tls.Certificate{certificate},
@@ -654,6 +654,9 @@ func (code connectionCode) decline(id string) {
 	}
 }
 
+// Another PC that needs longer for an answer cannot be reached at the moment.
+var peerLimit = 3 * time.Second
+
 func (code connectionCode) postAdmission(path string, request joinRequest, identity ...tls.Certificate) (*http.Response, error) {
 	tlsConfig := &tls.Config{
 		Certificates:     identity,
@@ -666,7 +669,7 @@ func (code connectionCode) postAdmission(path string, request joinRequest, ident
 			return hex.EncodeToString(hash[:]) == code.Fingerprint
 		}),
 	}
-	limit := 3 * time.Second
+	limit := peerLimit
 	transport := &http.Transport{
 		TLSClientConfig: tlsConfig, DisableKeepAlives: true,
 		DialContext: (&net.Dialer{Timeout: limit}).DialContext, TLSHandshakeTimeout: limit,

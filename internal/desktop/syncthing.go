@@ -35,7 +35,6 @@ type syncEngine struct {
 	root           string
 	ignoreTemplate string
 	syncPort       int
-	apiTimeout     time.Duration // Extends polling on slow test machines.
 	active         *syncSession
 	deviceName     func() string
 	nearby         *nearbyDiscovery
@@ -47,7 +46,6 @@ type syncSession struct {
 	key, projectID, url string
 	client              *http.Client
 	selectedBinary      string
-	apiTimeout          time.Duration
 	project             projects.Project
 	unavailable         map[string]string // Folder ID to the reason it is paused.
 	folderProblems      map[string]FolderStatus
@@ -271,7 +269,7 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	session := &syncSession{
 		selectedBinary: binary, pausedStartup: paused, started: started, held: held, absent: absent,
 		key: key, projectID: projectID, role: role, manifestDir: manifestDir,
-		url: controlURL, client: syncthingClient(profile), apiTimeout: engine.apiTimeout, port: engine.syncPort, process: cmd.Process,
+		url: controlURL, client: syncthingClient(profile), port: engine.syncPort, process: cmd.Process,
 		logPath: logPath, done: make(chan struct{}), deviceName: engine.localDeviceName, nearby: engine.nearby,
 	}
 	engine.active = session
