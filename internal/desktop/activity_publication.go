@@ -58,11 +58,11 @@ func (j activityJournal) commit(p activityPublication) error {
 func (j activityJournal) publish(p activityPublication) error {
 	name := activityBatchFile(p.Batch.DeviceID, p.Start)
 	batch := activityBatch{ProjectContributor: p.Batch, deviceSignature: deviceSignature{p.Certificate, p.Signature}}
-	files := slices.DeleteFunc(batch.Files, func(file ActivityFile) bool { return !file.valid(j.projectID) })
+	files := batch.accepted(j.projectID)
 	if len(files) == 0 {
 		return nil
 	}
-	if len(files) != len(batch.Files) {
+	if !slices.Equal(files, batch.Files) {
 		p.Batch.Files, batch.Files = files, files
 		batch.deviceSignature = deviceSignature{}
 	}

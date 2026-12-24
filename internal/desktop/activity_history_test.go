@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -382,8 +383,10 @@ func TestActivityResumeRechecksReservedPaths(t *testing.T) {
 	if found, err := manifest.Read(filepath.Join(directory, name), &published); err != nil || !found {
 		t.Fatalf("read published batch: %v", err)
 	}
-	if verified, _ := published.verify(project, name); !verified || len(published.Files) != 1 || published.Files[0] != file {
-		t.Fatalf("expected only the re-signed public edit: %+v", published.Files)
+	hidden := private
+	hidden.Path = ""
+	if verified, _ := published.verify(project, name); !verified || !slices.Equal(published.Files, []ActivityFile{hidden, file}) {
+		t.Fatalf("expected a signed report without the private name: %+v", published.Files)
 	}
 	pending = activityPublication{Start: 10, Next: activityCursor{Offset: 20},
 		Batch: ProjectContributor{DeviceID: device, Files: []ActivityFile{private}}}
@@ -393,8 +396,10 @@ func TestActivityResumeRechecksReservedPaths(t *testing.T) {
 	if err := journal.resume(device); err != nil {
 		t.Fatalf("resuming private batch: %v", err)
 	}
-	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
-		t.Fatalf("unexpected publication: %v, %v", entries, err)
+	published = activityBatch{}
+	if found, err := manifest.Read(filepath.Join(directory, activityBatchFile(device, 10)), &published); err != nil || !found ||
+		!slices.Equal(published.Files, []ActivityFile{hidden}) {
+		t.Fatalf("published a private name: %+v, %v", published.Files, err)
 	}
 	var cursor activityCursor
 	if _, err := manifest.Read(journal.cursorPath, &cursor); err != nil || cursor.Offset != 20 {

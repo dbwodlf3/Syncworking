@@ -176,16 +176,16 @@ func (s *syncSession) cleanBatch(root *os.Root, name string, removed []string) e
 	if err != nil {
 		return err
 	}
-	recorded := len(batch.Files)
-	batch.Files = slices.DeleteFunc(batch.Files, func(file ActivityFile) bool {
-		return slices.Contains(removed, file.FolderID) || !file.valid(s.projectID)
+	left := slices.DeleteFunc(batch.accepted(s.projectID), func(file ActivityFile) bool {
+		return slices.Contains(removed, file.FolderID)
 	})
-	if len(batch.Files) == recorded {
+	if len(left) == len(batch.Files) {
 		return nil
 	}
-	if len(batch.Files) == 0 {
+	if len(left) == 0 {
 		return root.Remove(name)
 	}
+	batch.Files = left
 	if verified {
 		if err := batch.sign(filepath.Dir(s.manifestDir), s.projectID, name); err != nil {
 			return err

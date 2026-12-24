@@ -216,7 +216,7 @@ func (idx *activityIndex) page(ctx context.Context, folders []string, page activ
 		where, order = "at>=?1 AND device=?3 AND folder=?4 AND path=?5", "at DESC,batch,seq"
 		args = append(args, file.deviceID, file.folderID, file.path)
 	}
-	where += " AND folder IN (SELECT value FROM json_each(?2))"
+	where += " AND path<>'' AND folder IN (SELECT value FROM json_each(?2))"
 	var total int
 	if err := idx.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE "+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -304,7 +304,10 @@ func indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, 
 	if err != nil {
 		return err
 	}
-	size, modified := info.Size(), info.ModTime().UnixNano()
+	// Versions up to 1.0.14 store the size itself and leave out entries with a private
+	// name. With its complement, a report of theirs is read once more, and the lists stay
+	// visible meanwhile.
+	size, modified := ^info.Size(), info.ModTime().UnixNano()
 	res, err := tx.ExecContext(ctx, "UPDATE batches SET seen=? WHERE name=? AND modified=? AND size=?", generation, name, modified, size)
 	if err != nil {
 		return err
