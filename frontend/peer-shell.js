@@ -41,7 +41,9 @@ export function createPeerShell({ perform, notice, report }) {
     el('ssh-pairing').hidden = manual();
     el('ssh-account').hidden = el('ssh-account').disabled = !manual();
     setText(el('ssh-server-check'), problem ? translateError(problem) : status && t(serverTexts[status], { port }));
-    setText(el('ssh-login-check'), login && status !== 'checking' && t(loginTexts[login] ?? 'sshLoginFailed'));
+    // What is remembered about an approval is no answer of this check.
+    const known = status !== 'checking' || login === 'awaiting_approval';
+    setText(el('ssh-login-check'), status && t(loginTexts[known ? login : 'not_checked'] ?? 'sshLoginFailed'));
     el('ssh-checks').hidden = !status;
     const undelivered = advertised === false && unanswered.includes(login);
     const replaces = approved.includes(login);

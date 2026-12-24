@@ -30,7 +30,10 @@ export function createSSHApproval({ attempt, perform, notice, install }) {
       setupNeeded = false;
       if (alreadyAuthorized) {
         showStep();
-        notice('sshServerReady', { values: { port } });
+        if (dialog.open) {
+          notice('sshServerReady', { values: { port } });
+          el('ssh-administrator').scrollIntoView({ block: 'nearest' }); // The next step.
+        }
         return;
       }
     }

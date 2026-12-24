@@ -363,7 +363,7 @@ const spaceDialog = createSpaceDialog({
   },
 });
 const removal = createProjectRemoval({ perform, paintControls, notice, leave: leaveProject });
-const projectSettings = createProjectSettings({ attempt, perform, notice, removal });
+const projectSettings = createProjectSettings({ attempt, perform, notice, report, removal });
 const tasks = createProjectTasks({ perform, notice });
 const activity = createProjectActivity({ attempt, notice });
 const now = createProjectNow({ getProject, onChange: paint, getRunning: () => items.filter(isSyncing).map(({ id }) => id) });

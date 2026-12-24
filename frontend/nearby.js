@@ -44,14 +44,16 @@ export function createNearby({ perform, accept, onChange }) {
     setText(row.querySelector('strong'), Name);
     setText(row.querySelector('.device-id'), id.slice(0, 12));
     row.querySelector('.record-problem').hidden = row.querySelector('button').hidden = !NameConflict;
-    nameActions(row, Name);
+    nameActions(row, `${Name} · ${id.slice(0, 12)}`); // Those with this button share their name.
   }
 
   // Why no device can be found.
   function problem() {
     if (failure) return t('nearbyLoadError', { error: translateError(failure) });
     if (!current) return t('lookingForDevices');
-    return current.Listening ? '' : translateError(current.Error) || t('waitingForLan');
+    if (current.Listening) return '';
+    // Once this PC has an ID there, an error is only about the names.
+    return (!current.Self.ID && translateError(current.Error)) || t('waitingForLan');
   }
 
   // Names that cannot be stored keep nobody from inviting.

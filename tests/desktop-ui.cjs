@@ -241,6 +241,12 @@ async function openWindow(browser, language) {
   await page.waitForSelector('#home-project-a');
   page.focused = selector => page.waitForFunction(query => document.activeElement?.matches(query), selector);
   page.changed = count => page.waitForFunction(length => window.changes.length === length, count);
+  // Whether an element is on screen from its top to its end and nothing covers it.
+  page.inView = selector => page.evaluate(query => {
+    const node = document.querySelector(query);
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return [2, height - 2].every(place => document.elementFromPoint(x + width / 2, y + place) === node);
+  }, selector);
   page.snap = async name => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${language} ${name} is too wide`);
     if (process.env.UI_SCREENSHOTS) {
@@ -653,7 +659,7 @@ const flows = {
 
   async 'sign in to another PC'(page) {
     const say = keys => page.evaluate(keys => import('/i18n.js').then(({ t }) => keys.map(key => t(key, { name: 'Studio PC' }))), keys);
-    const [ask, renew, effect, opened] = await say(['sshRequest', 'sshRenew', 'sshRenewEffect', 'sshOpened']);
+    const [ask, renew, effect, opened, unchecked, waiting] = await say(['sshRequest', 'sshRenew', 'sshRenewEffect', 'sshOpened', 'sshNotChecked', 'sshWaiting']);
     // Checks the sign-in again. Returns how the request is called, the warning with it and whether the terminal opens.
     const offers = async (login, message) => {
       const [text] = await say([message]);
@@ -710,7 +716,8 @@ const flows = {
     // The terminal of an approved PC opens without a wait for the next check, which the dialog does not anticipate.
     await page.evaluate(() => { window.hold.CheckPeerSSH = []; });
     await page.click(shell);
-    assert.ok(await page.isVisible('#open-ssh-terminal') && await page.isHidden('#ssh-login-check'));
+    assert.ok(await page.isVisible('#open-ssh-terminal'));
+    assert.equal(await page.textContent('#ssh-login-check'), unchecked);
     await page.evaluate(() => window.release('CheckPeerSSH'));
     assert.deepEqual(await offers('authenticated', 'sshAuthenticated'), [renew, effect, true]);
     assert.ok(await page.isHidden('#ssh-client-hint'));
@@ -737,14 +744,28 @@ const flows = {
     await page.evaluate(() => window.release('SetupSSHClient'));
     await page.waitForSelector('#ssh-client-hint', { state: 'hidden' });
     assert.equal(await page.textContent('#notice'), 'no folder');
-    // A request replaces the approval at once, also for somebody who does not wait for the next check.
+    // A request replaces the approval at once, also for somebody who does not wait for a check.
+    // It waits for its answer although the other PC goes away before the first one.
+    const checks = count => page.waitForFunction(count => window.hold.CheckPeerSSH.length === count, count);
+    await page.keyboard.press('Escape');
     await page.evaluate(() => { window.hold.CheckPeerSSH = []; });
-    await page.click('#ssh-request:not([aria-disabled])');
-    await page.waitForFunction(() => window.hold.CheckPeerSSH.length);
+    await page.click(shell);
+    await checks(1);
+    await page.evaluate(() => { window.fail.CheckPeerSSH = 'away'; });
+    await page.click('#ssh-request');
+    await checks(2);
+    await page.evaluate(() => {
+      window.release('CheckPeerSSH');
+      window.hold.CheckPeerSSH = [];
+    });
+    await page.waitForFunction(text => document.getElementById('ssh-login-check').textContent === text, waiting);
     await page.keyboard.press('Escape');
     await page.click(shell);
     assert.ok(await page.isHidden('#open-ssh-terminal'));
-    await page.evaluate(() => window.release('CheckPeerSSH'));
+    await page.evaluate(() => {
+      window.fail = {};
+      window.release('CheckPeerSSH');
+    });
     const opens = keep_open => ['OpenPeerShell', 'a', 'STUDIO-PC', { user: '', port: 22, powershell: true, paired: true, keep_open }];
     assert.deepEqual(await page.evaluate(() => window.changes), [
       ['RequestPeerSSH', 'a', 'STUDIO-PC', false, false],
@@ -759,7 +780,7 @@ const flows = {
       await page.click('#requests [data-id="ssh/a/STUDIO-PC"] button');
       await page.waitForSelector('#ssh-approval-dialog[open]');
     };
-    const [setUp, pair, next, allowed] = await page.evaluate(() => import('/i18n.js').then(({ t }) => [t('setupSSH'), t('sshApproveExisting'), t('sshReviewKeyNext'), t('sshKeyAllowed')]));
+    const [setUp, pair, next, allowed, ready] = await page.evaluate(() => import('/i18n.js').then(({ t }) => [t('setupSSH'), t('sshApproveExisting'), t('sshReviewKeyNext'), t('sshKeyAllowed'), t('sshServerReady', { port: 22 })]));
     await review();
     // Any member can use the name of another device.
     assert.equal(await page.textContent('#ssh-approval-device'), 'STUDIO-PC');
@@ -772,7 +793,11 @@ const flows = {
     assert.ok((await page.textContent('#ssh-approval-setup')).includes(next));
     assert.equal(await page.textContent('#ssh-approve-existing'), setUp);
     await page.snap('ssh-server-first');
+    await page.setViewportSize({ width: 508, height: 400 }); // The next step comes into view in a small window too.
     await page.click('#ssh-approve-existing');
+    await page.waitForFunction(text => document.querySelector('#ssh-approval-dialog .notice').textContent === text, ready);
+    assert.ok(await page.inView('#ssh-administrator > p'));
+    await page.setViewportSize({ width: 1130, height: 800 });
     await page.click('#copy-ssh-authorize');
     await page.waitForFunction(() => window.clipboard === 'Add-Content example');
     assert.ok(await page.isHidden('#ssh-approval-setup'));
@@ -797,6 +822,20 @@ const flows = {
     await page.changed(2);
     assert.deepEqual(await page.evaluate(() => window.changes), [['SetupSSHServer'], ['ApprovePeerSSH', 'a', 'STUDIO-PC', 'request', false]]);
     await page.waitForSelector('#requests button', { state: 'detached' });
+    // The end of a setup takes no message from somebody who has gone on.
+    await page.evaluate(() => {
+      Object.assign(window, { server: 0, standard: false }).hold.SetupSSHServer = [];
+      window.fail.OpenFolder = 'no folder';
+    });
+    await review();
+    await page.click('#ssh-approve-existing');
+    await page.waitForFunction(() => window.hold.SetupSSHServer.length);
+    await page.keyboard.press('Escape');
+    await page.click('#folders [data-id="b/b0"] [data-action="open"]');
+    await page.waitForFunction(() => document.getElementById('notice').textContent === 'no folder');
+    await page.evaluate(() => window.release('SetupSSHServer'));
+    await page.changed(3);
+    assert.equal(await page.textContent('#notice'), 'no folder');
   },
 
   async 'set up what was selected in the installer'(page) {
@@ -832,7 +871,7 @@ const flows = {
     await page.waitForFunction(() => window.hold.SetupSSHServer.length);
     await told('Moonlight: WinGet');
     await page.evaluate(() => window.release('SetupSSHServer'));
-    await told('Moonlight: WinGet\nOpenSSH: sshd');
+    await told('OpenSSH: sshd\nMoonlight: WinGet');
     // This holds for one that was started in the settings too. There it stands beside the button.
     const setUp = async () => {
       await page.evaluate(() => { window.hold.SetupSSHServer = []; });
@@ -1315,7 +1354,7 @@ const flows = {
     await told('#remove-project-dialog .notice', 'Product workspace' + failed);
     await release();
     await page.waitForSelector('#sidebar-project-b', { state: 'detached' });
-    await told('#notice', 'Product workspace' + failed, 'Illustrations' + done);
+    await told('#notice', 'Illustrations' + done, 'Product workspace' + failed);
     assert.ok(await page.isVisible('#welcome'));
     // Whoever has gone on to another project stays there.
     await hold();
@@ -1414,6 +1453,12 @@ const flows = {
     await page.waitForSelector('#notice');
     await page.click('#show-settings');
     await page.click('[aria-controls="settings-device"]');
+    // Devices that share their name differ in the ID, also for somebody who hears the button.
+    await page.evaluate(() => { window.nearby.Devices = ['office-1', 'office-2'].map(ID => ({ ID, Name: 'Office PC', NameConflict: true })); });
+    await page.waitForFunction(() => {
+      const [one, two, more] = [...document.querySelectorAll('#nearby-devices button')].map(({ ariaLabel }) => ariaLabel);
+      return one?.endsWith('Office PC · office-1') && two?.endsWith('Office PC · office-2') && !more;
+    });
     await page.check('#model-review');
     await page.changed(4);
     assert.deepEqual(await page.evaluate(() => window.changes), [
@@ -1472,19 +1517,57 @@ const flows = {
     await page.fill('#git-remote-branch', 'main');
     // A drive that goes away takes nothing from the dialog, so another try works once it is back.
     await page.evaluate(() => { window.checkout = { Path: '' }; });
+    await page.setViewportSize({ width: 620, height: 460 });
+    await page.evaluate(() => { document.getElementById('git-push').scrollIntoView({ block: 'end' }); });
     await page.click('#git-push');
     const missing = await page.evaluate(async () => (await import('/i18n.js')).t('gitCheckoutMissing'));
-    await page.waitForFunction(text => document.querySelector('#git-folder-dialog .notice').textContent === text, missing);
+    const told = () => page.waitForFunction(text => document.querySelector('#git-folder-dialog .notice').textContent === text, missing);
+    await told();
     assert.equal(await page.inputValue('#git-checkout-path'), '/projects/Documents');
-    // Another branch in the checkout stops a transfer. It can be saved right there.
-    assert.ok(await page.isHidden('#save-git-folder'));
+    for (const part of ['.notice', '#git-push']) assert.ok(await page.inView('#git-folder-dialog ' + part), part);
+    // Whoever scrolls on while it runs stays there.
+    await page.evaluate(() => { window.hold.PushGitFolder = []; });
+    await page.click('#git-push:not([aria-disabled])');
+    await page.waitForFunction(() => window.hold.PushGitFolder.length);
     await page.evaluate(() => {
-      window.checkout = { Path: '/projects/Documents', Branch: 'draft', Remotes: ['origin'] };
-      window.fail.PushGitFolder = 'The branch has changed';
+      document.querySelector('#git-folder-dialog .dialog-body').scrollTop = 0;
+      window.release('PushGitFolder');
     });
+    await told();
+    assert.equal(await page.evaluate(() => document.querySelector('#git-folder-dialog .dialog-body').scrollTop), 0);
+    // Another branch in the checkout stops a transfer. It can be saved right there. All that Git
+    // writes about it leaves room for the rest, also in the smallest window with the largest text.
+    assert.ok(await page.isHidden('#save-git-folder'));
+    const lines = Array(10).fill('hint: The branch has changed').join('\n');
+    await page.evaluate(text => {
+      window.checkout = { Path: '/projects/Documents', Branch: 'draft', Remotes: ['origin'] };
+      window.fail.PushGitFolder = text;
+    }, lines);
+    await page.setViewportSize({ width: 320, height: 256 });
     await page.click('#git-push:not([aria-disabled])');
     await page.waitForSelector('#save-git-folder');
-    assert.equal(await page.textContent('#git-folder-dialog .notice'), 'The branch has changed');
+    assert.equal(await page.textContent('#git-folder-dialog .notice'), lines);
+    assert.ok(await page.inView('#git-folder-dialog .notice'));
+    for (const [width, height] of [[320, 256], [413, 307]]) {
+      await page.setViewportSize({ width, height });
+      for (const control of ['#choose-git-checkout', '#git-remote', '#git-remote-branch']) {
+        await page.focus(control);
+        assert.ok(await page.inView(control), control);
+      }
+      assert.ok(await page.inView('label[for="git-remote-branch"]')); // A field shows its name.
+    }
+    // The keyboard can scroll it too, and the next one is read from its start again.
+    assert.equal(await page.getAttribute('#git-folder-dialog .notice', 'tabindex'), '0');
+    await page.evaluate(text => {
+      document.querySelector('#git-folder-dialog .notice').scrollTop = 500;
+      window.fail.SaveGitFolder = 'Not saved\n' + text;
+    }, lines);
+    await page.click('#save-git-folder:not([aria-disabled])');
+    await page.waitForFunction(() => document.querySelector('#git-folder-dialog .notice').textContent.startsWith('Not saved'));
+    assert.equal(await page.evaluate(() => document.querySelector('#git-folder-dialog .notice').scrollTop), 0);
+    await page.setViewportSize({ width: 1130, height: 800 });
+    await page.waitForSelector('#git-folder-dialog .notice:not([tabindex])'); // All of it fits now.
+    await page.evaluate(() => { delete window.fail.SaveGitFolder; });
     await page.click('#save-git-folder:not([aria-disabled])');
     await page.waitForSelector('#git-push:not([aria-disabled])');
     // Somebody who has typed the name of a new branch meanwhile keeps the text and can go on in the
@@ -1499,6 +1582,15 @@ const flows = {
     await page.click('#save-git-folder:not([aria-disabled])');
     await page.waitForSelector('#git-push:not([aria-disabled])');
     assert.deepEqual([await page.inputValue('#git-remote'), await page.inputValue('#git-remote-branch')], ['mirror', 'release']);
+    // On the page behind the dialog, a long one leaves room for the rest as well.
+    await page.evaluate(() => { window.hold.PushGitFolder = []; });
+    await page.click('#git-push');
+    await page.waitForFunction(() => window.hold.PushGitFolder.length);
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 310, height: 230 });
+    await page.evaluate(() => window.release('PushGitFolder'));
+    await page.waitForFunction(text => document.getElementById('notice').textContent.endsWith(text), lines);
+    assert.ok(await page.inView('#notice'));
   },
 
   async 'look after the work of agents'(page) {
@@ -1559,6 +1651,25 @@ const flows = {
     // Paths belong to a folder, and texts with a code are shown in the person's language.
     const fields = await page.textContent('#project-task-list [data-id="t2"] .task-fields');
     assert.ok(fields.includes('Documents') && !fields.includes('Stored text'), fields);
+    // A failure is in view, however far down its row is.
+    await page.evaluate(() => {
+      const task = window.work.tasks.find(({ id }) => id === 't2');
+      window.work.tasks.unshift(...Array.from({ length: 8 }, (_, i) => ({ ...task, id: 'lost' + i })));
+    });
+    await rows(10);
+    for (const [width, height] of [[1130, 800], [320, 256]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(text => { window.fail.CloseProjectTask = text; }, 'no answer ' + width);
+      await act('t2', 'close', true);
+      await page.waitForFunction(text => document.querySelector('#project-tasks-dialog .notice').textContent === text, 'no answer ' + width);
+      assert.ok(await page.inView('#project-tasks-dialog .notice'));
+    }
+    await page.setViewportSize({ width: 1130, height: 800 });
+    await page.evaluate(() => {
+      window.work.tasks.splice(0, 8);
+      window.fail = {};
+    });
+    await rows(2);
     await act('h1', 'cancel', true);
     await rows(1);
     await act('t2', 'close', true);
@@ -1645,6 +1756,22 @@ const flows = {
     await page.click('#copy-project-activity');
     await page.waitForSelector('#project-activity-dialog .notice');
     await page.snap('activity');
+    // It leaves room for the list, also in the smallest window with enlarged text.
+    await page.setViewportSize({ width: 564, height: 418 });
+    await page.locator('#activity-devices time').scrollIntoViewIfNeeded();
+    for (const part of ['.notice', '#activity-devices summary', '#activity-devices time']) assert.ok(await page.inView('#project-activity-dialog ' + part), part);
+    // Nothing moves if it does not cover what was just used.
+    await page.setViewportSize({ width: 413, height: 307 });
+    const before = await page.evaluate(() => {
+      const dialog = document.getElementById('project-activity-dialog');
+      const copy = document.getElementById('copy-project-activity');
+      dialog.scrollTop += copy.getBoundingClientRect().top - dialog.getBoundingClientRect().top - 20;
+      copy.focus({ preventScroll: true });
+      copy.click();
+      return dialog.scrollTop;
+    });
+    await page.waitForSelector('#project-activity-dialog .notice');
+    assert.equal(await page.evaluate(() => document.getElementById('project-activity-dialog').scrollTop), before);
   },
 
   async 'invite a PC'(page) {
@@ -1655,7 +1782,16 @@ const flows = {
     await page.evaluate(() => { window.nearby.Error = '주변 기기 이름 기록을 저장할 수 없습니다.'; });
     await page.waitForSelector('#direct-status');
     assert.equal(await page.locator('#direct-targets > li button:visible').count(), 1);
-    await page.evaluate(() => { delete window.nearby.Error; });
+    // Without a LAN, that is the reason why nobody can be found.
+    const waiting = await page.evaluate(async () => {
+      window.nearby.Listening = false;
+      return (await import('/i18n.js')).t('waitingForLan');
+    });
+    await page.waitForFunction(text => document.getElementById('direct-status').textContent === text, waiting);
+    await page.evaluate(() => {
+      window.nearby.Listening = true;
+      delete window.nearby.Error;
+    });
     await page.click('#issue-button');
     await page.waitForSelector('#issued-code');
     await page.click('#copy');
@@ -1894,6 +2030,9 @@ const flows = {
     await page.waitForFunction(() => window.hold.Status.length);
     await page.evaluate(() => window.release('Status'));
     assert.equal(await page.inputValue('#project-settings-space'), 'two');
+    // The place of new folders is another one now. Reading it takes nothing away.
+    const space = await page.locator('#project-settings-space option:checked').textContent();
+    assert.ok((await page.textContent('#project-settings-dialog .notice')).includes(space));
     await page.keyboard.press('Escape');
     // This also holds for one that was starting when it was read last.
     await page.evaluate(() => {
@@ -2198,6 +2337,12 @@ const flows = {
     await page.keyboard.press('Control+b');
     await page.click('#add-space');
     await page.waitForSelector('#space-dialog[open]');
+    await page.keyboard.press('Escape');
+    // A question is read from its start, although the focus is on its last line.
+    await page.evaluate(() => { import('/ui.js').then(({ confirmChange }) => confirmChange({ action: 'Remove', name: 'Campaign', effect: ['What it does. '.repeat(30)] })); });
+    await page.focused('#confirm-dialog .secondary');
+    assert.ok(await page.inView('#confirm-title'));
+    await reach('#confirm-dialog .secondary', 0, 100);
     await page.keyboard.press('Escape');
     await reach('#show-settings', 0, 1000);
     await reach('#main', 1000, 0);
