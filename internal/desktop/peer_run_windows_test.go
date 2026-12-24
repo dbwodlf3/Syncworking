@@ -340,6 +340,25 @@ func TestAnswerCountsForTheNextCommand(t *testing.T) {
 	}
 }
 
+// Two commands of a device can start together. The second one looks before the
+// person has answered the first one, and is about to ask only afterwards.
+func TestAnswerCountsForACommandThatIsAboutToAsk(t *testing.T) {
+	for allowed, want := range map[bool]string{true: "", false: refusedDenied} {
+		pcs := testRunPCs(t)
+		device := pcs.pc.peer.self
+		if err := saveRunDecision(pcs.lent, device, allowed); err != nil {
+			t.Fatal(err)
+		}
+		request := runRequest{Offer: runOffer{From: device, Folder: pcs.ws.folder.ID}, Shell: peerrun.Cmd, Command: "exit 0", Directory: ".", Seconds: 10}
+		told := 0
+		frames := peerrun.NewSender(func([]byte) error { told++; return nil }, peerrun.Cmd)
+		refusal := pcs.lender.askToLend(t.Context(), frames, pcs.lent, request, func() bool { return true })
+		if refusal != want || pcs.asked.Load() != 0 || told != 0 {
+			t.Errorf("allowed: %t, %q, asked %d times, told the other PC %d times about a question", allowed, refusal, pcs.asked.Load(), told)
+		}
+	}
+}
+
 // A device could otherwise bring the window back by breaking its connection.
 func TestDenialCountsWithoutAConnection(t *testing.T) {
 	for answer, want := range map[consent]string{denied: refusedDenied, granted: refusedStopped} {

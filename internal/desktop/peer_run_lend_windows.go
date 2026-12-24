@@ -71,6 +71,7 @@ type lending struct {
 	runs       []*lentRun
 	lastID     int
 	question   *openQuestion
+	ended      int                  // Questions that are over.
 	unanswered map[string]time.Time // By device.
 	abandoned  map[string]int       // Questions in a row that a device no longer waited for.
 
@@ -503,22 +504,29 @@ func lendableMemory(load *hostload.Snapshot) uint64 {
 func (d *Desktop) askToLend(ctx context.Context, frames *peerrun.Sender, peer secretPeer, request runRequest, connected func() bool) string {
 	device, l := request.Offer.From, &d.lent
 	l.mu.Lock()
-	for l.question != nil && l.question.ctx.Err() != nil {
-		// Nobody waits for the answer any more, but Windows still shows the window.
-		closing := l.question.answered
-		l.mu.Unlock()
-		select {
-		case <-closing:
-		case <-ctx.Done():
-			return refusedStopped
+	for seen := -1; ; l.mu.Lock() {
+		if closing := l.question; closing != nil && closing.ctx.Err() != nil {
+			// Nobody waits for the answer any more, but Windows still shows the window.
+			l.mu.Unlock()
+			select {
+			case <-closing.answered:
+				continue
+			case <-ctx.Done():
+				return refusedStopped
+			}
 		}
-		// An answer that came in time has been saved nevertheless.
+		if seen == l.ended {
+			break
+		}
+		// An answer to another command can have been saved since this one has
+		// looked for a decision.
+		seen = l.ended
+		l.mu.Unlock()
 		if decision, decided := d.runDecision(peer, device); decision.Allowed {
 			return ""
 		} else if decided {
 			return refusedDenied
 		}
-		l.mu.Lock()
 	}
 	question := l.question
 	switch {
@@ -578,6 +586,7 @@ func (l *lending) open(entry, device string) *openQuestion {
 
 func (l *lending) close(question *openQuestion, refusal string) {
 	l.question, question.refusal = nil, refusal
+	l.ended++
 	question.stop()
 	close(question.answered)
 }

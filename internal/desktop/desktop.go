@@ -288,7 +288,7 @@ func (d *Desktop) OpenProject(id, binary string) (DesktopState, error) {
 	defer ws.mu.Unlock()
 	if ws.active != nil {
 		// An engine that has just ended leaves the session open until now.
-		if state, err := ws.state(); err != nil || state.Sync.Running {
+		if state, err := ws.knownState(); err != nil || state.Sync.Running {
 			return state, err
 		}
 	}

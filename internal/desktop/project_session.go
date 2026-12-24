@@ -130,17 +130,32 @@ func (app *App) open(entry projects.Entry, binary string) (DesktopState, error) 
 }
 
 // openedState returns the state of a project that has just been opened. Its
-// first scan can delay the engine's replies. The project is open nevertheless,
-// and the next refresh brings the rest.
+// first scan can delay the engine's replies.
 func (app *App) openedState() (DesktopState, error) {
-	defer app.publish() // That refresh holds the session until the engine replies.
-	state, err := app.state()
-	if engineBusy(err) {
-		entry := *app.active
-		app.summarized = sessionSummary{} // It counts as starting until somebody asks for its state again.
-		return DesktopState{State: stateStarting, Entry: &entry, Sync: SyncStatus{Running: true, DeviceID: app.engine.liveDevice()}}, nil
+	defer app.publish() // The next refresh holds the session until the engine replies.
+	state, err := app.knownState()
+	if state.State == stateUnknown {
+		state.State, app.summarized = stateStarting, sessionSummary{} // It counts as starting until somebody asks for its state again.
 	}
 	return state, err
+}
+
+// knownState returns the state after something that has succeeded already. The
+// engine can be too busy to describe it, for example because it starts the
+// folders again. That is no failure, and the next refresh brings the rest.
+func (app *App) knownState() (DesktopState, error) {
+	state, err := app.state()
+	if !engineBusy(err) {
+		return state, err
+	}
+	state = DesktopState{State: stateUnknown, Sync: SyncStatus{Running: true, DeviceID: app.engine.liveDevice()}}
+	if app.active != nil {
+		entry := *app.active
+		state.Entry = &entry
+	} else if app.waiting != nil {
+		state.State, state.WaitingID, state.ApprovalCode = stateWaiting, app.waiting.deviceID, app.waiting.approvalCode()
+	}
+	return state, nil
 }
 
 func (app *App) Stop() {
@@ -212,8 +227,8 @@ func (app *App) state() (DesktopState, error) {
 	}
 	if waiting != nil {
 		result.WaitingID = waiting.deviceID
-		if waiting.code.VerifyGuest && !result.JoinChecking {
-			result.ApprovalCode = guestApprovalCode(waiting.code.Token, waiting.deviceID)
+		if !result.JoinChecking {
+			result.ApprovalCode = waiting.approvalCode()
 		}
 	}
 	result.State = result.summary()

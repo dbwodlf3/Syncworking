@@ -62,6 +62,14 @@ func (request *pendingJoin) ended(err error) bool {
 	return errors.Is(err, errAdmissionClosed) || errors.Is(err, errCodeExpired) && request.failures >= 30
 }
 
+// approvalCode is what the person at the Manager has to enter, if anything.
+func (request *pendingJoin) approvalCode() string {
+	if !request.code.VerifyGuest {
+		return ""
+	}
+	return guestApprovalCode(request.code.Token, request.deviceID)
+}
+
 // withdraw tells the Manager that nobody waits for its answer any more. While
 // a request is under way, whoever sent it does this afterwards.
 func (request *pendingJoin) withdraw() {
@@ -108,7 +116,7 @@ func (app *App) decideGuest(id string, approve bool, code string) (DesktopState,
 	if err := app.invite.decide(app.engine, id, approve, code); err != nil {
 		return DesktopState{}, err
 	}
-	return app.state()
+	return app.knownState()
 }
 
 func (app *App) RevokeGuest(id string) (DesktopState, error) {
@@ -127,7 +135,7 @@ func (app *App) RevokeGuest(id string) (DesktopState, error) {
 	if err := app.closeViewer(id); err != nil {
 		return DesktopState{}, err
 	}
-	return app.state()
+	return app.knownState()
 }
 
 func guestEntryID(code connectionCode) string {
@@ -216,7 +224,7 @@ func (app *App) askToJoin() (DesktopState, error) {
 		return DesktopState{}, err
 	}
 	if manifest == nil {
-		return app.state()
+		return app.knownState() // The Manager has the request.
 	}
 	release, err := app.store.LockFolderChanges()
 	if err != nil {

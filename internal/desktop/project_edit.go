@@ -135,7 +135,7 @@ func (ws *App) changeFolder(id string, edit folderEdit, profileRoot string) (Des
 	ws.active = &entry
 	ws.updateInvitation(entry.Project)
 	_ = ws.completeFolderChanges() // The next refresh tries again and reports the failure.
-	return ws.state()
+	return ws.knownState()
 }
 
 // Called while holding the folder ownership lock. A failed configuration
