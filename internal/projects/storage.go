@@ -21,6 +21,12 @@ var (
 
 func storageComponent(label string) string {
 	label = strings.TrimSpace(label)
+	if strings.HasPrefix(label, ".") || strings.EqualFold(label, "node_modules") {
+		// The name can come from another PC. A directory such as .git or node_modules
+		// would apply to everything beside it. A code such as %2E would break batch
+		// files in it, which can take %2 for an argument.
+		label = "_" + label
+	}
 	stem, _, _ := strings.Cut(label, ".")
 	encodeFirst := windowsDeviceName.MatchString(strings.TrimRight(stem, " "))
 	trailing := len(strings.TrimRight(label, ". "))
@@ -49,15 +55,15 @@ func storageComponent(label string) string {
 func (s Store) spaceStorageDirectory(spaceID string) (string, error) {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
-	spaces, err := s.readSpacesLocked()
+	catalog, err := s.readCatalogLocked()
 	if err != nil {
 		return "", err
 	}
-	index := spaceIndex(spaces, spaceID)
+	index := spaceIndex(catalog.Spaces, spaceID)
 	if index < 0 {
 		return "", ErrSpaceMissing
 	}
-	return storageComponent(spaces[index].Name), nil
+	return storageComponent(catalog.Spaces[index].Name), nil
 }
 
 func (s Store) projectStorageDirectory(spaceID, name string) (string, error) {
@@ -157,16 +163,16 @@ func (s Store) openProjectStorage(entry *Entry) (*os.Root, error) {
 				return nil, fmt.Errorf("서로 겹치는 폴더는 한 프로젝트에 넣을 수 없습니다: %s", folder.Path)
 			}
 		}
-		root, err := os.OpenRoot(s.FolderRoot)
+		root, err := s.openStorageRoot()
 		if err != nil {
 			return nil, err
 		}
 		defer root.Close()
-		if err := requireStorageDir(root, filepath.Dir(entry.StorageDirectory)); err != nil {
-			return nil, err
-		}
-		if err := requireStorageDir(root, entry.StorageDirectory); err != nil {
-			return nil, err
+		// A person can have deleted the emptied directories.
+		for _, name := range []string{filepath.Dir(entry.StorageDirectory), entry.StorageDirectory} {
+			if err := ensureStorageDir(root, name); err != nil {
+				return nil, err
+			}
 		}
 		return root.OpenRoot(entry.StorageDirectory)
 	}
@@ -200,20 +206,20 @@ func (s Store) openProjectStorage(entry *Entry) (*os.Root, error) {
 	}
 }
 
-func (s Store) createStorageDirectory(candidate string) (*os.Root, error) {
+func (s Store) openStorageRoot() (*os.Root, error) {
 	if err := os.MkdirAll(s.FolderRoot, 0700); err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(s.FolderRoot)
+	return os.OpenRoot(s.FolderRoot)
+}
+
+func (s Store) createStorageDirectory(candidate string) (*os.Root, error) {
+	root, err := s.openStorageRoot()
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	space := filepath.Dir(candidate)
-	if err := root.Mkdir(space, 0700); err != nil && !os.IsExist(err) {
-		return nil, err
-	}
-	if err := requireStorageDir(root, space); err != nil {
+	if err := ensureStorageDir(root, filepath.Dir(candidate)); err != nil {
 		return nil, err
 	}
 	if err := root.Mkdir(candidate, 0700); os.IsExist(err) {
@@ -233,7 +239,10 @@ func validStorageComponent(name string) bool {
 	return name != "." && filepath.IsLocal(name) && filepath.Base(name) == name
 }
 
-func requireStorageDir(root *os.Root, name string) error {
+func ensureStorageDir(root *os.Root, name string) error {
+	if err := root.Mkdir(name, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
 	info, err := root.Lstat(name)
 	if err != nil {
 		return err
@@ -244,12 +253,8 @@ func requireStorageDir(root *os.Root, name string) error {
 	return nil
 }
 
-func (s Store) AssignFolderPath(entry *Entry, folder *Folder, received bool) error {
-	var plan *PendingStorage
-	if received {
-		plan = &PendingStorage{}
-	}
-	return s.assignFolderPaths(entry, []*Folder{folder}, plan)
+func (s Store) AssignFolderPath(entry *Entry, folder *Folder) error {
+	return s.assignFolderPaths(entry, []*Folder{folder}, nil)
 }
 
 func (s Store) assignFolderPaths(entry *Entry, folders []*Folder, plan *PendingStorage) error {
@@ -285,7 +290,6 @@ func (s Store) assignFolderPaths(entry *Entry, folders []*Folder, plan *PendingS
 	for _, folder := range folders {
 		name := storageComponent(folder.Name)
 		if plan != nil {
-			name += "-" + strings.TrimPrefix(folder.ID, entry.Project.ID+"-")
 			name, err = plan.allocate(root, folder.ID, name)
 			if err != nil {
 				return err
@@ -298,6 +302,37 @@ func (s Store) assignFolderPaths(entry *Entry, folders []*Folder, plan *PendingS
 		folder.Path = filepath.Join(s.FolderRoot, entry.StorageDirectory, name)
 	}
 	return nil
+}
+
+// DiscardFolders removes the directories that a failed change created, so the
+// next attempt gets the same names. It keeps a directory with any content.
+func (s Store) DiscardFolders(entry Entry, created []Folder) {
+	for _, folder := range created {
+		if folder.Path != "" {
+			discardDirectory(folder.Path)
+		}
+	}
+	if entry.StorageDirectory != "" {
+		storage := filepath.Join(s.FolderRoot, entry.StorageDirectory)
+		_ = os.Remove(storage) // Only an empty directory can be removed.
+		_ = os.Remove(filepath.Dir(storage))
+	}
+}
+
+func discardDirectory(path string) {
+	files, err := os.ReadDir(path)
+	if err != nil {
+		return
+	}
+	for _, file := range files {
+		if name := file.Name(); name != ".stignore" && name != ".stfolder" { // Added by sharing the folder.
+			return
+		}
+	}
+	for _, file := range files {
+		_ = os.RemoveAll(filepath.Join(path, file.Name()))
+	}
+	_ = os.Remove(path)
 }
 
 func (s Store) AssignReceivedFolders(entry *Entry, previous []Folder) error {
@@ -352,8 +387,19 @@ func (plan *PendingStorage) allocate(root *os.Root, id, name string) (string, er
 	}
 }
 
+// Discard removes the directories of folders that were never registered.
+func (plan *PendingStorage) Discard(s Store) {
+	var created []Folder
+	for _, info := range plan.created {
+		created = append(created, Folder{Path: filepath.Join(s.FolderRoot, plan.directory, info.Name())})
+	}
+	s.DiscardFolders(Entry{StorageDirectory: plan.directory}, created)
+	*plan = PendingStorage{}
+}
+
 // Assign gives registered and locally linked paths precedence over a pending
-// allocation. Discard the plan when the catalog save succeeds or sync stops.
+// allocation. Forget the plan once the catalog is saved, and discard it when
+// sync stops before that.
 func (plan *PendingStorage) Assign(s Store, entry *Entry, previous []Folder) error {
 	// Strip all remote paths before doing fallible work. A retry can only
 	// retain paths assigned on this computer, even after partial failure.
@@ -386,6 +432,9 @@ func (plan *PendingStorage) Assign(s Store, entry *Entry, previous []Folder) err
 }
 
 func (s Store) PrepareHostProject(spaceID, name string, paths, names []string) (Entry, error) {
+	if len(paths)+len(names) > MaxFolders {
+		return Entry{}, ErrTooManyFolders
+	}
 	release, err := s.LockFolderChanges()
 	if err != nil {
 		return Entry{}, err
@@ -413,6 +462,7 @@ func (s Store) PrepareHostProject(spaceID, name string, paths, names []string) (
 		pending[i] = &entry.Project.Folders[len(paths)+i]
 	}
 	if err := s.assignFolderPaths(&entry, pending, nil); err != nil {
+		s.DiscardFolders(entry, entry.Project.Folders[len(paths):])
 		return Entry{}, err
 	}
 	return entry, nil

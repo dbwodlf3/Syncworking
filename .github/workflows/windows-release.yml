@@ -70,19 +70,21 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/embed-engine.ps1 "$env:RUNNER_TEMP/$env:PACKAGE_NAME/syncthing"
 
+      # The generator reads RELEASE_TAG.
+      - name: Put the version into the program's details
+        run: go generate .
+
       - name: Test Windows build
         shell: pwsh
-        run: |
-          # Use the long path to the private user temp directory for OpenSSH and cleanup tests.
-          $env:TEMP = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
-          $env:TMP = $env:TEMP
-          go test -mod=readonly -tags bundledengine ./...
+        env:
+          SYNCWORKING_TEST_SYNCTHING: ${{ runner.temp }}\${{ env.PACKAGE_NAME }}\syncthing\syncthing.exe
+        run: ./.github/scripts/test-windows.ps1 -tags bundledengine
 
       - name: Build and package Windows x64
         shell: pwsh
         run: |
           $package = Join-Path $env:RUNNER_TEMP $env:PACKAGE_NAME
-          go build -mod=readonly -trimpath -tags production,bundledengine -ldflags "-H windowsgui -X main.releaseVersion=$env:RELEASE_TAG" -o "$package/Syncworking.exe" .
+          go build -mod=readonly -trimpath -tags production,bundledengine -ldflags "-s -w -H windowsgui -X main.releaseVersion=$env:RELEASE_TAG" -o "$package/Syncworking.exe" .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath "$package/Syncworking.exe" -Destination "$package.exe"
           Copy-Item -LiteralPath README.md, INSTALL.README.md, LICENSE, LICENSES.md, THIRD_PARTY_NOTICES.txt -Destination $package
@@ -98,8 +100,12 @@ jobs:
           $installer = "$package.msi"
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs/Syncworking'
           $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Syncworking.lnk'
-          $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
-          if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)." }
+          # An in-app update can have put this same program into an earlier installation.
+          ./packaging/windows/Build-Msi.ps1 -Version 0.0.1 -PackageDir $package -WixBin $wixBin -OutputDir (Join-Path $env:RUNNER_TEMP 'earlier')
+          foreach ($msi in (Join-Path $env:RUNNER_TEMP 'earlier\Syncworking-v0.0.1-windows-amd64.msi'), $installer) {
+            $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
+            if ($install.ExitCode -ne 0) { throw "$msi exited with code $($install.ExitCode)." }
+          }
           $appPath = Join-Path $installDir 'Syncworking.exe'
           $expectedFiles = $appPath, $shortcutPath, (Join-Path $installDir 'INSTALL.README.md')
           foreach ($file in $expectedFiles) {
@@ -108,10 +114,12 @@ jobs:
           if ((Get-FileHash -LiteralPath $appPath).Hash -ne (Get-FileHash -LiteralPath "$package.exe").Hash) {
             throw 'The in-app update must match the executable installed by the MSI.'
           }
+          if ((Get-Item -LiteralPath $appPath).VersionInfo.ProductVersion -ne $env:RELEASE_TAG) { throw 'The program details name another version.' }
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
           if ($shortcut.TargetPath -ne $appPath) { throw 'The Start Menu shortcut points to the wrong executable.' }
           & "$installDir/syncthing/syncthing.exe" --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.github/scripts/start-installed.ps1 $appPath
 
           $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
           if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)." }

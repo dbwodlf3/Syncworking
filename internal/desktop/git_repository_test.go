@@ -2,11 +2,14 @@ package desktop
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/gitrepo"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -33,7 +36,7 @@ func TestGitFolderTransfersUsingRemote(t *testing.T) {
 	remote, a, b := filepath.Join(root, "common.git"), filepath.Join(root, "A"), filepath.Join(root, "B")
 	run(root, "init", "--bare", "-b", "main", remote)
 	run(root, "clone", remote, a)
-	run(a, "config", "user.name", "SyncWorking Test")
+	run(a, "config", "user.name", "Syncworking Test")
 	run(a, "config", "user.email", "syncworking@example.test")
 	write(filepath.Join(a, "notes.txt"), "initial")
 	run(a, "add", "notes.txt")
@@ -65,16 +68,26 @@ func TestGitFolderTransfersUsingRemote(t *testing.T) {
 	}
 	write(filepath.Join(a, "notes.txt"), "from A")
 	run(a, "commit", "-am", "edited on A")
-	if _, err := first.PushGitFolder(firstEntry.ID, firstFolder); err != nil {
-		t.Fatal(err)
+	for _, want := range []bool{true, false} {
+		if pushed, err := first.PushGitFolder(firstEntry.ID, firstFolder); err != nil || pushed != want {
+			t.Fatalf("pushed = %v, %v; want %v", pushed, err, want)
+		}
 	}
 	write(filepath.Join(b, "notes.txt"), "uncommitted")
 	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err == nil {
 		t.Fatal("pull accepted uncommitted changes")
 	}
 	run(b, "restore", "notes.txt")
-	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err != nil {
-		t.Fatal(err)
+	for _, want := range []bool{true, false} {
+		if pulled, err := second.PullGitFolder(secondEntry.ID, secondFolder); err != nil || pulled != want {
+			t.Fatalf("pulled = %v, %v; want %v", pulled, err, want)
+		}
+	}
+	if checkout, err := first.InspectGitCheckout(other); err != nil || checkout.Path != "" {
+		t.Fatalf("plain folder: %+v, %v", checkout, err)
+	}
+	if err := first.SaveGitFolder(firstEntry.ID, firstFolder, other, "origin", "main"); err == nil {
+		t.Fatal("a plain folder was accepted as a checkout")
 	}
 	if contents, err := os.ReadFile(filepath.Join(b, "notes.txt")); err != nil || string(contents) != "from A" {
 		t.Fatalf("B checkout contents = %q, %v", contents, err)
@@ -85,6 +98,69 @@ func TestGitFolderTransfersUsingRemote(t *testing.T) {
 	if _, err := second.PullGitFolder(secondEntry.ID, secondFolder); err == nil {
 		t.Fatal("pull succeeded after the folder was disconnected")
 	}
+}
+
+func TestCanceledGitTransferEndsItsProcesses(t *testing.T) {
+	client, err := gitrepo.Find(nil)
+	if err != nil {
+		t.Skip("Git is not installed")
+	}
+	started, ended := make(chan struct{}, 1), make(chan struct{}, 1)
+	remote := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-r.Context().Done()
+		ended <- struct{}{}
+	}))
+	defer remote.Close()
+	defer remote.CloseClientConnections()
+	wait := func(event <-chan struct{}, problem string) {
+		t.Helper()
+		select {
+		case <-event:
+		case <-time.After(20 * time.Second):
+			t.Fatal(problem)
+		}
+	}
+	d := &Desktop{library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Workspace")
+	folder := entry.Project.Folders[0]
+	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.name", "Syncworking Test"},
+		{"config", "user.email", "syncworking@example.test"}, {"config", "http.proxy", ""},
+		{"commit", "--allow-empty", "-m", "initial"}, {"remote", "add", "origin", remote.URL}} {
+		if _, err := client.Output(t.Context(), folder.Path, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	if err := d.CancelGitFolder(entry.ID, folder.ID); err == nil {
+		t.Fatal("canceled a transfer of a folder without a Git link")
+	}
+	if err := d.SaveGitFolder(entry.ID, folder.ID, folder.Path, "origin", "main"); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := d.PushGitFolder(entry.ID, folder.ID)
+		result <- err
+	}()
+	wait(started, "the push did not reach the remote")
+	if reason := d.interruptions().first(); reason != "git" {
+		t.Errorf("an update waits for %q during a push", reason)
+	}
+	if _, err := d.PullGitFolder(entry.ID, folder.ID); err == nil || !strings.Contains(err.Error(), "다른 작업") {
+		t.Fatal("started a second transfer in the same checkout", err)
+	}
+	if err := d.CancelGitFolder(entry.ID, folder.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if code := string(MarshalError(err)); code != `{"code":"git-cancelled"}` {
+			t.Fatal("canceled push returned", err, code)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the canceled push did not return")
+	}
+	wait(ended, "the push went on in the background")
 }
 
 func TestGitCheckoutRejectsSharedExecutable(t *testing.T) {

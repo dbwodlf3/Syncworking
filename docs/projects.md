@@ -4,15 +4,35 @@ A project groups folders that the same devices can edit together. A project spac
 
 ## Find a project or check its status
 
-Select **Home** and search by project, space or folder name. You can combine words from different names. **Needs attention** filters the list to projects with a sync issue, a pending request for the Manager, or file conflicts. Select **Review request** or the conflict count to open the relevant details.
+**Home** starts with what needs somebody at this PC: requests and invitations from other PCs, projects with an error, projects that need a new invitation from their Manager, [file conflicts](file-activity-and-conflicts.md#compare-conflicting-files), [agent tasks](../INSTALL.README.md#what-each-agent-reports) and projects that were syncing when the app ended. Each entry has a button that leads on from there. The number beside **Home** in the sidebar counts the entries. On Windows, the tooltip of the tray icon does too.
 
-Open a project to see the sync engine state, items still to receive and how many other devices are connected. **Sync on** means the local engine is running. An offline device may still have edits to send. If the engine exits, the project stays registered. Check the message, correct the problem and select **Start sync**. If a status refresh fails, **Retry** requests the latest status without restarting the engine.
+The projects follow with their state, connected devices, open tasks and last change. When there are six or more, you can search by project, space or folder name and combine words from different names.
+
+Home, the sidebar and the project page describe a project with the same words:
+
+| State | Meaning |
+| --- | --- |
+| Up to date | This PC and the connected devices have each other’s changes. A device that is offline may still have edits to send. |
+| Syncing, Scanning files | Files are on their way to this PC or to a connected device, or this PC is looking for changes. The project page shows how many items are left. |
+| No devices connected | Sync runs, but none of the other devices can be reached. |
+| No other devices | Sync runs and nobody else takes part yet. |
+| Awaiting approval | The Manager has not answered this PC’s request to join. |
+| Stopped | Sync is off on this PC. Select **Start sync**. |
+| Error | The project page shows the reason. |
+| Status unknown | This PC cannot read the state of the project at the moment. |
+
+Requests, conflicts and tasks leave this state as it is. The number beside a project in the sidebar counts what Home lists for it: each request, all conflicts as one, all tasks as one, and a new invitation if it needs one. An error or a stopped project shows by its mark instead.
+
+If the sync engine exits, the project stays registered. Correct the problem and select **Start sync**. If the app cannot read the latest status, **Retry** asks again without restarting the engine. **Stop sync** also ends an engine that does not answer.
+
+If the file that registers a project on this PC is damaged, Home lists it as **Unreadable project** and your other projects keep working. Its page names the file. Restore that file from a backup, or select **Disconnect project** there and join again. The files in the shared folders stay.
 
 ## Create a project
 
-1. Select **New project**, choose a space, and enter a project name. To create a space, use the **+** next to **Project spaces** in the sidebar.
-2. Under **Folders to share**, select **Add folder**. Enter a folder name and select **Create new folder**, or select **Link existing folder** to share a folder from its current location.
-3. Add at least one folder, up to 12 per project, then select **Create project**. Sync starts as soon as creation succeeds. This computer is the project's **Manager** and can approve other devices. [Invite a device](sharing.md)
+1. Select **New project** and enter a project name.
+2. Under **Folders to share**, select **Add folder**. Select **Link existing folder** to share a folder from its current location, or enter a folder name and select **Create new folder**. A project has at least one folder and up to 12.
+3. If you have more than one space, choose the one for the project. To create a space, use the **+** next to **Project spaces** in the sidebar.
+4. Select **Create project**. Sync starts as soon as creation succeeds, and the project page offers to [invite a PC](sharing.md). This computer is the project's **Manager** and can approve other devices. The list under **Project devices** marks the Manager on every PC. [Let another PC take over](sharing.md#continue-when-the-manager-leaves)
 
 To migrate an older single-folder share, link the same working folder to a new project and approve the participating devices again.
 
@@ -24,45 +44,55 @@ Projects that predate spaces and projects joined through direct invitations appe
 
 Syncworking creates new and received folders under `~/Syncworking/<space>/<project>/`, where `~` is your home directory. **Add folder** shows the storage location. Once Syncworking assigns a path, it keeps using it when you rename the project or space or move the project to another space.
 
-If a new incoming folder would occupy an existing unregistered path, Syncworking creates a numbered directory alongside it. To share files already on this PC, use **Link existing folder**.
+A received folder has the name that the sender gave it. A character that a Windows path cannot have becomes a code. A name that begins with a dot and the name `node_modules` get `_` in front, so `.tools` is stored as `_.tools`. If that path already exists, Syncworking creates a numbered directory alongside it. To share files already on this PC, use **Link existing folder**.
 
 ## Manage folders and spaces
 
-Open the gear next to the project name for **Project settings**.
+The project page shows the state of the sync, the devices with the tasks of their agents, the last changes and the folders. **Manage** beside a folder shows its folder ID, the [agents connected on this PC](../INSTALL.README.md#connect-codex-or-claude-code-on-each-computer), the Git repository and **Stop sharing**. **Project settings** at the top holds the name, the space and the storage location.
 
-- To rename a project, select **Rename** beside its name, enter the new name, and select **Review change**. Check both names and select **Rename** to apply the change. Participating devices receive the new name when they sync.
-- To rename a space, use the edit button beside its name in the sidebar and review the change. This PC uses the new name in the sidebar and in the default storage path for new projects in that space.
-- To move a project to another space on this PC, choose **Project space** and select **Save**.
-- Under **Project folders**, select **Add folder** to create or link another folder. If sync is off, the app records it locally and shares it the next time you select **Start sync**.
-- To remove a folder that is already shared, start sync and select **Stop sharing** beside the folder. Check the path and confirm. This ends syncing for that folder and preserves the files on each computer.
-- You can save project changes while another device is offline. It receives the changes when it reconnects.
+- To add a folder, select **Add folder** beside **Project folders** and create or link one. If sync is off, the app records it locally and shares it the next time you select **Start sync**.
+- To stop sharing a folder, select **Manage → Stop sharing** beside it. Check the path and confirm. This ends syncing for that folder on every device and preserves the files on each of them. It also deletes the [recorded history](file-activity-and-conflicts.md#how-long-recorded-text-stays) of the folder on every device, which cannot be undone. If sync is off, the other devices learn of it the next time you select **Start sync**.
+- To rename a project, select **Rename** in its settings, enter the new name and select **Review change**. Check both names and select **Rename** to apply the change. Participating devices receive the new name when they sync.
+- To move a project to another space on this PC, choose it under **Project space** in the project's settings.
+- To rename a space, use the **…** button beside its name in the sidebar and review the change. This PC uses the new name in the sidebar and in the default storage path for new projects in that space. The same dialog can delete a space that has no projects, except **Default**.
+- You can change a project while another device is offline. It receives the changes when it reconnects.
+
+If a folder was moved, renamed or is on a drive that is not connected, the project page says **Folder not found** and only that folder stops syncing. **Review folder** leads to its row. It continues by itself when the folder is back. If you moved it on purpose, select **Locate folder** and choose its new location on this PC.
+
+On the NTFS drives of a Windows PC, Syncworking recognizes a folder that was moved or renamed on the same drive, also if the drive now has another letter. Sync then continues where it stopped. In any other place, such as a copy on another drive, the files are compared with the other devices from the beginning. Files that others deleted or renamed in the meantime can then come back, and a file with different contents usually gets a conflict copy. A file that only this PC has ever changed gets none: the version in this place goes to every device, even if it is older. Syncworking asks before it uses such a place.
+
+Sync of a folder also stops when another one takes its place, such as a restored backup or a second disk with the same drive letter. Otherwise the files missing there would be deleted on every device. Put the original folder back, or use **Locate folder** to select the one that is there now and compare it from the beginning. If that is an old backup, select an empty folder instead. It receives all files that the other devices have, and you can then copy what you still need out of the backup. The same applies if the `.stfolder` marker in a shared folder is gone, because other files can be missing too. If a link in place of the folder leads into a folder of another project, the whole project stops. Remove the link or stop sharing the folder, then select **Start sync**. If you shared a folder through a link and later point the link to another folder, Syncworking does not ask. At the next start at the latest, it compares that folder from the beginning and shares what is in it.
+
+Syncworking recognizes a replaced folder on the NTFS drives of a Windows PC, and another disk also with other file systems. It cannot recognize one anywhere else, such as on a network drive, nor a whole drive that you restored from an image. There, delete `.stfolder` in the shared folder before you start sync. Syncworking then stops and asks as well. It also has no record of a folder that was missing at the first start after an update from version 1.0.13 or earlier. Stop sync before you copy such a folder back, and start it again when the copy is complete. If you only have an old backup of it, select an empty folder with **Locate folder** instead.
 
 ## Work offline or switch projects
 
 After the initial sync, you can keep editing your local files while the other computer is off. Until the two reconnect, each computer holds the last files it received plus its own saved changes. When both are on the same LAN with sync running, saved changes, including deletions, propagate in both directions. If both devices edited the same file, you may find a conflict copy. [Review file conflicts](file-activity-and-conflicts.md#compare-conflicting-files)
 
-Use the sidebar to switch projects. Select **Start sync** in each project you want to run. Several projects can sync at once, including ones you are not currently viewing.
+Use the sidebar to switch projects. Select **Start sync** in each project you want to run. Several projects can sync at once, including ones you are not currently viewing. On Windows, closing the window keeps sync running in the system tray. Quitting the app or restarting the PC ends sync. When you open Syncworking again, **Home** lists the projects that were syncing, and **Start sync** starts all of them.
 
 ## Disconnect a project or clean up its local copy
 
-**Stop sync** pauses transfers on this PC and keeps the project ready to start again. To leave the project on this PC, open its settings and select **Disconnect project**. The default keeps the local files. Other devices can continue working with their copies.
+**Stop sync** pauses transfers on this PC and keeps the project ready to start again. On the Manager, it also stops sync between the other devices. To leave the project on this PC, open its settings and select **Disconnect project**. The default keeps the local files and deletes only the [private text copies](file-activity-and-conflicts.md#how-long-recorded-text-stays) that this PC used for comparisons. Codex and Claude Code lose the settings that Syncworking wrote for the project's folders. On a participating PC, the other devices continue to sync. On the Manager, the other devices keep their files and stop syncing with each other until one of them takes over. [Continue when the Manager leaves](sharing.md#continue-when-the-manager-leaves)
 
 On Windows, select **Also move this PC’s project folder to the Recycle Bin** if you want to remove the managed copy too. Review the displayed path before confirming. Everything inside that directory goes into the Recycle Bin, including local edits. Folders linked from elsewhere on disk stay at their original locations.
 
-For a project already disconnected, choose **Clean up a disconnected copy** on the home screen and select its project directory inside the space. Syncworking checks the local record and current sharing before offering to recycle it. For older copies it can also recognize the shared directories recorded in a previous sync profile.
+For a project already disconnected, open **Settings → Sync → Clean up a disconnected copy**, select **Choose folder** and pick its project directory inside the space. Syncworking checks the local record and current sharing before offering to recycle it. For older copies it can also recognize the shared directories recorded in a previous sync profile.
 
 If you join the project again with an invitation, Syncworking downloads a fresh copy from the connected peer. If the former directory is in use, it creates a new project directory.
 
-Windows can block moving a parent directory while an editor has a subdirectory open. Syncworking first tries the whole folder, then recycles open branches separately when possible. If an item remains blocked, the dialog shows the path, the number of items already recycled and any apps identified. Save your work, close the affected folder in that app and select **Retry remaining items**. For recovery, restore the parent folder first and then any separately recycled branches to their original locations.
+Windows can block moving a parent directory while an editor has a subdirectory open. Syncworking first tries the whole folder, then recycles open branches separately when possible. If an item remains blocked, the dialog shows the path, the number of items already recycled and any apps identified. Save your work, close the affected file or folder in that app and select **Retry remaining items**. For recovery, restore the parent folder first and then any separately recycled branches to their original locations.
 
 ## Files excluded from sync
 
-Projects in a space have separate shared folders, members, task records and change histories. One project cannot register another project's local folder, a parent or a subfolder, including through a directory link. A local Git checkout assigned to a project is also reserved for that project. If an older catalog contains overlapping folders, remove the duplicate registration and choose separate folders before restarting sync.
+Projects in a space have separate shared folders, members, task records and change histories. One project cannot register another project's local folder, a parent or a subfolder, including through a directory link. While the link or the drive of a folder is away, Syncworking cannot tell. If two projects got the same folder this way, they stop or no longer start once it finds out. Stop sharing the folder in one of them. A local Git checkout assigned to a project is also reserved for that project. If an older catalog contains overlapping folders, remove the duplicate registration and choose separate folders before restarting sync.
 
 Each device keeps a separate `.stignore` in each shared folder. The first block protects local credentials, their editor backups, Git metadata and agent settings. Add folder-specific rules at the `Add project rules here` comment, before the optional defaults for caches and generated files. Syncthing uses the first matching rule. To include a file both ways, its path must be permitted on both devices. [Default ignore template](../stignore.template) · [Syncthing ignore rules](https://docs.syncthing.net/users/ignoring.html)
 
 The protected rules also keep `.npmrc`, `.pypirc`, `.docker`, `.kube`, `*.ppk` and `*.local.*` on this device. Add rules for any credentials stored under other names before you start sharing. New exclusions do not erase files already shared or saved in [file history](file-activity-and-conflicts.md).
 
+Unity rebuilds `Library`, `Temp`, `Obj`, `Logs` and `UserSettings` on each PC. Other projects may keep real files under these names, so the defaults contain their rules as comments. Before you share a Unity project, enable them on every PC.
+
 The defaults share the contents of tilde-suffixed directories such as Unity's `Dependencies~`, `Samples~` and `Documentation~`. Earlier exclusions still protect credentials and apply project rules inside those directories. Ordinary editor backups inside a tilde directory are part of its contents. A backup such as `notes.txt~` elsewhere stays local. The bundled engine detects newly created package directories. With an external engine, new files may first appear at the next full scan.
 
-When you next start sync, Syncworking adds the new protections after the previous protected rules and preserves your project rules and edited defaults. For older recognized templates, it moves custom rules into the project rules section. A project rule that explicitly excludes `*~` will still apply. For an unrecognized custom file, use the template as the layout and copy your rules into the marked section. Keep `.stignore` as a regular file.
+If a folder has its own `.stignore` when you share it, Syncworking puts the protected block in front and keeps your rules as they are, without adding the optional defaults. When a new version protects more files, it adds them to the block the next time you start sync. Your rules and the defaults you edited stay. Keep `.stignore` as a regular file.

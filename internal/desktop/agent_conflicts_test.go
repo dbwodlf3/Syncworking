@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/conflicts"
+	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -104,8 +106,24 @@ func TestWorkspaceConflictReviewThroughMCP(t *testing.T) {
 		t.Fatal("matched an unrelated filename", result)
 	}
 
+	const device = "AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH"
+	if err := manifest.Write(filepath.Join(d.projectManifestDir(entry), "device-name-"+device+".json"), "Studio"); err != nil {
+		t.Fatal(err)
+	}
+	saved := time.Date(2026, 12, 4, 10, 9, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(workdir, first), saved, saved); err != nil {
+		t.Fatal(err)
+	}
+	var unnamed agentapi.FileComparison
+	mcpCall(t, client, "compare_workspace_conflict", want[1], &unnamed)
+	if unnamed.ReplacedBy != "" {
+		t.Fatal("a device without a name was named", unnamed)
+	}
 	var comparison agentapi.FileComparison
 	mcpCall(t, client, "compare_workspace_conflict", want[0], &comparison)
+	if comparison.ReplacedBy != "Studio" || !comparison.CopySavedAt.Equal(saved) || !comparison.OriginalSavedAt.After(saved) {
+		t.Fatal("the versions are not told apart", comparison)
+	}
 	if comparison.Mode != "diff" || len(comparison.Hunks) != 1 || len(comparison.Hunks[0]) != 2 ||
 		comparison.Hunks[0][0].Text != "original" || comparison.Hunks[0][1].Text != "copy" {
 		t.Fatal(comparison)
@@ -127,6 +145,19 @@ func TestWorkspaceConflictReviewThroughMCP(t *testing.T) {
 	d.scanFileConflicts()
 	if result := check("."); result.Total != 1 || !slices.Equal(result.Pairs, want[1:]) {
 		t.Fatal("resolved conflict still reported", result)
+	}
+	// A deletion can win over an edit. The copy is then the only version.
+	if err := os.Remove(filepath.Join(workdir, original)); err != nil {
+		t.Fatal(err)
+	}
+	d.scanFileConflicts()
+	lone := want[1]
+	lone.OriginalMissing = true
+	if result := check("."); !slices.Equal(result.Pairs, []agentapi.ConflictPair{lone}) {
+		t.Fatal("does not say that the original is gone", result)
+	}
+	if message := rejectedTool(t, client, "compare_workspace_conflict", lone); !strings.Contains(message, "only version") {
+		t.Fatal("an agent does not learn that the copy is the only version:", message)
 	}
 
 	entry.Project.Folders[0].Path = t.TempDir()

@@ -3,8 +3,10 @@ package handoff
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +19,7 @@ import (
 func testPeer(t *testing.T, name string) *Session {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "manifest")
-	return OpenCatalog(dir, "shared").Bind(t.TempDir(), ".", new(sync.Mutex), func() string { return name }, func() bool { return true })
+	return OpenCatalog(dir, "shared").Bind(t.TempDir(), ".", new(sync.Mutex), func() string { return name }, func() error { return nil })
 }
 
 func copyRecord(t *testing.T, from, to *Session, kind, id string) {
@@ -69,11 +71,11 @@ func TestIndependentPNGVerificationResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := b.detail(job.ID)
-	if err != nil || d.Report.Status != "issue" || d.Report.Note != waitingInputs {
+	if err != nil || d.Report.Status != "issue" || d.Report.Code != waitingInputs.code {
 		t.Fatal(d.Report, err)
 	}
 	writeInput(t, b, "frame.png", img.Bytes())
-	restarted := b.Catalog.Bind(b.root, ".", new(sync.Mutex), func() string { return "renamed PC" }, func() bool { return true })
+	restarted := b.Catalog.Bind(b.root, ".", new(sync.Mutex), func() string { return "renamed PC" }, func() error { return nil })
 	if err := restarted.Receive(ctx, "B", service, job.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ func TestIndependentPNGVerificationResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err = b.detail(job.ID)
-	if err != nil || d.Report.Status != "issue" || d.Report.Evidence != nil {
+	if err != nil || d.Report.Status != "declined" || d.Report.Code != pngUndecodable.code || !slices.Equal(d.Report.Evidence.Inputs, job.Inputs) {
 		t.Fatal("truncated image passed", d.Report, err)
 	}
 }
@@ -137,8 +139,9 @@ func TestRoutingPreservesTargetAcrossRetries(t *testing.T) {
 	if _, err := a.Request(ctx, in); err == nil {
 		t.Fatal("routed to a worker missing the tag")
 	}
-	if (Worker{Service: Review, Available: true, UpdatedAt: time.Now().Add(-2 * offerLifetime)}).matches(Request{Service: Review}, time.Now()) {
-		t.Fatal("stale offer eligible")
+	in.RequestKey, in.Service, in.RequiredTags, in.OutputPaths = strings.Repeat("d", 32), "", nil, []string{"result.md"}
+	if _, err := a.Request(ctx, in); err == nil || !strings.Contains(err.Error(), "advertise_worker") {
+		t.Fatal("nothing tells how an agent takes requests", err)
 	}
 	copyRecord(t, a, b, "request", first.ID)
 	writeInput(t, b, "notes.md", []byte("file"))
@@ -154,7 +157,7 @@ func TestRoutingPreservesTargetAcrossRetries(t *testing.T) {
 		t.Fatal("an unindexed input reached the reviewer", err, reviews)
 	}
 	detail, err := b.detail(first.ID)
-	if err != nil || detail.Report.Note != waitingInputs {
+	if err != nil || detail.Report.Code != waitingInputs.code {
 		t.Fatal("missing index did not defer review", err)
 	}
 	service.Indexed = func(File) bool { return true }
@@ -224,6 +227,65 @@ func TestDeliveryWaitsForRequesterCopy(t *testing.T) {
 	}
 }
 
+// replyFrom answers on one PC, whose clock is wrong, and delivers it to the other.
+func replyFrom(t *testing.T, requester, worker *Session, jobID string, reply Reply, skew time.Duration) {
+	t.Helper()
+	if _, err := requester.Reply(t.Context(), reply); err != nil {
+		t.Fatal(err)
+	}
+	request, err := requester.job(jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(skew)
+	request.Value.RepliedAt = &at
+	if err := saveRecord(worker, "request", jobID, request); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An agent does not say which reply it has seen when it asks. Whose turn it is
+// does not depend on the clocks of the two PCs either.
+func TestAgentQuestionsFollowRepliesAcrossClockSkew(t *testing.T) {
+	ctx := t.Context()
+	for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+		requester, worker := testPeer(t, "requester"), testPeer(t, "worker")
+		workerKey, requestKey := strings.Repeat("a", 32), strings.Repeat("c", 32)
+		offer, err := worker.Advertise(ctx, Advertise{WorkerKey: workerKey, Agent: "B", Capabilities: "Editing", Available: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyRecord(t, worker, requester, "worker", offer.ID)
+		writeInput(t, requester, "notes.md", []byte("notes"))
+		job, err := requester.Request(ctx, Request{RequestKey: requestKey, WorkerID: offer.ID, Agent: "A", Title: "Edit notes",
+			Instructions: "Shorten the notes", Requirements: "None", InputPaths: []string{"notes.md"}, OutputPaths: []string{"short.md"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyRecord(t, requester, worker, "request", job.ID)
+		for turn := range uint64(2) {
+			question := Progress{ID: job.ID, WorkerKey: workerKey, Status: "issue", Note: fmt.Sprint("Question ", turn), Revision: turn}
+			if _, err := worker.Report(ctx, question); err != nil {
+				t.Fatal(err)
+			}
+			if d, err := worker.detail(job.ID); err != nil || d.replied() {
+				t.Fatalf("clock %v: question %d is taken as answered: %+v, %v", skew, turn, d.Report, err)
+			}
+			replyFrom(t, requester, worker, job.ID, Reply{RequestKey: requestKey, Revision: turn, Note: fmt.Sprint("Answer ", turn)}, skew)
+			if d, err := worker.detail(job.ID); err != nil || !d.replied() {
+				t.Fatalf("clock %v: answer %d is not noticed: %+v, %v", skew, turn, d.Report, err)
+			}
+			// An agent that repeats a call without an answer has not read the reply.
+			if _, err := worker.Report(ctx, question); err != nil {
+				t.Fatal(err)
+			}
+			if d, err := worker.detail(job.ID); err != nil || !d.replied() {
+				t.Fatalf("clock %v: a repeated call hides answer %d: %+v, %v", skew, turn, d.Report, err)
+			}
+		}
+	}
+}
+
 func TestIssueRetriesTrackRepliesAcrossClockSkew(t *testing.T) {
 	ctx := t.Context()
 	a, b := testPeer(t, "sender"), testPeer(t, "receiver")
@@ -245,18 +307,7 @@ func TestIssueRetriesTrackRepliesAcrossClockSkew(t *testing.T) {
 	copyRecord(t, a, b, "request", job.ID)
 	reply := func(revision uint64, note string, skew time.Duration) {
 		t.Helper()
-		if _, err := a.Reply(ctx, Reply{RequestKey: in.RequestKey, Revision: revision, Note: note}); err != nil {
-			t.Fatal(err)
-		}
-		request, err := a.job(job.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(skew)
-		request.Value.RepliedAt = &at
-		if err := saveRecord(b, "request", job.ID, request); err != nil {
-			t.Fatal(err)
-		}
+		replyFrom(t, a, b, job.ID, Reply{RequestKey: in.RequestKey, Revision: revision, Note: note}, skew)
 	}
 	var calls int
 	service.Review = func(_ context.Context, packet ReviewPacket) (string, error) {
@@ -275,7 +326,7 @@ func TestIssueRetriesTrackRepliesAcrossClockSkew(t *testing.T) {
 			t.Fatal(err)
 		}
 		d, err := b.detail(job.ID)
-		if err != nil || calls != wantCalls || d.Report.Note != providerUnavailable ||
+		if err != nil || calls != wantCalls || d.Report.Code != reviewUnavailable.code ||
 			d.Report.ObservedReplyRevision == nil || *d.Report.ObservedReplyRevision != seen {
 			t.Fatalf("calls = %d, report = %+v, error = %v", calls, d.Report, err)
 		}
@@ -286,10 +337,18 @@ func TestIssueRetriesTrackRepliesAcrossClockSkew(t *testing.T) {
 	reply(1, "Another clarification", time.Hour)
 	receive(3, 2)
 	d := receive(3, 2) // A clock ahead cannot bypass the provider backoff.
-	if !d.retryIssue(d.Report.UpdatedAt.Add(5 * time.Minute)) {
-		t.Fatal("the receiver never retried a provider outage")
+	for revision, growth := range map[uint64]time.Duration{2: 1, 4: 2, 200: 64} {
+		for _, lasting := range []struct {
+			why   reason
+			first time.Duration
+		}{{reviewUnavailable, 5 * time.Minute}, {storageProblem, time.Minute}} {
+			d.Report.Code, d.Report.Revision = lasting.why.code, revision
+			if next := d.Report.UpdatedAt.Add(lasting.first * growth); d.retryIssue(next.Add(-time.Second)) || !d.retryIssue(next) {
+				t.Errorf("%s at revision %d is not tried again after %v", lasting.why.code, revision, lasting.first*growth)
+			}
+		}
 	}
-	d.Report.ObservedReplyRevision = nil // Legacy report.
+	d.Report.Code, d.Report.ObservedReplyRevision = reviewUnavailable.code, nil // Legacy report.
 	if !d.retryIssue(d.Report.UpdatedAt) {
 		t.Fatal("a reply to a legacy issue was ignored")
 	}
@@ -304,7 +363,7 @@ func TestRepeatedIssueAcknowledgesEachReplyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyRecord(t, b, a, "worker", worker.ID)
-	writeInput(t, a, "notes.md", make([]byte, reviewLimit+1))
+	writeInput(t, a, "notes.md", []byte("still in transit"))
 	in := Request{RequestKey: strings.Repeat("d", 32), Agent: "A", Title: "Review", Instructions: "Review notes",
 		Requirements: "Text", Service: Review, InputPaths: []string{"notes.md"}}
 	job, err := a.Request(ctx, in)
@@ -325,7 +384,92 @@ func TestRepeatedIssueAcknowledgesEachReplyOnce(t *testing.T) {
 		}
 	}
 	d, err := b.detail(job.ID)
-	if err != nil || d.Report.Status != "issue" || d.Report.Revision != 2 || d.retryIssue(time.Now()) {
+	if err != nil || d.Report.Code != waitingInputs.code || d.Report.Revision != 2 || *d.Report.ObservedReplyRevision != 1 {
 		t.Fatalf("repeated issue was not acknowledged exactly once: %+v, %v", d.Report, err)
+	}
+	// Each failed copy counts, because the next one waits longer.
+	progress := Progress{ID: job.ID, WorkerKey: service.key(b.folderID, "B"), observedReply: d.Report.ObservedReplyRevision}
+	for revision := uint64(2); revision < 4; revision++ {
+		progress.Revision = revision
+		if report, err := b.Report(ctx, progress.because(storageProblem)); err != nil || report.Revision != revision+1 {
+			t.Fatal(report, err)
+		}
+	}
+}
+
+func TestNegativeCheckIsAResult(t *testing.T) {
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		code, service string
+		content       []byte
+		size          *ImageSize
+		params        map[string]string
+	}{
+		{"failed.png-size", Verify, img.Bytes(), &ImageSize{4, 4}, map[string]string{"actual": "3 × 2", "expected": "4 × 4"}},
+		{"declined.not-text", Review, []byte("a\x00b"), nil, nil},
+		{"declined.too-large", Review, make([]byte, reviewLimit+1), nil, nil},
+	} {
+		sender, worker := testPeer(t, "sender"), testPeer(t, "worker")
+		service := LocalService{Name: "checker", Kind: tc.service, Capabilities: "Check", Indexed: func(File) bool { return true }}
+		offer, err := worker.OfferLocal("B", service)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyRecord(t, worker, sender, "worker", offer.ID)
+		writeInput(t, sender, "input", tc.content)
+		writeInput(t, worker, "input", tc.content)
+		job, err := sender.Request(t.Context(), Request{RequestKey: strings.Repeat("e", 32), Agent: "Editor", Title: "Check", Instructions: "Check it",
+			Requirements: "None", Service: tc.service, ExpectedPNG: tc.size, InputPaths: []string{"input"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyRecord(t, sender, worker, "request", job.ID)
+		if err := worker.Receive(t.Context(), "B", service, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		d, err := worker.detail(job.ID)
+		if err != nil || d.Report.Code != tc.code || d.Report.Status != "declined" || !maps.Equal(d.Report.Params, tc.params) {
+			t.Fatalf("%s: %+v, %v", tc.code, d.Report, err)
+		}
+		if pending, err := worker.pendingWork(t.Context()); err != nil || len(pending.onDevice)+len(pending.open) != 0 {
+			t.Fatal("the answered request still occupies its PC", pending, err)
+		}
+	}
+}
+
+func TestDamagedOwnOfferIsWrittenAgain(t *testing.T) {
+	s := testPeer(t, "worker")
+	service := LocalService{Name: "checker", Kind: Verify, Capabilities: "Check"}
+	offer, err := s.OfferLocal("B", service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path("worker", offer.ID), make([]byte, 300), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := s.OfferLocal("B", service); err != nil || again.ID != offer.ID {
+		t.Fatal(again, err)
+	}
+	if record, found, err := readRecord[Worker](s.Catalog, "worker", offer.ID); err != nil || !found || !record.Value.Available {
+		t.Fatal(record, found, err)
+	}
+}
+
+func TestSameReplyCanBeSentAgain(t *testing.T) {
+	sender, worker := testPeer(t, "sender"), testPeer(t, "worker")
+	verifyJob(t, sender, worker, "1")
+	reply := Reply{RequestKey: strings.Repeat("1", 32), Note: "Retry, please."}
+	for _, tc := range []struct{ sent, stored uint64 }{{0, 1}, {0, 1}, {1, 2}, {1, 2}} {
+		reply.Revision = tc.sent
+		if job, err := sender.Reply(t.Context(), reply); err != nil || job.ReplyRevision != tc.stored {
+			t.Fatalf("reply to revision %d stored as %d, want %d: %v", tc.sent, job.ReplyRevision, tc.stored, err)
+		}
+	}
+	reply.Note = "Something else"
+	if _, err := sender.Reply(t.Context(), reply); err == nil || !strings.Contains(err.Error(), "latest reply_revision") {
+		t.Fatal(err)
 	}
 }

@@ -155,24 +155,27 @@ func (p sshPair) request(identity string, renew bool, candidates map[string]stri
 	if err != nil {
 		return err
 	}
-	if profile == nil || renew || (identity != "" && identity != profile.Identity) {
+	if profile == nil || renew {
 		dir := p.localDir()
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
-		var public string
 		if identity == "" && profile != nil {
-			identity = profile.Identity
+			if _, err := sshIdentityFile(profile.Identity+".pub", nil); err == nil {
+				identity = profile.Identity // The person chose this key and still has it.
+			}
 		}
-		if identity == "" || identity == filepath.Join(dir, "identity") {
-			identity = filepath.Join(dir, "identity")
-			public, err = dedicatedSSHKey(identity)
-		} else {
+		var public string
+		chosen := identity != ""
+		if chosen {
 			var data []byte
 			data, err = atomicfile.ReadRegular(identity+".pub", 8192)
 			if err == nil {
 				public, err = publicSSHKey(data)
 			}
+		} else {
+			identity = filepath.Join(dir, "identity")
+			public, err = dedicatedSSHKey(identity)
 		}
 		if err != nil {
 			return err
@@ -181,7 +184,7 @@ func (p sshPair) request(identity string, renew bool, candidates map[string]stri
 		if err != nil {
 			return err
 		}
-		r := sshPairRequest{PublicKey: public, ReplyTo: *reply, Existing: identity != filepath.Join(dir, "identity")}
+		r := sshPairRequest{PublicKey: public, ReplyTo: *reply, Existing: chosen}
 		identities := map[string]string{}
 		if !r.Existing {
 			for fingerprint, path := range candidates {

@@ -12,25 +12,42 @@ Run the build from the repository root. The desktop executable embeds `frontend/
 | macOS | `go build -tags production -o bin/Syncworking .` |
 | Linux | `go build -tags production -o bin/Syncworking .` |
 
-The Windows x64 build embeds the taskbar icon from `rsrc_windows_amd64.syso`. After changing `frontend/icon.png`, run `go generate .` from the repository root and include the updated resource file with the logo change.
+The Windows x64 build embeds the taskbar icon and the program details from `rsrc_windows_amd64.syso`. After changing `frontend/icon.png` or `packaging/windows/winres.json`, run `go generate .` from the repository root and include the updated resource file with the change. The generator takes the version from `RELEASE_TAG`. Commit the file generated without that variable. The release workflow adds the version.
 
-Windows releases also embed the scanned Syncthing engine so existing installations receive it with an executable update. Use the Go toolchain pinned in `go.mod` for both builds. Run `bash packaging/build-syncthing.sh windows amd64 bin/syncthing` from Git Bash, then `./packaging/windows/embed-engine.ps1 bin/syncthing` from PowerShell. Build the Windows app with `-tags production,bundledengine`.
+Windows releases also embed the scanned Syncthing engine so existing installations receive it with an executable update. Use the Go toolchain pinned in `go.mod` for both builds. Run `bash packaging/build-syncthing.sh windows amd64 bin/syncthing` from Git Bash, then `./packaging/windows/embed-engine.ps1 bin/syncthing` from PowerShell. Build the Windows app with `-tags production,bundledengine`. The app keeps the embedded engine in its installation folder, or in `%LOCALAPPDATA%\Syncworking\engine` where it cannot write there, and checks the checksum before every start. Both paths stay the same across updates because Windows Firewall ties its permission to the path.
 
 For a local Windows preview that should later transition to an official release, set `main.releaseVersion` to the published baseline followed by `+preview`, for example `v1.0.6+preview`. An empty version keeps development builds outside the update channel.
 
 On Linux with WebKitGTK 4.1, use `-tags production,gtk3`.
 
-Place the Syncthing 2.x executable in a `syncthing/` directory next to the built app or put it on your `PATH`. A macOS app bundle can include it in `Syncworking.app/Contents/Resources/syncthing/`. You can also select it in **Settings → Sync → Executable path**. [Syncthing releases](https://github.com/syncthing/syncthing/releases)
+Place the Syncthing 2.x executable in a `syncthing/` directory next to the built app or put it on your `PATH`. A macOS app bundle can include it in `Syncworking.app/Contents/Resources/syncthing/`. You can also select it in **Settings → Sync → Syncthing executable**. [Syncthing releases](https://github.com/syncthing/syncthing/releases)
 
 ### Tests
 
 Run `node --test tests/frontend.test.mjs` with Node.js 22.7 or later to check project filtering, status, translations and control references. The browser smoke test, `node tests/desktop-ui.cjs`, uses an installed Playwright package and Chrome. It simulates the Wails bridge and exercises the four languages at the default and minimum window sizes without touching a desktop profile. Set `UI_BROWSER` to a different installed Chromium channel or `UI_SCREENSHOTS` to an output directory to save screenshots.
 
-Run `go test -mod=readonly ./...` from the repository root. On Windows use a normal local temporary directory for `TEMP` and `TMP`. The suite exercises hard links, directory renames, loopback sockets and a helper process that restarts the test executable. To include the Syncthing integration tests, set `SYNCWORKING_TEST_SYNCTHING` to the absolute path of a Syncthing 2.x executable and run `go test -v ./...`.
+Run `go test -mod=readonly ./...` from the repository root. On Windows use a normal local temporary directory for `TEMP` and `TMP`. The suite exercises hard links, directory renames, loopback sockets and a helper process that restarts the test executable.
 
-To exercise registered programs on two local peers, run `go test -v -run '^TestRegisteredProgramsAcrossPeers$' ./internal/desktop` with the same Syncthing setting. Set `SYNCWORKING_TEST_BLENDER` to an installed Blender executable to render and verify a CPU frame. Set `SYNCWORKING_TEST_CYCLES_GPU` to the installed Cycles GPU backend, such as `CUDA`, to render and verify a second frame.
+After a change to `internal/desktop/agent-instructions.md`, add the digest that `TestReleasesRecogniseTheSections` prints to `internal/desktop/released-instructions.txt`. The app uses that list to renew the sections that nobody edited.
 
-With the same environment, run `go test -v -run '^TestAppSessionsAcrossPeers$' ./internal/desktop` for persistent action workspaces and live Blender sessions. It submits multiple scripts, retries a submission, recovers from an error inside the scene and verifies the returned PNGs and exported scene. Set `SYNCWORKING_TEST_MCP` to the absolute path of the packaged Syncworking executable to exercise its folder MCP entry point.
+Tests that need another program skip themselves and name the variable that supplies it. Run `go test -v ./...` to see them.
+
+| Variable | Value | Adds |
+| --- | --- | --- |
+| `SYNCWORKING_TEST_SYNCTHING` | Absolute path of a Syncthing 2.x executable | Invitations, sync, folder changes and jobs between two local peers |
+| `SYNCWORKING_TEST_CODEX` | Path of the native Codex CLI | Codex reads the MCP entry that Syncworking writes |
+| `SYNCWORKING_TEST_CLAUDE` | Path of the native Claude Code CLI | Claude Code registers the MCP server in a temporary profile |
+| `SYNCWORKING_TEST_WASI_ESBUILD` | Path of the WASI build of the esbuild CLI | A portable TypeScript build |
+| `SYNCWORKING_TEST_BLENDER` | Path of an installed Blender executable | Rendering on the CPU and live Blender sessions |
+| `SYNCWORKING_TEST_CYCLES_GPU` | Cycles GPU backend, such as `CUDA` | A second frame rendered on the GPU |
+| `SYNCWORKING_TEST_MCP` | Absolute path of the packaged Syncworking executable | Its folder MCP entry point |
+| `SYNCWORKING_TEST_RECYCLEBIN` | `1` on an interactive Windows desktop | The real Recycle Bin |
+
+The Windows jobs for pull requests and releases run `.github/scripts/test-windows.ps1`. It runs every package, so a new test needs no entry anywhere. A skipped test fails the job unless it names a missing variable from this list.
+
+To exercise registered programs on two local peers, run `go test -v -run '^TestRegisteredProgramsAcrossPeers$' ./internal/desktop` with the Syncthing, Blender and GPU settings that apply.
+
+With the same environment, run `go test -v -run '^TestAppSessionsAcrossPeers$' ./internal/desktop` for persistent action workspaces and live Blender sessions. It submits multiple scripts, retries a submission, recovers from an error inside the scene and verifies the returned PNGs and exported scene.
 
 ### Headless Linux agents
 
@@ -51,18 +68,22 @@ To build a portable release archive, run `bash packaging/linux/build-agent.sh v1
 | `internal/handoff` and `internal/hostload` | Route jobs, stage and verify artifacts, manage persistent app sessions and sample worker capacity |
 | `internal/manifest` and `internal/atomicfile` | Read and publish shared metadata and replace local files atomically |
 | `internal/lan`, `internal/gitrepo` and `internal/recycle` | Discover LAN peers, exchange Git commits and move disconnected local copies to the Windows Recycle Bin |
+| `internal/realpath` | Finds the physical place of a path, so that links, mounted volumes and mapped drives cannot give one folder two names |
 | `internal/process` and `internal/update` | Run native processes and verify, stage and apply executable updates |
 
-`frontend/app.js` connects navigation, project polling and user actions. Home and the sidebar share the project list model in `frontend/project.js`. The folder views, add-folder dialog and notices each own their DOM state. The activity, agent and peer message catalogs feed the shared translator in `frontend/i18n.js`. On the Go side, `activity_audit.go` consumes complete Syncthing events, `activity_publication.go` persists the signed batch and cursor, and `project_activity.go` reads the shared history. Both app sessions and batch programs use `internal/handoff/program_workspace.go` for input staging and output publication.
+`frontend/app.js` connects navigation, project polling and user actions. Home and the sidebar share the project list model in `frontend/project.js`. For both and for the project page, `frontend/project-now.js` reads what the agents do, which files changed last and what the connected devices still lack. The folder views, add-folder dialog and notices each own their DOM state. `frontend/work.js` decides which agent tasks and requests are open or need attention. The `frontend/messages*.js` catalogs feed the shared translator in `frontend/i18n.js`, and `frontend/app-errors.js` translates the errors of the app. On the Go side, `activity_audit.go` consumes complete Syncthing events, `activity_publication.go` persists the signed batch and cursor, `activity_index.go` indexes the shared history for the window and the API, and `activity_cleanup.go` deletes the history of folders that are no longer shared. Both app sessions and batch programs use `internal/handoff/program_workspace.go` for input staging and output publication.
 
 ## Build a Windows installer
 
 Prepare the engine first. Run `packaging/build-syncthing.sh` and `packaging/windows/embed-engine.ps1` as described under [Build from source](#build-from-source). The build script verifies the upstream archive, applies the repository’s patches, scans the resulting binary and records the source URL, toolchain version and patches in `SOURCE.txt`.
 
-Build the Windows x64 executable with the release tag in `main.releaseVersion`. For example, this PowerShell command embeds the prepared engine and marks the executable as version `v1.0.0`.
+Build the Windows x64 executable with the release tag in `main.releaseVersion`. For example, these PowerShell commands embed the prepared engine and mark the executable as version `v1.0.0`, also in the program details that Windows shows. The last one restores the committed resource file.
 
 ```powershell
-go build -mod=readonly -trimpath -tags production,bundledengine -ldflags "-H windowsgui -X main.releaseVersion=v1.0.0" -o bin/Syncworking.exe .
+$env:RELEASE_TAG = 'v1.0.0'
+go generate .
+go build -mod=readonly -trimpath -tags production,bundledengine -ldflags "-s -w -H windowsgui -X main.releaseVersion=$env:RELEASE_TAG" -o bin/Syncworking.exe .
+git restore rsrc_windows_amd64.syso
 ```
 
 Copy `README.md`, `INSTALL.README.md`, `LICENSE`, `LICENSES.md` and `THIRD_PARTY_NOTICES.txt` to the package directory. When updating Go dependencies, refresh their entries in the notices file and check the license guide.
@@ -104,4 +125,4 @@ git tag -a v1.3.8 -m "Release v1.3.8"
 git push origin v1.3.8
 ```
 
-GitHub Actions verifies the Windows installer, tests both Linux agent packages, and publishes the MSI, the Windows update executable, and the two Linux archives. The update asset is named `Syncworking-vMAJOR.MINOR.PATCH-windows-amd64.exe` and is byte-identical to the program inside the MSI. The app accepts the SHA-256 supplied by GitHub for that exact asset on a newer stable release. The MSI also supplies the separately bundled Syncthing binary and notices. [GitHub Releases](https://github.com/dbwodlf3/Syncworking/releases)
+GitHub Actions runs every Go test with the engine it built and tests both Linux agent packages. It installs the MSI over an earlier version, starts the installed app and has it open its window. Then it publishes the MSI, the Windows update executable, and the two Linux archives. The update asset is named `Syncworking-vMAJOR.MINOR.PATCH-windows-amd64.exe` and is byte-identical to the program inside the MSI. The app accepts the SHA-256 supplied by GitHub for that exact asset on a newer stable release. The MSI also supplies the separately bundled Syncthing binary and notices. [GitHub Releases](https://github.com/dbwodlf3/Syncworking/releases)

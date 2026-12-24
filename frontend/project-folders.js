@@ -1,122 +1,111 @@
 import { renderAgentConnections } from './agent-connections.js';
 import { call } from './desktop.js';
-import { locale, t } from './i18n.js';
-import { maxProjectFolders } from './project.js';
-import { bindIconAction, confirmSharingChange, el } from './ui.js';
+import { locale, t, translateError } from './i18n.js';
+import { confirmChange, el, nameActions, setPath, setState, setText, toggleDetails, updateRows } from './ui.js';
 
-export function createProjectFolders({ perform, notice, update, openGit }) {
-  const projectSettings = el('project-settings-dialog');
-  let managedFoldersKey = '';
-  let activeFoldersKey = '';
+// Why the others are not offered a program of this PC.
+function profileProblem({ file, profile, code, params }) {
+  const place = ['compute/' + file, profile].filter(Boolean).join(' · ');
+  return `${place} · ${t(params?.line ? code + '-line' : code, params)}`;
+}
 
-  function openFolderButton(title, path, planned = false) {
-    const open = el('open-folder-action').content.firstElementChild.cloneNode(true);
-    open.title = t(planned ? 'openStorageLocation' : 'openInFileManager');
-    open.setAttribute('aria-label', `${open.title} · ${title}`);
-    open.dataset.path = path;
-    open.addEventListener('click', () => perform(async () => {
-      const target = open.dataset.path;
-      const opened = await call('OpenFolder', target, planned);
-      if (planned && opened !== target) notice('openedParentFolder', { values: { path: opened } });
-    }));
-    return open;
+export function createProjectFolders({ attempt, perform, notice, openGit }) {
+  // Files and agents on this PC can change at any time without the window.
+  async function inspect(row) {
+    const { entry, folder } = row.item;
+    call('CheckAgentClients').catch(() => { /* The next scheduled check follows. */ });
+    // A folder that cannot be read says so when the person adds instructions.
+    row.dataset.instructions = await call('AgentInstructionState', entry.ID, folder.ID).catch(() => 'missing');
+    paintInstructions(row);
   }
 
-  function render(state, projects) {
-    renderManaged(state, projects);
-    const entry = state?.Entry;
-    const folders = entry?.Project.Folders || [];
-    const key = JSON.stringify([locale(), entry?.ID, folders, entry?.GitFolders, entry?.PendingFolderAdds, state?.Sync.folders]);
-    if (key === activeFoldersKey) return;
-    activeFoldersKey = key;
-    const list = el('active-folders');
-    const focus = list.contains(document.activeElement) ? document.activeElement.id : '';
-    const states = { idle: t('idle'), scanning: t('scanning'), syncing: t('syncing'), error: t('folderError') };
-    el('empty-folders').hidden = folders.length > 0;
-    list.replaceChildren(...folders.map((folder, i) => {
-      const disk = state?.Sync.folders?.[i];
-      const git = entry.GitFolders?.[folder.ID];
-      const details = disk ? [states[disk.State] || disk.State] : [];
-      if (entry.PendingFolderAdds?.includes(folder.ID)) details.push(t('shareOnStart'));
-      if (disk?.Remaining > 0) details.push(t('remaining', { count: disk.Remaining }));
-      if (git) details.push(`Git ${git.Remote}/${git.RemoteBranch}`);
-      const item = el('active-folder-row').content.firstElementChild.cloneNode(true);
-      item.dataset.status = disk?.State || '';
-      const name = item.querySelector('strong');
-      name.textContent = folder.Name;
-      if (folder.Path) {
-        const open = openFolderButton(folder.Name, folder.Path);
-        open.id = 'open-folder-' + folder.ID;
-        name.after(open);
-        const path = item.querySelector('.folder-path');
-        path.textContent = folder.Path;
-        path.hidden = false;
-      }
-      const status = item.querySelector('.record-status');
-      status.textContent = details.filter(Boolean).join(' · ');
-      status.hidden = !status.textContent;
-      return item;
-    }));
-    if (focus) el(focus)?.focus({ preventScroll: true });
+  function paintInstructions(row) {
+    const { instructions } = row.dataset;
+    const control = row.querySelector('[data-action="instructions"]');
+    setText(control, (instructions === 'missing' && t('addAgentInstructions')) || (instructions === 'outdated' && t('updateAgentInstructions')));
+    nameActions(row, row.item.folder.Name);
   }
 
-  function renderManaged(state, projects) {
-    if (!projectSettings.open) return;
-    const projectID = state?.Entry?.ID || '';
-    const folders = state?.Entry?.Project.Folders || [];
-    const running = Boolean(state?.Sync.running);
-    el('folders-sync-status').hidden = running;
-    el('folder-add-sync-hint').hidden = running;
-    const connections = projects?.AgentConnections?.[projectID] || {};
-    const pendingAdds = state?.Entry?.PendingFolderAdds || [];
-    const key = JSON.stringify([locale(), projectID, folders, pendingAdds]);
-    const list = el('managed-folders');
-    const paintClients = (item, folder) => renderAgentConnections(
-      item.querySelector('.agent-connections'), connections[folder.ID], projects?.AgentSetupUnavailable);
-    if (key === managedFoldersKey) {
-      folders.forEach((folder, index) => paintClients(list.children[index], folder));
-      return;
-    }
-    managedFoldersKey = key;
-    list.replaceChildren(...folders.map((folder) => {
-      const item = el('managed-folder-row').content.firstElementChild.cloneNode(true);
-      item.querySelector('strong').textContent = folder.Name;
-      const path = item.querySelector('small');
-      path.textContent = path.title = folder.Path;
-      paintClients(item, folder);
-      bindIconAction(item.querySelector('[data-folder-action="git"]'), t('gitRepository'), folder.Name,
-        () => openGit(folder));
-      const instructions = item.querySelector('[data-folder-action="instructions"]');
-      bindIconAction(instructions, t('addAgentInstructions'), folder.Name, () => perform(async () => {
-        const added = await call('AddAgentInstructions', projectID, folder.ID);
-        notice(added ? 'agentInstructionsAdded' : 'agentInstructionsPresent', { values: { name: folder.Name } });
-      }));
-      const control = item.querySelector('[data-folder-action="unshare"]');
-      control.dataset.folderId = folder.ID;
-      control.setAttribute('aria-label', t('unshareNamedFolder', { name: folder.Name }));
-      control.title = t('unshareFolder');
-      if (!pendingAdds.includes(folder.ID)) control.setAttribute('aria-haspopup', 'dialog');
-      control.addEventListener('click', async () => {
-        if (!pendingAdds.includes(folder.ID) &&
-            !await confirmSharingChange(t('unshareFolder'), folder.Name, folder.Path, t('unshareEffect'))) return;
-        if (!control.isConnected || control.disabled) return;
-        await perform(async () => update(await call('ChangeFolder', projectID, '', folder.ID)));
-        if (projectSettings.open && document.activeElement === document.body) {
-          (control.isConnected ? control : el('close-project-settings')).focus();
-        }
+  function setup(row) {
+    const on = (action, handler) => {
+      const control = row.querySelector(`[data-action="${action}"]`);
+      control.addEventListener('click', () => handler(row.item, control));
+    };
+    on('open', ({ folder }) => attempt(() => call('OpenFolder', folder.Path, false)));
+    on('manage', (_, control) => {
+      const details = row.querySelector('.record-details');
+      toggleDetails(control, details);
+      if (!details.hidden) inspect(row);
+    });
+    on('git', openGit);
+    on('relocate', async ({ entry, folder, status }, control) => {
+      let path, moved;
+      await perform(control, async () => {
+        // The folder that is there now can be the one to go on with.
+        path = await call('ChooseFolder', status?.State === 'missing' ? '' : folder.Path);
+        moved = path && await call('IsMovedFolder', entry.ID, folder.ID, path);
       });
-      return item;
+      // The files of any other directory reach all devices.
+      const change = { action: t('relocateHere'), name: folder.Name, identifier: path, effect: t('relocateEffect') };
+      if (path && (moved || await confirmChange(change))) perform(control, () => call('RelocateFolder', entry.ID, folder.ID, path));
+    });
+    on('instructions', ({ entry, folder }, control) => perform(control, async () => {
+      const renewed = row.dataset.instructions === 'outdated';
+      const changed = await call('AddAgentInstructions', entry.ID, folder.ID);
+      await inspect(row);
+      if (changed) notice(renewed ? 'agentInstructionsUpdated' : 'agentInstructionsAdded', { values: { name: folder.Name } });
     }));
+    on('unshare', async ({ entry, folder, added }, control) => {
+      const change = { action: t('unshareFolder'), name: folder.Name, identifier: folder.Path, effect: t('unshareEffect'), danger: true };
+      // Nobody else has a folder yet that waits for the next start.
+      if (added || await confirmChange(change)) perform(control, () => call('ChangeFolder', entry.ID, '', folder.ID));
+    });
   }
 
-  function updateControls(state, busy) {
-    const running = Boolean(state?.Sync.running);
-    el('add-folder').disabled = busy || !state?.Entry || state.Entry.Project.Folders?.length >= maxProjectFolders;
-    for (const button of el('managed-folders').querySelectorAll('[data-folder-action="unshare"]')) {
-      const pending = state?.Entry?.PendingFolderAdds?.includes(button.dataset.folderId);
-      button.disabled = busy || (!running && !pending);
-    }
+  // Says only what the state of the whole project does not say already.
+  function stateOf({ added, status }) {
+    if (added) return ['stopped', t('shareOnStart')];
+    if (status?.Error) return ['error', t('state-error')];
+    if (!status || status.State === 'idle') return ['', ''];
+    const remaining = status.Remaining && t('remaining', { count: status.Remaining.toLocaleString(locale()) });
+    return [status.State, [t('state-' + status.State), remaining].filter(Boolean).join(' · ')];
   }
 
-  return { openFolderButton, render, renderManaged, updateControls };
+  function paint(row, item) {
+    const { folder, git, status, profileProblems } = item;
+    setText(row.querySelector('strong'), folder.Name);
+    setState(row.querySelector('.state'), ...stateOf(item));
+    setPath(row.querySelector('.record-main .path'), folder.Path);
+    setText(row.querySelector('.record-details .path'), folder.Path);
+    setText(row.querySelector('.folder-git'), git && `Git ${git.Remote}/${git.RemoteBranch}`);
+    const programs = profileProblems?.map(profileProblem) ?? [];
+    const problems = [translateError(status?.Error || status?.Warning), programs.length && t('programsNotOffered'), ...programs];
+    setText(row.querySelector('.record-problem'), problems.filter(Boolean).join('\n'));
+    const missing = status?.State === 'missing';
+    row.querySelector('[data-action="relocate"]').hidden = !missing && status?.State !== 'unrecognized';
+    row.querySelector('[data-action="open"]').hidden = missing;
+    renderAgentConnections(row.querySelector('.agent-connections'), item, perform);
+    setText(row.querySelector('.device-id'), folder.ID);
+    paintInstructions(row);
+  }
+
+  return function render({ state, catalog, error }) {
+    const entry = state?.Entry;
+    const folders = entry?.Project.Folders ?? [];
+    const statuses = new Map(error ? [] : state?.Sync.folders?.map((status) => [status.ID, status])); // The last ones may be over.
+    el('empty-folders').hidden = folders.length > 0;
+    el('folders-hint').hidden = !folders.length;
+    const waits = !state?.Sync.running; // While the sync runs, the others learn of a change at once.
+    const removed = waits && entry?.PendingFolderRemoves?.length;
+    setText(el('folders-removed'), removed && t('unshareOnStart', { count: removed }));
+    updateRows(el('folders'), folders.map((folder) => ({
+      id: `${entry.ID}/${folder.ID}`, entry, folder,
+      status: statuses.get(folder.ID),
+      added: waits && entry.PendingFolderAdds?.includes(folder.ID),
+      git: entry.GitFolders?.[folder.ID],
+      connections: catalog?.AgentConnections?.[entry.ID]?.[folder.ID],
+      setupUnavailable: catalog?.AgentSetupUnavailable,
+      profileProblems: catalog?.ProfileProblems?.[folder.ID],
+    })), 'folder-row', setup, paint);
+  };
 }

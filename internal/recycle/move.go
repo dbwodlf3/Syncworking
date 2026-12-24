@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
 
 // Moved counts Recycle Bin entries, which may represent entire subtrees.
@@ -49,7 +51,7 @@ func move(root, identity string, identify func(string) (string, error), send fun
 		}
 		// A recycle may address a link itself, but never a child reached through a link.
 		parent := filepath.Dir(path)
-		resolved, err := filepath.EvalSymlinks(parent)
+		resolved, err := realpath.ResolveKeepingDrive(parent)
 		if err != nil {
 			return err
 		}
@@ -137,13 +139,18 @@ func move(root, identity string, identify func(string) (string, error), send fun
 	return result
 }
 
-// Stored paths must identify a project directory directly inside a space.
+// ProjectPath returns the location of a project directory directly inside a
+// space. The storage root can be reached through links, but not what is below.
 func ProjectPath(root, relative string) (string, error) {
-	if !filepath.IsAbs(root) || !filepath.IsLocal(relative) || filepath.Clean(relative) != relative || strings.Count(relative, string(filepath.Separator)) != 1 {
-		return "", errors.New("SyncWorking 저장 위치에서 스페이스 바로 아래의 프로젝트 폴더를 선택하세요")
+	if !filepath.IsLocal(relative) || filepath.Clean(relative) != relative || strings.Count(relative, string(filepath.Separator)) != 1 {
+		return "", errors.New("Syncworking 저장 위치에서 스페이스 바로 아래의 프로젝트 폴더를 선택하세요")
+	}
+	root, err := realpath.ResolveKeepingDrive(root)
+	if err != nil {
+		return "", err
 	}
 	path := filepath.Join(root, relative)
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := realpath.ResolveKeepingDrive(path)
 	if err != nil {
 		return "", err
 	}

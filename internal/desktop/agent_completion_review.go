@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/agentworker"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
@@ -42,31 +43,22 @@ type completionPacket struct {
 // an agent's history. Legacy reports without a unique folder use the report.
 func (d *Desktop) completionPacket(target completionTarget, t AgentTask) completionPacket {
 	p := completionPacket{Title: t.Title, Scope: t.Scope, Report: t.Note, Checkpoint: t.Checkpoint, Revision: t.Revision, Provisional: t.Provisional, Files: map[string]string{}}
-	if review := t.CompletionReview; review != nil && review.TaskRevision == t.Revision && review.Source == "interactive" {
-		p.LastAgentAnswer = &review.TaskAnswer
+	firstHand := t.firstHandReview()
+	if firstHand != nil {
+		p.LastAgentAnswer = &firstHand.TaskAnswer
 	}
 	if target.folder.Path == "" {
 		return p
 	}
-	scope := strings.Split(t.Scope, "\n")
-	names := slices.Clone(scope)
-	if t.Checkpoint != nil {
-		names = append(names, t.Checkpoint.ChangedPaths...)
-	}
+	names := t.claims()
 	base := filepath.Join(filepath.Dir(d.projectManifestDir(target.entry)), "activity-bases")
 	remaining := 64 << 10
 	for _, name := range names {
 		if len(p.Files) >= 16 || remaining == 0 {
 			break
 		}
-		if _, seen := p.Files[name]; seen || !fs.ValidPath(name) || strings.HasPrefix(name, ".") || strings.Contains(name, "/.") || strings.ContainsAny(name, `\:`) {
-			continue
-		}
-		if slices.ContainsFunc(strings.Split(name, "/"), projects.IsPrivateName) {
-			continue
-		}
-		rel, err := filepath.Localize(name)
-		if err != nil {
+		rel, ok := reviewableFile(name)
+		if !ok {
 			continue
 		}
 		baseline := activityBaselineName(target.folder.ID, name)
@@ -86,32 +78,73 @@ func (d *Desktop) completionPacket(target completionTarget, t AgentTask) complet
 		if preview.Mode == "text" && len(preview.Text) <= remaining {
 			p.Files[name] = preview.Text
 			remaining -= len(preview.Text)
-			if p.LastAgentAnswer != nil && t.CompletionReview.ObservedFiles[name] != completionDigest([]byte(preview.Text)) {
-				p.UpdatedSinceAnswer = append(p.UpdatedSinceAnswer, name)
+			if firstHand != nil {
+				if seen, known := firstHand.ObservedFiles[name]; known && seen != completionDigest([]byte(preview.Text)) {
+					p.UpdatedSinceAnswer = append(p.UpdatedSinceAnswer, name)
+				}
 			}
 		}
 	}
-	p.FullScope = true
-	for _, name := range names {
-		if _, ok := p.Files[name]; !ok {
-			p.FullScope = false
-			break
+	p.FullScope = !t.Provisional && len(p.Files) == len(names)
+	return p
+}
+
+// firstHandReview is what an agent on this PC last said about this revision.
+// It stays evidence after it no longer answers for the current state.
+func (task AgentTask) firstHandReview() *taskCompletionReview {
+	if review := task.CompletionReview; review != nil && review.TaskRevision == task.Revision && review.Source == "interactive" {
+		return review
+	}
+	return nil
+}
+
+// Hidden and private files never become evidence.
+func reviewableFile(name string) (string, bool) {
+	if !fs.ValidPath(name) || strings.HasPrefix(name, ".") || strings.Contains(name, "/.") || strings.ContainsAny(name, `\:`) ||
+		slices.ContainsFunc(strings.Split(name, "/"), projects.IsPrivateName) {
+		return "", false
+	}
+	rel, err := filepath.Localize(name)
+	return rel, err == nil
+}
+
+// observedFiles records the live versions that an unfinished answer covers.
+// They may not have reached the activity index yet.
+func (d *Desktop) observedFiles(entry projects.Entry, in agentapi.AnswerTask) map[string]string {
+	if in.Outcome == "" || in.Outcome == "completed" || !projects.ValidID(in.QuestionID) {
+		return nil
+	}
+	q, found, err := readQuestion(d.projectManifestDir(entry), in.QuestionID)
+	if err != nil || !found {
+		return nil
+	}
+	task, err := d.scopedTask(entry, "", q.TaskID)
+	if err != nil {
+		return nil
+	}
+	target, ok := d.completionTarget(entry.ID, task)
+	if !ok || target.folder.Path == "" {
+		return nil
+	}
+	observed := make(map[string]string)
+	for _, name := range task.claims() {
+		rel, ok := reviewableFile(name)
+		if !ok || len(observed) >= 64 {
+			continue
+		}
+		data, err := activityBytes(target.folder.Path, rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			observed[name] = ""
+		} else if preview := diff.FromBytes(data); err == nil && preview.Mode == "text" {
+			observed[name] = completionDigest([]byte(preview.Text))
 		}
 	}
-	return p
+	return observed
 }
 
 func (p completionPacket) digest() string {
 	data, _ := json.Marshal(p)
 	return completionDigest(data)
-}
-
-func (p completionPacket) fileHashes() map[string]string {
-	hashes := make(map[string]string, len(p.Files))
-	for name, contents := range p.Files {
-		hashes[name] = completionDigest([]byte(contents))
-	}
-	return hashes
 }
 
 func completionDigest(data []byte) string {
@@ -125,21 +158,20 @@ type completionDecision struct{ Outcome, Answer, Source, Quote string }
 
 func (p completionPacket) decision(reply string) (completionDecision, bool) {
 	var result completionDecision
-	if !json.Valid([]byte(reply)) {
+	// Models may wrap the object in a code fence or a sentence.
+	start, end := strings.IndexByte(reply, '{'), strings.LastIndexByte(reply, '}')
+	if start < 0 || end < start || json.Unmarshal([]byte(reply[start:end+1]), &result) != nil {
 		return result, false
 	}
-	dec := json.NewDecoder(strings.NewReader(reply))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&result) != nil || !validTaskMessage(result.Answer) {
+	if result.Answer = agentworker.Shorten(result.Answer); result.Answer == "" {
 		return result, false
 	}
-	result.Answer = strings.TrimSpace(result.Answer)
 	switch result.Outcome {
 	case "working", "unknown":
 		return result, true
 	case "completed":
 		evidence := p.Report
-		unknown := completionDecision{Outcome: "unknown", Answer: "The available evidence does not verify completion of the whole assignment."}
+		unknown := completionDecision{Outcome: "unknown", Answer: unverifiedCompletion}
 		if p.Checkpoint != nil && strings.TrimSpace(p.Checkpoint.NextStep) != "" {
 			return unknown, true
 		}
@@ -201,8 +233,7 @@ func (r *folderReceiver) reviewCompletion(ctx context.Context, entryID string, s
 		return err
 	}
 	path := filepath.Join(private, "completion-"+task.ID+".json")
-	var last completionAttempt
-	found, err := manifest.Read(path, &last)
+	last, found, err := manifest.ReadIntact[completionAttempt](path)
 	if err != nil {
 		return err
 	}
@@ -230,6 +261,8 @@ func (r *folderReceiver) reviewCompletion(ctx context.Context, entryID string, s
 		if err != nil {
 			continue
 		}
+		// Every reply uses the account. Only new evidence is worth another.
+		attempt.ReviewedDigest, attempt.RetryAt = digest, time.Now().Add(completionProbeInterval)
 		decision, valid := packet.decision(reply)
 		if !valid {
 			continue
@@ -240,16 +273,14 @@ func (r *folderReceiver) reviewCompletion(ctx context.Context, entryID string, s
 			}
 			return err
 		}
-		attempt.ReviewedDigest = digest
-		attempt.RetryAt = time.Now().Add(completionProbeInterval)
-		return atomicfile.WriteJSON(path, attempt)
+		break
 	}
-	return nil
+	return atomicfile.WriteJSON(path, attempt)
 }
 
 func (r *folderReceiver) saveReview(ctx context.Context, target completionTarget, task AgentTask, q agentapi.TaskQuestion, decision completionDecision, source, digest string) error {
 	// Keep a first-hand account until newer evidence verifies completion.
-	if q.Answer != nil && q.Answer.Source == "interactive" && decision.Outcome != "completed" {
+	if task.firstHandReview() != nil && decision.Outcome != "completed" {
 		return nil
 	}
 	d := r.desktop

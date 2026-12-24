@@ -1,12 +1,14 @@
 package handoff
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,17 +61,31 @@ func parseAppScript(script string) ([]appCall, int, error) {
 	return calls, 0, nil
 }
 
-// Always drain native output. The cap applies to stored bytes, never to the
-// number of bytes the child is allowed to write to its pipe.
-type appLog struct{ data []byte }
+// appLog keeps the end of a program's output, where it explains a failure. The
+// program may write any amount.
+type appLog struct {
+	data []byte
+	cut  bool
+}
 
 func (b *appLog) Write(p []byte) (int, error) {
-	const limit = 4096
-	b.data = append(b.data, p[:min(len(p), limit-len(b.data))]...)
+	const limit = 4000
+	tail := p[max(0, len(p)-limit):]
+	drop := max(0, len(b.data)+len(tail)-limit)
+	b.cut = b.cut || drop > 0 || len(tail) < len(p)
+	b.data = append(b.data[:0], append(b.data[drop:], tail...)...)
 	return len(p), nil
 }
+
 func (b *appLog) String() string {
-	return strings.TrimSpace(strings.ToValidUTF8(string(b.data), "�"))
+	if !b.cut {
+		return strings.TrimSpace(process.ConsoleText(b.data))
+	}
+	_, data, whole := bytes.Cut(b.data, []byte("\n"))
+	if !whole {
+		data = b.data
+	}
+	return "[earlier output omitted]\n" + strings.TrimSpace(process.ConsoleText(data))
 }
 
 type appRuntime struct {
@@ -77,12 +93,11 @@ type appRuntime struct {
 	dir       string
 	authorize func() error
 	stdin     io.WriteCloser
-	done      chan struct{}
+	done      chan struct{} // Closed when the app and its helpers have ended.
 	next      int
 }
 
 type bridgeReply struct {
-	Index int    `json:"index"`
 	Log   string `json:"log"`
 	Error string `json:"error"`
 }
@@ -98,47 +113,51 @@ func (a *appRuntime) start(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, a.profile.Executable, "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", bridge, "--", a.profile.Device)
 	cmd.Dir = a.dir
 	process.HideWindow(cmd)
+	var output appLog
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &output, &output, 2*time.Second
 	var err error
 	if a.stdin, err = cmd.StdinPipe(); err != nil {
 		return err
 	}
-	if err = cmd.Start(); err != nil {
+	wait, err := process.StartOwned(cmd)
+	if err != nil {
 		a.stdin.Close()
-		return errors.New("the receiving PC could not start Blender")
+		log.Printf("app %s: %v", a.profile.Name, err)
+		return startFailed
 	}
 	a.done = make(chan struct{})
-	go func() { cmd.Wait(); close(a.done) }()
+	go func() {
+		defer close(a.done)
+		if err := wait(); err != nil && ctx.Err() == nil {
+			log.Printf("app %s: %v\n%s", a.profile.Name, err, output.String())
+		}
+	}()
 	return nil
 }
 
+// waitReply reads the answer to one command. Each has its own file, which the
+// bridge writes in place. Until it is complete, or while a virus scanner holds
+// it, reading fails and is tried again.
 func (a *appRuntime) waitReply(ctx context.Context, index int) (string, error) {
 	tick := time.NewTicker(75 * time.Millisecond)
 	defer tick.Stop()
-	file := filepath.Join(a.dir, "reply.local.json")
-	for {
+	file := filepath.Join(a.dir, fmt.Sprintf("reply.%d.local.json", index))
+	for ended := false; ; {
 		var reply bridgeReply
-		found, err := manifest.Read(file, &reply)
-		if err != nil || (found && reply.Index != index) {
-			return "", errors.New("invalid Blender session reply")
-		}
-		if found {
-			if err := os.Remove(file); err != nil {
-				return "", err
-			}
+		if found, err := manifest.Read(file, &reply); found && err == nil {
 			if reply.Error != "" {
 				return "", errors.New(reply.Error)
 			}
 			return reply.Log, nil
 		}
+		if ended {
+			return "", errors.New("Blender exited before returning a result")
+		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", context.Cause(ctx)
 		case <-a.done:
-			// A startup error reply can land between the failed read and exit.
-			if _, err := os.Stat(file); err == nil {
-				continue
-			}
-			return "", errors.New("Blender exited before returning a result")
+			ended = true // The last reply can arrive just before the exit.
 		case <-tick.C:
 		}
 	}
@@ -158,8 +177,7 @@ func (a *appRuntime) call(ctx context.Context, c appCall) (log string, outputs [
 		process.HideWindow(cmd)
 		var out appLog
 		cmd.Stdout, cmd.Stderr = &out, &out
-		cmd.WaitDelay = 2 * time.Second
-		if err := cmd.Run(); err != nil {
+		if err := process.RunOwned(cmd); err != nil {
 			if cmd.ProcessState != nil {
 				return out.String(), nil, fmt.Errorf("action exited with code %d", cmd.ProcessState.ExitCode())
 			}
@@ -214,18 +232,30 @@ func (a *appRuntime) run(ctx context.Context, script string) (AppResult, []strin
 	}
 	result.Log = log.String()
 	if err != nil {
-		message := []rune(err.Error())
-		result.Status, result.Line, result.Error = "error", line, string(message[:min(len(message), 512)])
+		result.Status, result.Line, result.Error = "error", line, publicAppError(err)
 	}
 	slices.Sort(outputs)
 	return result, outputs
 }
 
+// publicAppError is the text that other participants see. The path in a file
+// error names this PC's user.
 func publicAppError(err error) string {
 	var fileErr *os.PathError
 	if errors.As(err, &fileErr) {
 		return "The receiving PC could not access the session files."
 	}
-	msg := []rune(strings.ToValidUTF8(err.Error(), string(utf8.RuneError)))
-	return string(msg[:min(len(msg), 300)])
+	return clip(err.Error(), 1024)
+}
+
+// clip shortens foreign text, so that a record or a report note can hold it.
+func clip(text string, limit int) string {
+	text = strings.ToValidUTF8(text, string(utf8.RuneError))
+	if len(text) <= limit {
+		return text
+	}
+	for !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }

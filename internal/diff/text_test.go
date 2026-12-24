@@ -2,6 +2,7 @@ package diff
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,51 @@ func TestConflictComparisonRepeatedContextAtLineLimit(t *testing.T) {
 	for _, over := range []string{right + "last", right + "\n", strings.Repeat("\n", MaxTextBytes)} {
 		if got := compareText(left, over); got.Mode != "large" {
 			t.Fatalf("accepted more than %d lines", maxLines)
+		}
+	}
+}
+
+func TestConflictComparisonFindsEditsBetweenRepeatedLines(t *testing.T) {
+	rows := slices.Repeat([]string{"row"}, 250)
+	edited := slices.Clone(rows)
+	edited[9], edited[199] = "first", "second"
+	got := compareText(strings.Join(rows, "\n"), strings.Join(edited, "\n"))
+	if len(got.Hunks) != 2 {
+		t.Fatalf("two distant edits gave %d hunks", len(got.Hunks))
+	}
+	for i, line := range []int{10, 200} {
+		hunk := got.Hunks[i]
+		if len(hunk) != 8 || hunk[3] != (Line{line, 0, "original", "row"}) || hunk[4] != (Line{0, line, "copy", edited[line-1]}) {
+			t.Errorf("edit of line %d: %+v", line, hunk)
+		}
+	}
+}
+
+// Every letter is a line, and hunks are separated by a bar.
+func TestConflictComparisonHunks(t *testing.T) {
+	for _, tc := range []struct{ original, copy, want string }{
+		{"abcdefgh", "Xbcdefgh", "-a+X b c d"},
+		{"abcdefgh", "abcdefg", " e f g-h"},
+		{"abcd", "aXYd", " a-b-c+X+Y d"},
+		{"abc", "cab", "+c a b-c"},
+
+		{"a123456b", "A123456B", "-a+A 1 2 3 4 5 6-b+B"},
+		{"a1234567b", "A1234567B", "-a+A 1 2 3| 5 6 7-b+B"},
+	} {
+		left, right := strings.Split(tc.original, ""), strings.Split(tc.copy, "")
+		var hunks []string
+		for _, lines := range compareText(strings.Join(left, "\n"), strings.Join(right, "\n")).Hunks {
+			var hunk strings.Builder
+			for _, line := range lines {
+				hunk.WriteString(map[string]string{"context": " ", "original": "-", "copy": "+"}[line.Kind] + line.Text)
+				if line.Kind != "copy" && left[line.OriginalLine-1] != line.Text || line.Kind != "original" && right[line.CopyLine-1] != line.Text {
+					t.Errorf("%s and %s: wrong number in %+v", tc.original, tc.copy, line)
+				}
+			}
+			hunks = append(hunks, hunk.String())
+		}
+		if got := strings.Join(hunks, "|"); got != tc.want {
+			t.Errorf("%s and %s: %q, want %q", tc.original, tc.copy, got, tc.want)
 		}
 	}
 }

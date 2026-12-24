@@ -2,4 +2,4 @@
 
 package hostload
 
-func readHost() (cpuTimes, *uint64) { return cpuTimes{}, nil }
+func readHost() (cpuTimes, memory) { return cpuTimes{}, memory{} }

@@ -75,7 +75,7 @@ func TestProjectSpaceMigratesLegacyNamesAndResolvesImportedCollisions(t *testing
 			t.Fatal(err)
 		}
 	}
-	_, entries, err := app.Catalog()
+	entries, err := app.Projects()
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("unexpected migrated catalog: %+v, %v", entries, err)
 	}

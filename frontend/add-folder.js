@@ -1,48 +1,53 @@
 import { call } from './desktop.js';
-import { locale } from './i18n.js';
-import { el, setMessage } from './ui.js';
+import { closeAfter, el, openDialog, setPath } from './ui.js';
 
-export function createAddFolderDialog({ perform, submitAction, notice, createForm, update }) {
+// Adds a folder to a project or, without one, to the form for a new project.
+export function createAddFolderDialog({ attempt, perform, createForm }) {
   const dialog = el('add-folder-dialog');
-  let projectID = '';
+  const form = el('add-folder-form');
+  const link = el('link-existing-folder');
+  const create = form.querySelector('[type="submit"]');
+  let project = '';
+  let directory = '';
 
-  function open(id = '') {
-    projectID = id;
-    el('add-folder-form').reset();
-    const path = el(id ? 'settings-storage-path' : 'create-storage-path').textContent;
-    setMessage('folder-storage-path', path);
-    el('folder-storage-default').hidden = Boolean(path);
-    notice();
-    dialog.showModal();
+  function setDirectory(path) {
+    directory = path;
+    setPath(el('folder-storage-path'), path);
+    el('new-folder-location').hidden = !path;
   }
 
-  el('cancel-add-folder').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => notice());
-  submitAction('add-folder-form', async () => {
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
     const name = el('new-folder-name').value.trim();
-    if (!name) throw new Error('폴더 이름을 1~100자로 입력하세요');
-    if (projectID) {
-      const result = await call('AddProjectFolder', projectID, name);
-      setMessage('settings-storage-path', await call('ProjectStorage', projectID, '', ''));
-      dialog.close();
-      await update(result);
-    } else {
-      createForm.addNamedFolder(name);
-      dialog.close();
-    }
+    perform(create, async () => {
+      const close = closeAfter(dialog);
+      if (project) await call('AddProjectFolder', project, name);
+      else createForm.addNewFolder(name);
+      close();
+    });
   });
-  el('link-existing-folder').addEventListener('click', () => perform(async () => {
-    const path = await call('ChooseProjectFolder', locale(), el('folder-storage-path').textContent);
+  link.addEventListener('click', () => perform(link, async () => {
+    const target = project;
+    const close = closeAfter(dialog);
+    const path = await call('ChooseFolder', directory);
     if (!path) return;
-    if (projectID) {
-      const result = await call('ChangeFolder', projectID, path, '');
-      dialog.close();
-      await update(result);
-    } else {
-      createForm.linkFolder(path);
-      dialog.close();
-    }
+    if (target) await call('ChangeFolder', target, path, '');
+    else createForm.linkFolder(path);
+    close();
   }));
 
-  return { open };
+  return {
+    open({ projectID = '', directory: known = '', stopped = false }) {
+      project = projectID;
+      create.dataset.changes = link.dataset.changes = projectID ? 'project' : 'create';
+      form.reset();
+      setDirectory(known);
+      el('add-folder-hint').hidden = !stopped;
+      openDialog(dialog);
+      if (projectID) attempt(async () => {
+        const path = await call('ProjectStorage', projectID, '', '');
+        if (project === projectID) setDirectory(path);
+      });
+    },
+  };
 }

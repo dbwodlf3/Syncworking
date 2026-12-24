@@ -12,7 +12,11 @@ import (
 	"unicode/utf8"
 )
 
+// MaxFolders limits what a person can add. Additions made on disconnected PCs can
+// exceed it together, and they stay in the project.
 const MaxFolders = 12
+
+var ErrTooManyFolders = fmt.Errorf("프로젝트 하나에 폴더를 %d개까지 공유할 수 있습니다", MaxFolders)
 
 // DeviceIDFormat is Syncthing's grouped base32 spelling in paths and metadata.
 const DeviceIDFormat = `(?:[A-Z2-7]{7}-){7}[A-Z2-7]{7}`
@@ -50,9 +54,7 @@ func New(name string, paths []string) (Project, error) {
 }
 
 func (project Project) Validate() error {
-	if !ValidID(project.ID) || !ValidLabel(project.Name) ||
-		(project.DisplayName != "" && !ValidLabel(project.DisplayName)) ||
-		len(project.Folders) > MaxFolders {
+	if !ValidID(project.ID) || !ValidLabel(project.Name) || (project.DisplayName != "" && !ValidLabel(project.DisplayName)) {
 		return errors.New("프로젝트 이름과 공유 폴더를 확인하세요")
 	}
 	ids := make(map[string]bool, len(project.Folders))

@@ -1,0 +1,23 @@
+package taskmcp
+
+import (
+	"context"
+	"errors"
+
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+)
+
+// ShowWindow asks the desktop app that owns this state directory to bring its
+// window forward and to set up the tools selected in the installer.
+func ShowWindow(ctx context.Context, state string, setup []string) error {
+	api, err := newLocalAPI(state, "", agentapi.ManagementTokenFile)
+	if err != nil {
+		return err
+	}
+	defer api.close()
+	err = api.do(ctx, "POST", "/window/show", nil, nil, agentapi.ShowWindow{Setup: setup}, new(struct{}))
+	if errors.Is(err, errUnknownRequest) {
+		return agentapi.ErrEarlierVersion
+	}
+	return err
+}

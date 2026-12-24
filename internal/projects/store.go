@@ -26,6 +26,26 @@ var (
 type Store struct {
 	Directory  string
 	FolderRoot string
+	// EngineFolders lists what the sync engine shares for a project. It stands
+	// in for a project whose own file cannot be read.
+	EngineFolders func(Entry) ([]string, error)
+	resolved      map[string]string // See ResolvingOnce.
+}
+
+// Catalog is what this PC knows about its projects at one moment.
+type Catalog struct {
+	Spaces     []Space
+	Projects   []Entry
+	Unreadable []UnreadableProject
+}
+
+// UnreadableProject stays closed until its file is restored or removed.
+type UnreadableProject struct {
+	ID      string
+	File    string
+	Reason  string
+	folders []string
+	located bool // The folders are known.
 }
 
 type PendingRename struct {
@@ -40,11 +60,14 @@ type Entry struct {
 	LocalName         string `json:",omitempty"`
 	Role              string
 	HostID            string `json:",omitempty"`
+	Manages           bool   `json:",omitempty"` // This guest took over as Manager.
 	Project           Project
 	LocalFolders      map[string]string          `json:",omitempty"`
 	PendingRename     *PendingRename             `json:",omitempty"`
 	PendingFolderAdds []string                   `json:",omitempty"`
 	GitFolders        map[string]gitrepo.Binding `json:",omitempty"`
+
+	PendingFolderRemoves []string `json:",omitempty"` // The other PCs still share these folders.
 }
 
 func (entry Entry) Label() string {
@@ -54,8 +77,25 @@ func (entry Entry) Label() string {
 	return entry.Project.Label()
 }
 
+// CanManage reports whether this PC can admit and remove devices. Role names
+// the Syncthing profile, so it stays "guest" when a guest takes over.
+func (entry Entry) CanManage() bool {
+	return entry.Role == "host" || entry.Manages
+}
+
 func ValidEntryID(id string) bool {
 	return entryIDPattern.MatchString(id)
+}
+
+// EntryFromID returns what the ID alone tells about a registration. Only
+// the ID of a guest also names the host.
+func EntryFromID(id string) Entry {
+	projectID, _, guest := strings.Cut(id, "-")
+	role := "host"
+	if guest {
+		role = "guest"
+	}
+	return Entry{ID: id, Role: role, Project: Project{ID: projectID}}
 }
 
 // Keep the catalog readable after every save. The optional entry ID suffix
@@ -93,7 +133,7 @@ func (s Store) readStoredEntry(id string) (Entry, error) {
 		return entry, err
 	}
 	if err := json.Unmarshal(data, &entry); err != nil {
-		return entry, err
+		return entry, errors.New("프로젝트 정보 파일이 손상됐습니다")
 	}
 	if entry.ID != id {
 		return entry, errors.New("저장된 프로젝트를 읽을 수 없습니다")
@@ -122,13 +162,16 @@ func assignUniqueProjectName(entries []Entry, entry *Entry) {
 	}
 }
 
-func (s Store) readProjectsLocked() ([]Entry, error) {
+// readProjectsLocked leaves out the spaces. One damaged file must not hide the
+// other projects.
+func (s Store) readProjectsLocked() (Catalog, error) {
 	files, err := os.ReadDir(s.Directory)
 	if err != nil {
-		return nil, err
+		return Catalog{}, err
 	}
 	entries := make([]Entry, 0, len(files))
 	var legacy []Entry
+	var unreadable []UnreadableProject
 	for _, file := range files {
 		id, isJSON := strings.CutSuffix(file.Name(), ".json")
 		if file.IsDir() || !isJSON || !ValidEntryID(id) {
@@ -139,7 +182,13 @@ func (s Store) readProjectsLocked() ([]Entry, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			project := UnreadableProject{ID: id, File: filepath.Join(s.Directory, file.Name()), Reason: err.Error()}
+			if s.EngineFolders != nil {
+				project.folders, err = s.EngineFolders(EntryFromID(id))
+				project.located = err == nil
+			}
+			unreadable = append(unreadable, project)
+			continue
 		}
 		if entry.SpaceID == "" {
 			entry.SpaceID = DefaultSpaceID
@@ -148,7 +197,8 @@ func (s Store) readProjectsLocked() ([]Entry, error) {
 			entries = append(entries, entry)
 		}
 	}
-	return s.migrateLegacyProjects(entries, legacy)
+	entries, err = s.migrateLegacyProjects(entries, legacy)
+	return Catalog{Projects: entries, Unreadable: unreadable}, err
 }
 
 func (s Store) migrateLegacyProjects(entries, legacy []Entry) ([]Entry, error) {
@@ -174,21 +224,18 @@ func (s Store) migrateLegacyProjects(entries, legacy []Entry) ([]Entry, error) {
 	return entries, nil
 }
 
-func (s Store) Catalog() ([]Space, []Entry, error) {
+func (s Store) Catalog() (Catalog, error) {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
-	spaces, err := s.readSpacesLocked()
-	if err != nil {
-		return nil, nil, err
-	}
-	entries, err := s.readProjectsLocked()
+	catalog, err := s.readCatalogLocked()
+	entries := catalog.Projects
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Label() < entries[j].Label() })
-	return spaces, entries, err
+	return catalog, err
 }
 
 func (s Store) Projects() ([]Entry, error) {
-	_, entries, err := s.Catalog()
-	return entries, err
+	catalog, err := s.Catalog()
+	return catalog.Projects, err
 }
 
 func (s Store) Read(id string) (Entry, error) {
@@ -215,23 +262,19 @@ func (s Store) prepareEntryLocked(entry *Entry, allowSuffix bool) error {
 	if entry.SpaceID == "" {
 		entry.SpaceID = DefaultSpaceID
 	}
-	spaces, err := s.readSpacesLocked()
+	catalog, err := s.readCatalogLocked()
 	if err != nil {
 		return err
 	}
-	if spaceIndex(spaces, entry.SpaceID) < 0 {
+	if spaceIndex(catalog.Spaces, entry.SpaceID) < 0 {
 		return ErrSpaceMissing
 	}
-	entries, err := s.readProjectsLocked()
-	if err != nil {
-		return err
-	}
 	if allowSuffix {
-		assignUniqueProjectName(entries, entry)
-	} else if projectNameTaken(entries, *entry, entry.Label()) {
+		assignUniqueProjectName(catalog.Projects, entry)
+	} else if projectNameTaken(catalog.Projects, *entry, entry.Label()) {
 		return ErrNameTaken
 	}
-	return s.FolderOwnership(entries, *entry)
+	return s.FolderOwnership(catalog, *entry)
 }
 
 func (s Store) checkNewEntry(entry Entry) error {

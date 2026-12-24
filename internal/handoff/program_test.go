@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/process"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 )
 
 // The test executable doubles as an installed program on the receiving PC.
@@ -62,18 +64,18 @@ func TestLoadPrivateProgramSettings(t *testing.T) {
 	state, folder := t.TempDir(), strings.Repeat("a", 32)+"-01"
 	p := testProgram(t)
 	config := writeProgramConfig(t, state, folder, []Program{p})
-	services, err := LoadPrograms(state, folder, nil)
+	services, _, err := LoadPrograms(state, folder, nil)
 	if err != nil || len(services) != 1 || services[0].Kind != "compute.uppercase" {
 		t.Fatal(services, err)
 	}
 	first := services[0].key(folder, "receiver")
 	p.Args = append(p.Args, "different")
 	writeProgramConfig(t, state, folder, []Program{p})
-	services, err = LoadPrograms(state, folder, nil)
+	services, _, err = LoadPrograms(state, folder, nil)
 	if err != nil || len(services) != 1 || first == services[0].key(folder, "receiver") {
 		t.Fatal("changed executable arguments reused a worker identity", err)
 	}
-	other, err := LoadPrograms(state, strings.Repeat("b", 32)+"-01", nil)
+	other, _, err := LoadPrograms(state, strings.Repeat("b", 32)+"-01", nil)
 	if err != nil || slices.ContainsFunc(other, func(s LocalService) bool { return s.Kind == "compute.uppercase" }) {
 		t.Fatal("profile offered in another folder", err)
 	}
@@ -83,22 +85,61 @@ func TestLoadPrivateProgramSettings(t *testing.T) {
 		shares["planned under alias"] = filepath.Join(alias, "nested-share")
 	}
 	for name, share := range shares {
-		if _, err := LoadPrograms(state, folder, []string{share}); err == nil {
-			t.Errorf("accepted an overlapping share (%s)", name)
+		if services, problems, err := LoadPrograms(state, folder, []string{share}); err != nil || len(services) != 0 || len(problems) != 1 {
+			t.Errorf("accepted an overlapping share (%s): %v, %v", name, problems, err)
 		}
 	}
 	for _, output := range []string{"../result.txt", "input.TXT", "credentials.json", "con.txt"} {
 		p.Outputs = []string{output}
 		writeProgramConfig(t, state, folder, []Program{p})
-		if _, err := LoadPrograms(state, folder, nil); err == nil {
-			t.Fatal("accepted an invalid file contract", output)
+		if services, problems, err := LoadPrograms(state, folder, nil); err != nil || len(services) != 0 || len(problems) != 1 || problems[0].Code != "profile.field" {
+			t.Fatal("accepted an invalid file contract", output, problems, err)
 		}
 	}
 	p.Inputs, p.Outputs = []string{}, []string{"result.txt"}
 	writeProgramConfig(t, state, folder, []Program{p})
-	services, err = LoadPrograms(state, folder, nil)
+	services, _, err = LoadPrograms(state, folder, nil)
 	if err != nil || len(services) != 1 || !services[0].Program.matchInputs(nil) || !validJobShape(services[0].Kind, nil, 0, 1) {
 		t.Fatal("a self-contained program needs no input files", err)
+	}
+}
+
+func TestProgramChosenThroughLink(t *testing.T) {
+	state, folder, tools := t.TempDir(), strings.Repeat("a", 32)+"-01", t.TempDir()
+	current := filepath.Join(tools, "current")
+	for _, version := range []string{"1", "2"} {
+		if err := os.Mkdir(filepath.Join(tools, version), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tools, version, "tool"), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(executable string) *Program {
+		t.Helper()
+		p := testProgram(t)
+		p.Executable = executable
+		writeProgramConfig(t, state, folder, []Program{p})
+		services, problems, err := LoadPrograms(state, folder, nil)
+		if err != nil || len(services) != 1 || services[0].Program.Executable != executable {
+			t.Fatal(services, problems, err)
+		}
+		return services[0].Program
+	}
+	testlink.Directory(t, current, filepath.Join(tools, "1"))
+	first := load(filepath.Join(current, "tool"))
+	if load(filepath.Join(tools, "1", "tool")).identity == first.identity {
+		t.Error("two names that can start different tools share an identity")
+	}
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	testlink.Directory(t, current, filepath.Join(tools, "2"))
+	if load(filepath.Join(current, "tool")).identity == first.identity {
+		t.Error("a changed link kept the identity of the program")
+	}
+	if services, problems, err := LoadPrograms(state, folder, []string{filepath.Join(tools, "2")}); err != nil || len(services) != 0 || len(problems) != 1 || problems[0].Code != "profile.executable-shared" {
+		t.Error("offered a program that a peer can replace", services, problems, err)
 	}
 }
 
@@ -109,7 +150,7 @@ func TestRegisteredProgramExecution(t *testing.T) {
 	a.folderID, b.folderID = folder, folder
 	state := t.TempDir()
 	writeProgramConfig(t, state, folder, []Program{testProgram(t)})
-	services, err := LoadPrograms(state, folder, []string{b.root})
+	services, _, err := LoadPrograms(state, folder, []string{b.root})
 	if err != nil || len(services) != 1 {
 		t.Fatal(err)
 	}
@@ -153,7 +194,7 @@ func TestRegisteredProgramExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !indexed || data == "wrong bytes" {
-			if d.Report.Status != "issue" || d.Report.Note != waitingInputs {
+			if d.Report.Status != "issue" || d.Report.Code != waitingInputs.code {
 				t.Fatal(d.Report)
 			}
 		} else if d.Report.Status != "completed" || d.Report.Evidence == nil || !slices.Equal(d.Report.Evidence.Inputs, job.Inputs) {
@@ -242,7 +283,7 @@ func TestRegisteredProgramExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err = b.detail(job.ID)
-	if err != nil || d.Report.Status != "declined" || !strings.Contains(d.Report.Note, "interrupted") {
+	if err != nil || d.Report.Status != "declined" || d.Report.Code != runInterrupted.code {
 		t.Fatal("replayed an interrupted run", d.Report, err)
 	}
 
@@ -284,7 +325,7 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 	s.folderID = strings.Repeat("a", 32) + "-01"
 	state := t.TempDir()
 	writeProgramConfig(t, state, s.folderID, []Program{testProgram(t)})
-	services, err := LoadPrograms(state, s.folderID, []string{s.root})
+	services, _, err := LoadPrograms(state, s.folderID, []string{s.root})
 	if err != nil || len(services) != 1 {
 		t.Fatal(services, err)
 	}
@@ -303,29 +344,32 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 		_, err := workspace.publish(t.Context(), id, names)
 		return err
 	}
-	if err := publish(); err == nil {
-		t.Fatal("published incomplete results")
+	if err := publish(); !errors.Is(err, missingOutput(names[1])) {
+		t.Fatal("published incomplete results", err)
 	}
-	if entries, err := os.ReadDir(filepath.Join(s.root, "handoffs")); err != nil || len(entries) != 0 {
-		t.Fatal(entries, err)
+	if entries, _ := os.ReadDir(filepath.Join(s.root, "handoffs")); len(entries) != 0 {
+		t.Fatal(entries)
 	}
 	if err := workspace.work.WriteFile(names[1], []byte("second"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s.stillBound = func() bool { return false }
+	s.stillBound = func() error { return ErrUnbound }
 	if err := publish(); err == nil {
 		t.Fatal("published after the folder was unregistered")
 	}
-	s.stillBound = func() bool { return true }
+	s.stillBound = func() error { return nil }
 	// Withdraw the private profile after the output files have been staged.
 	s.SharedPaths = func() ([]string, error) {
-		staged, err := filepath.Glob(filepath.Join(s.root, "handoffs", ".syncthing.*.tmp", names[1]))
-		if len(staged) > 0 {
+		staged, err := filepath.Glob(filepath.Join(s.root, "handoffs", "*", names[1]))
+		for _, name := range staged {
+			if directory := filepath.Base(filepath.Dir(name)); !projects.IsPrivateName(directory) {
+				t.Errorf("%s would reach the other PCs", directory)
+			}
 			writeProgramConfig(t, state, s.folderID, nil)
 		}
 		return []string{s.root}, err
 	}
-	if err := publish(); !errors.Is(err, errProgramWithdrawn) {
+	if err := publish(); !errors.Is(err, programWithdrawn) {
 		t.Fatalf("publishing a withdrawn profile returned %v", err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(s.root, "handoffs")); err != nil || len(entries) != 0 {
@@ -336,8 +380,12 @@ func TestPublishAllProgramOutputsTogether(t *testing.T) {
 	if err := publish(); err != nil {
 		t.Fatal(err)
 	}
-	if err := publish(); err == nil {
-		t.Fatal("overwrote an existing result")
+	if err := publish(); err != nil {
+		t.Fatal("did not recognize its own published result", err)
+	}
+	writeInput(t, s, filepath.Join("handoffs", id, names[1]), []byte("edited"))
+	if err := publish(); !errors.Is(err, resultExists) {
+		t.Fatal("overwrote an existing result", err)
 	}
 }
 
@@ -348,13 +396,11 @@ func TestStageProgramInputSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer workspace.close()
-	if err := workspace.share.WriteFile("input.txt", []byte("updated"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeInput(t, s, "input.txt", []byte("updated"))
 	previous := File{Path: "input.txt", Bytes: 3}
-	issue, err := workspace.stageInputs(t.Context(), []File{previous})
+	err = workspace.stageInputs(t.Context(), []File{previous})
 	info, statErr := workspace.work.Stat("input.txt")
-	if err != nil || issue != waitingInputs || statErr != nil || info.Size() != 0 {
-		t.Fatalf("staging a changed input: %q, %v, staged file: %v (%v)", issue, err, info, statErr)
+	if !errors.Is(err, waitingInputs) || statErr != nil || info.Size() != 0 {
+		t.Fatalf("staging a changed input: %v, staged file: %v (%v)", err, info, statErr)
 	}
 }

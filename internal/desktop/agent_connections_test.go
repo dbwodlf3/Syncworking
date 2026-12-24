@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,10 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/dbwodlf3/Syncworking/internal/agentsetup"
 	"github.com/dbwodlf3/Syncworking/internal/agentworker"
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
+	"github.com/dbwodlf3/Syncworking/internal/process"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -163,6 +167,436 @@ func TestSetupFollowsLocalRegistrationAndLogin(t *testing.T) {
 	rejoined, err := os.ReadFile(config)
 	if err != nil || status().State != "configured" || !bytes.Contains(rejoined, []byte(folder.ID)) {
 		t.Fatal("did not rebind the same folder on re-enrollment", err, status())
+	}
+	if err = d.registry().Remove(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.scan(t.Context(), now.Add(2*time.Second))
+	if _, err = os.Stat(filepath.Dir(config)); !errors.Is(err, os.ErrNotExist) || len(m.receipts()) != 0 {
+		t.Fatal("a disconnected project kept its client settings", err)
+	}
+}
+
+// This test executable stands in for the Claude CLI. It fails while something
+// holds the lock that opening and changing projects needs.
+func init() {
+	library := os.Getenv("SYNCWORKING_FIXTURE_LIBRARY")
+	if library == "" {
+		return
+	}
+	lock, err := os.OpenFile(filepath.Join(library, "folder-changes.lock"), os.O_RDWR, 0600)
+	if err != nil {
+		os.Exit(2)
+	}
+	if free, err := process.TryLock(lock); err != nil || !free {
+		os.Exit(3)
+	}
+	doc := map[string]any{}
+	if i := slices.Index(os.Args, "add-json"); i >= 0 {
+		folder, _ := os.Getwd()
+		servers := map[string]any{"syncworking": json.RawMessage(os.Args[i+4])}
+		doc["projects"] = map[string]any{filepath.ToSlash(folder): map[string]any{"mcpServers": servers}}
+	}
+	if atomicfile.WriteJSON(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), doc) != nil {
+		os.Exit(4)
+	}
+	os.Exit(0)
+}
+
+func TestClaudeSetupLeavesTheProjectLibraryOpen(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	private := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", private)
+	m.detect = func(...string) []agentworker.Installation {
+		return []agentworker.Installation{{Name: "claude", Path: m.program}}
+	}
+	folder := entry.Project.Folders[0]
+	check := func(state string, registered bool) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(private, ".claude.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row := d.agentConnections[entry.ID][folder.ID][1]; row.State != state || bytes.Contains(data, []byte(folder.ID)) != registered {
+			t.Fatal(row, string(data))
+		}
+	}
+	t.Setenv("SYNCWORKING_FIXTURE_LIBRARY", d.library)
+	m.scan(t.Context(), time.Now())
+	check("configured", true)
+	if err := d.RemoveAgentSetup(entry.ID, folder.ID, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	check("removed", false)
+}
+
+func setUpCodex(t *testing.T) (*Desktop, *connectionMonitor, projects.Entry) {
+	t.Helper()
+	t.Setenv("SYNCWORKING_ALLOW_MODEL_REVIEW", "")
+	d := &Desktop{root: t.TempDir(), library: t.TempDir(), ignoreTemplate: testIgnoreTemplate(t)}
+	m, err := newConnectionMonitor(d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.detect = func(...string) []agentworker.Installation {
+		return []agentworker.Installation{{Name: "codex", Path: m.program}}
+	}
+	m.login = func(agentworker.Installation, context.Context, string) string { return "signed-in" }
+	d.agentMonitor = m
+	return d, m, registerAgentProject(t, d, "Connected folder")
+}
+
+func codexState(t *testing.T, d *Desktop, entry projects.Entry) (state string, settings bool) {
+	t.Helper()
+	folder := entry.Project.Folders[0]
+	rows := d.agentConnections[entry.ID][folder.ID]
+	if len(rows) != 2 || rows[0].Client != "codex" {
+		t.Fatal(rows)
+	}
+	_, err := os.Stat(filepath.Join(folder.Path, ".codex", "config.toml"))
+	return rows[0].State, err == nil
+}
+
+func TestDisconnectedClientStaysDisconnected(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	folder := entry.Project.Folders[0]
+	now := time.Now()
+	m.scan(t.Context(), now)
+	if state, settings := codexState(t, d, entry); state != "configured" || !settings {
+		t.Fatal(state, settings)
+	}
+	if err := d.RemoveAgentSetup(entry.ID, folder.ID, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	for _, later := range []time.Duration{0, 2 * time.Hour} {
+		m.scan(t.Context(), now.Add(later))
+		if state, settings := codexState(t, d, entry); state != "removed" || settings {
+			t.Fatal(state, settings)
+		}
+	}
+	if err := d.RestoreAgentSetup(entry.ID, folder.ID, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if state, settings := codexState(t, d, entry); state != "configured" || !settings {
+		t.Fatal(state, settings)
+	}
+	// Settings that a person changed stay, and the error says so.
+	hooks := filepath.Join(folder.Path, ".codex", "hooks.json")
+	data, err := os.ReadFile(hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooks, bytes.Replace(data, []byte("-task-hook"), []byte("--task-hook"), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RemoveAgentSetup(entry.ID, folder.ID, "codex"); !errors.Is(err, agentsetup.ErrKept) {
+		t.Fatal(err)
+	}
+	if state, settings := codexState(t, d, entry); state != "removed" || settings {
+		t.Fatal(state, settings)
+	}
+	if err := d.RemoveAgentSetup(entry.ID, "missing", "codex"); err == nil {
+		t.Fatal("accepted an unknown folder")
+	}
+}
+
+// The settings and the decision about them follow the folder, wherever it was.
+func TestRelocatedFolderKeepsItsSetup(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	folder := &entry.Project.Folders[0]
+	places := map[string]string{"first": folder.Path}
+	login, now := "signed-in", time.Now()
+	m.login = func(agentworker.Installation, context.Context, string) string { return login }
+	m.scan(t.Context(), now)
+	for i, step := range []struct {
+		action, place string
+		state         string
+	}{
+		{"move", "second", "configured"},
+		{"move", "third", "configured"},
+		{"move", "first", "configured"},
+		{"copy", "fourth", "configured"},
+		{"copy while signed out", "fifth", "configured"},
+		{"disconnect", "", "removed"},
+		{"move", "sixth", "removed"},
+		{"copy", "seventh", "removed"},
+		{"move", "second", "removed"},
+		{"connect", "", "configured"},
+		{"move", "third", "configured"},
+	} {
+		var err error
+		from := folder.Path
+		if step.place != "" {
+			if places[step.place] == "" {
+				places[step.place] = filepath.Join(t.TempDir(), step.place)
+			}
+			folder.Path = places[step.place]
+			if step.action == "move" {
+				err = os.Rename(from, folder.Path)
+			} else {
+				err = os.CopyFS(folder.Path, os.DirFS(from))
+			}
+			err = errors.Join(err, d.registry().Save(entry))
+		}
+		switch step.action {
+		case "disconnect":
+			err = d.RemoveAgentSetup(entry.ID, folder.ID, "codex")
+		case "connect":
+			err = d.RestoreAgentSetup(entry.ID, folder.ID, "codex")
+		case "copy while signed out":
+			login = "signed-out"
+			now = now.Add(time.Second)
+			m.scan(t.Context(), now)
+			if state, _ := codexState(t, d, entry); state != "signed-out" {
+				t.Fatal(state)
+			}
+			login = "signed-in"
+		}
+		if err != nil {
+			t.Fatal(i, step, err)
+		}
+		for range 2 {
+			now = now.Add(2 * time.Hour)
+			m.scan(t.Context(), now)
+			state, settings := codexState(t, d, entry)
+			if state != step.state || settings != (state == "configured") {
+				t.Fatal(i, step, state, settings)
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(folder.Path, ".codex", "config.toml")); err == nil && !bytes.Contains(data, []byte(filepath.Base(folder.Path))) {
+			t.Fatalf("%d %v: the settings name another place\n%s", i, step, data)
+		}
+		if _, err := os.Stat(filepath.Join(from, ".codex")); from != folder.Path && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(i, step, "the former folder kept the client settings", err)
+		}
+	}
+}
+
+// Another registration of the same project makes its own decisions.
+func TestFolderRegisteredTwiceHasTwoSetups(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	other := entry
+	other.ID = entry.ID + "-0123456789abcdef"
+	other.Role, other.HostID, other.LocalName = "guest", testDeviceID("B"), "Second copy"
+	other.Project = entry.Project.ForSharing()
+	other.Project.Folders[0].Path = t.TempDir()
+	if err := d.registry().Save(other); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	m.scan(t.Context(), now)
+	if err := d.RemoveAgentSetup(entry.ID, entry.Project.Folders[0].ID, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		now = now.Add(2 * time.Hour)
+		m.scan(t.Context(), now)
+		if state, settings := codexState(t, d, entry); state != "removed" || settings {
+			t.Fatal(state, settings)
+		}
+		if state, settings := codexState(t, d, other); state != "configured" || !settings {
+			t.Fatal(state, settings)
+		}
+	}
+}
+
+// A damaged project file hides which folders the project still shares.
+func TestDamagedProjectKeepsItsSetup(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	settings := filepath.Join(entry.Project.Folders[0].Path, ".codex", "config.toml")
+	file := filepath.Join(d.library, entry.ID+".json")
+	now := time.Now()
+	check := func(kept bool) {
+		t.Helper()
+		m.scan(t.Context(), now)
+		now = now.Add(2 * time.Hour)
+		if _, err := os.Stat(settings); (err == nil) != kept {
+			t.Fatal(err)
+		}
+	}
+	check(true)
+	if err := os.WriteFile(file, make([]byte, 300), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+// An open settings directory would keep Windows from recycling the folder.
+func TestRecyclingWithdrawsTheSetupFirst(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	m.scan(t.Context(), time.Now())
+	if state, settings := codexState(t, d, entry); state != "configured" || !settings {
+		t.Fatal(state, settings)
+	}
+	if err := d.RemoveProject(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.wake) != 1 {
+		t.Fatal("the settings would stay until the next scheduled check")
+	}
+	// This folder is not a managed copy, so nothing reaches the Recycle Bin.
+	if _, err := d.RecycleLocalCopy(LocalCopy{Path: entry.Project.Folders[0].Path}); err == nil {
+		t.Fatal("recycled a linked folder")
+	}
+	if _, err := os.Stat(filepath.Join(entry.Project.Folders[0].Path, ".codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the client settings are still in the folder", err)
+	}
+}
+
+// Receipts of v1.0.13 name neither the folder nor the client.
+func TestEarlierReceiptsAreRenewed(t *testing.T) {
+	for _, change := range []string{"the app moved", "the folder moved", "the project left"} {
+		t.Run(change, func(t *testing.T) {
+			d, m, entry := setUpCodex(t)
+			m.scan(t.Context(), time.Now())
+			folder := &entry.Project.Folders[0]
+			receipt := m.receipts()[0]
+			earlier := map[string]string{"Program": receipt.Program, "StateDir": receipt.StateDir, "FolderID": receipt.FolderID}
+			if err := atomicfile.WriteJSON(m.receiptFile("codex", receipt.Folder), earlier); err != nil {
+				t.Fatal(err)
+			}
+			m.attempts = nil
+			if change != "the app moved" {
+				m.scan(t.Context(), time.Now())
+			}
+			var err error
+			before := folder.Path
+			switch change {
+			case "the app moved": // Only the receipt tells that the settings are its own.
+				m.program = filepath.Join(t.TempDir(), "moved.exe")
+				err = os.WriteFile(m.program, nil, 0700)
+			case "the folder moved":
+				folder.Path = filepath.Join(t.TempDir(), "moved")
+				err = errors.Join(os.Rename(before, folder.Path), d.registry().Save(entry))
+			case "the project left":
+				err = d.registry().Remove(entry.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.scan(t.Context(), time.Now())
+			if change != "the project left" {
+				if state, _ := codexState(t, d, entry); state != "configured" {
+					t.Fatal(state)
+				}
+				if err := d.RemoveAgentSetup(entry.ID, folder.ID, "codex"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(folder.Path, ".codex")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the client settings stay", err)
+			}
+		})
+	}
+}
+
+// v1.0.13 named a folder as it was registered, also behind a junction.
+func TestSetupBehindALinkIsRenewed(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	folder := &entry.Project.Folders[0]
+	physical := folder.Path
+	folder.Path = filepath.Join(t.TempDir(), "link")
+	testlink.Directory(t, folder.Path, physical)
+	if err := errors.Join(d.registry().Save(entry), prepareIgnores(physical, d.ignoreTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	earlier := m.endpoint(folder.ID, folder.Path)
+	if state := agentsetup.Configure(t.Context(), m.detect()[0], earlier, agentsetup.Endpoint{}); state != "configured" {
+		t.Fatal(state)
+	}
+	m.scan(t.Context(), time.Now())
+	if state, settings := codexState(t, d, entry); state != "configured" || !settings {
+		t.Fatal(state, settings)
+	}
+	if err := d.RemoveAgentSetup(entry.ID, folder.ID, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if state, settings := codexState(t, d, entry); state != "removed" || settings {
+		t.Fatal(state, settings)
+	}
+}
+
+func TestDisconnectNamesEntriesThatStay(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	folder := entry.Project.Folders[0]
+	config := filepath.Join(folder.Path, ".codex", "config.toml")
+	const own = "[mcp_servers.syncworking]\ncommand = 'C:\\Portable\\Syncworking.exe'\nargs = [\"mcp\"]\n"
+	if err := errors.Join(os.Mkdir(filepath.Dir(config), 0700), os.WriteFile(config, []byte(own), 0600)); err != nil {
+		t.Fatal(err)
+	}
+	m.scan(t.Context(), time.Now())
+	if state, _ := codexState(t, d, entry); state != "conflict" {
+		t.Fatal(state)
+	}
+	if err := d.RemoveAgentSetup(entry.ID, folder.ID, "codex"); !errors.Is(err, agentsetup.ErrKept) {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(config); err != nil || string(data) != own {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestClientChecksBecomeRare(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	detections := 0
+	login := "signed-out"
+	m.detect = func(...string) []agentworker.Installation {
+		detections++
+		return []agentworker.Installation{{Name: "codex", Path: m.program}}
+	}
+	m.login = func(agentworker.Installation, context.Context, string) string { return login }
+	now := time.Now()
+	for end := now.Add(24 * time.Hour); now.Before(end); now = now.Add(time.Minute) {
+		m.scan(t.Context(), now)
+	}
+	if detections < 24 || detections > 30 {
+		t.Fatal("client checks in a day without changes", detections)
+	}
+	login = "signed-in"
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); m.run(ctx) }()
+	d.CheckAgentClients()
+	deadline := time.After(5 * time.Second)
+	for state := ""; state != "configured"; {
+		select {
+		case <-deadline:
+			t.Fatal("a requested check did not run", state)
+		case <-time.After(10 * time.Millisecond):
+			p, err := d.Projects()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state = p.AgentConnections[entry.ID][entry.Project.Folders[0].ID][0].State
+		}
+	}
+	cancel()
+	<-done
+}
+
+func TestModelReviewSetting(t *testing.T) {
+	d, m, _ := setUpCodex(t)
+	if err := d.SetModelReview(true); err == nil {
+		t.Fatal("stored a setting without a place for it")
+	}
+	d.lastProjectPath = filepath.Join(t.TempDir(), "last-project.json")
+	now := time.Now()
+	for _, allowed := range []bool{false, true, false} {
+		if err := d.SetModelReview(allowed); err != nil {
+			t.Fatal(err)
+		}
+		m.scan(t.Context(), now)
+		if got, err := d.ModelReview(); err != nil || got != (ModelReviewSetting{Allowed: allowed}) || (len(d.signedInAgents) == 1) != allowed {
+			t.Fatal(got, err, d.signedInAgents)
+		}
+	}
+	t.Setenv("SYNCWORKING_ALLOW_MODEL_REVIEW", "1")
+	if got, err := d.ModelReview(); err != nil || got != (ModelReviewSetting{Allowed: true, Fixed: true}) {
+		t.Fatal(got, err)
 	}
 }
 
@@ -320,5 +754,29 @@ func TestPackagedAutoConnectionsReportLifecycle(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The desktop app holds the login for its own sessions, so its CLI reports
+// signed-out here. The folder still needs its MCP server and hooks.
+func TestSetupCoversClientSignedInByItsDesktopApp(t *testing.T) {
+	t.Setenv("SYNCWORKING_ALLOW_MODEL_REVIEW", "1")
+	d := &Desktop{root: t.TempDir(), library: t.TempDir(), ignoreTemplate: testIgnoreTemplate(t)}
+	folder := registerAgentProject(t, d, "Desktop client").Project.Folders[0]
+	m, err := newConnectionMonitor(d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.detect = func(...string) []agentworker.Installation {
+		return []agentworker.Installation{{Name: "codex", Path: m.program, AppLogin: true}}
+	}
+	m.login = func(agentworker.Installation, context.Context, string) string { return "signed-out" }
+	m.scan(t.Context(), time.Now())
+	config, err := os.ReadFile(filepath.Join(folder.Path, ".codex", "config.toml"))
+	if err != nil || !bytes.Contains(config, []byte(folder.ID)) {
+		t.Fatal("did not connect the desktop app's client", err)
+	}
+	if len(d.signedInAgents) != 0 {
+		t.Fatal("offered model reviews without a usable login")
 	}
 }

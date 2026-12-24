@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestProjectNamesAreUniqueWithinSpace(t *testing.T) {
 		}
 	}
 	third := makeSpaceTestEntry("c", space.ID, " Work ")
-	if _, err := d.CreateProjectInSpace(space.ID, third.Project.Name, []string{t.TempDir()}, ""); !errors.Is(err, projects.ErrNameTaken) {
+	if _, err := d.CreateProjectWithFolders(space.ID, third.Project.Name, []string{t.TempDir()}, nil, os.Args[0]); !errors.Is(err, projects.ErrNameTaken) {
 		t.Fatalf("duplicate creation: %v", err)
 	}
 	if err := d.UpdateProject(second.ID, projects.DefaultSpaceID, "work"); !errors.Is(err, projects.ErrNameTaken) {
@@ -63,4 +64,24 @@ func TestProjectNamesAreUniqueWithinSpace(t *testing.T) {
 func makeSpaceTestEntry(idDigit, spaceID, name string) projects.Entry {
 	id := strings.Repeat(idDigit, 32)
 	return projects.Entry{ID: id, SpaceID: spaceID, Role: "host", Project: projects.Project{ID: id, Name: name}}
+}
+
+func TestRemoveProjectSpace(t *testing.T) {
+	d := testDesktop(t)
+	space, err := d.SaveProjectSpace("", "Team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := &App{waiting: &pendingJoin{spaceID: space.ID}, joining: Join{SpaceID: space.ID}, engine: &syncEngine{}, store: d.registry()}
+	d.sessions["guest"] = ws
+	if err := d.RemoveProjectSpace(space.ID); err == nil {
+		t.Fatal("removed the space of a pending join")
+	}
+	ws.waiting = nil
+	if err := d.RemoveProjectSpace(space.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := d.Projects(); err != nil || len(list.Spaces) != 1 || list.Spaces[0].ID != projects.DefaultSpaceID {
+		t.Fatalf("spaces after removal: %+v, %v", list.Spaces, err)
+	}
 }

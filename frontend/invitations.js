@@ -1,166 +1,180 @@
 import { call, copyText } from './desktop.js';
-import { locale, t } from './i18n.js';
-import { el } from './ui.js';
+import { clock, t } from './i18n.js';
+import { canManage } from './project.js';
+import { el, focusHeading, setLabel, setOptions, setProblem, setText, toggleDetails, updateRows } from './ui.js';
 
-export function createInvitations({ getProject, perform, submitAction, notice, update, reloadProject, refreshControls }) {
-  const codes = new Map();
-  let approvalRequest = '';
-  let lanOverride = '';
-  let lanKey = '';
+const outcomes = { declined: 'inviteDeclined', expired: 'inviteExpired', unanswered: 'inviteUnanswered' };
 
-  function render(selected, state) {
-    const canInvite = state?.Entry?.Role === 'host' && Boolean(state?.Sync.running);
-    // A code belongs to the running invitation server, including when the
-    // engine exits without the user pressing Stop.
-    if (state && !canInvite) codes.delete(selected);
-    el('toggle-invite').hidden = !canInvite;
-    if (!canInvite) showInviteOptions(false);
-    el('guest-approval').hidden = !state?.ApprovalCode;
-    el('guest-approval-code').textContent = state?.ApprovalCode || '';
-    paintLAN(state?.Sync.lan || []);
+// Everything between a Manager and a PC that is not part of the project yet:
+// the options to invite one, an invitation on its way and a request to join.
+export function createInvitations({ getProject, attempt, perform, notice, nearby }) {
+  const pending = el('pending');
+  const options = el('invite');
+  const toggle = el('toggle-invite');
+  let chosenAddress = '';
+  let request = '';
+  let offered = ''; // The project that showed the options because nobody has joined it.
+  const code = el('host-approval-code');
+  const problem = el('host-approval-error');
 
-    const hasRequest = Boolean(canInvite && state?.Pending);
-    el('pending').hidden = !hasRequest;
-    const settingsButton = el('show-project-settings');
-    settingsButton.toggleAttribute('data-pending-request', hasRequest);
-    const settingsLabel = t(hasRequest ? 'projectSettingsWithRequest' : 'projectSettings');
-    settingsButton.setAttribute('aria-label', settingsLabel);
-    settingsButton.title = settingsLabel;
-    el('request-name').textContent = state?.Pending?.Name || '';
-    el('request-address').textContent = state?.Pending?.Address || '';
-    el('request-id').textContent = state?.Pending?.DeviceID || '';
-    const request = state?.Pending;
-    const requestKey = request ? `${selected}/${request.DeviceID}` : '';
-    if (requestKey !== approvalRequest) {
-      approvalRequest = requestKey;
-      el('host-approval-code').value = '';
+  function renderRequest(id, offer) {
+    pending.hidden = !offer;
+    const next = offer ? `${id}/${offer.DeviceID}` : '';
+    if (next !== request) {
+      pending.reset();
+      setProblem(code, problem, false);
     }
-    el('host-approval').hidden = !request?.RequiresCode;
-    const sent = !canInvite || state?.Pending ? null : state?.Sent;
+    request = next;
+    code.disabled = !offer;
+    if (!offer) return;
+    // Only the person at the other PC can read these characters there. Typing
+    // them proves which PC is asking, which a look at two long IDs does not.
+    const { RequiresCode: digits } = offer;
+    setText(el('request-name'), offer.Name);
+    setText(el('request-address'), offer.Address);
+    setText(el('request-id'), offer.DeviceID);
+    code.dataset.invalid = digits ? 'enterApprovalCode' : 'enterDeviceId';
+    setText(pending.querySelector('label'), t(code.dataset.invalid));
+    code.pattern = digits ? '[0-9]{2}' : '[A-Z2-7]{7}';
+    code.maxLength = digits ? 2 : 7;
+    pending.querySelector('details').hidden = !digits;
+    code.inputMode = digits ? 'numeric' : 'text';
+  }
+
+  const matches = ({ DeviceID, RequiresCode }) => RequiresCode || DeviceID.startsWith(code.value);
+
+  function renderSent(sent) {
     el('sent-invitation').hidden = !sent;
-    const sentName = sent?.Name || '';
-    if (el('sent-invitation-name').textContent !== sentName) el('sent-invitation-name').textContent = sentName;
-    const expiry = sent ?
-      t('inviteAwaitingUntil', { time: new Date(sent.Expires * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) }) : '';
-    if (el('sent-invitation-expiry').textContent !== expiry) el('sent-invitation-expiry').textContent = expiry;
-
-    renderCode(selected);
+    if (!sent) return;
+    setText(el('sent-invitation-name'), sent.Name);
+    setText(el('sent-invitation-state'), t(outcomes[sent.Outcome] ?? 'inviteAwaitingUntil', { time: clock(sent.Expires) }));
+    setText(el('cancel-direct-invitation'), t(sent.Outcome ? 'close' : 'cancelInvite'));
   }
 
-  function expired(id) {
-    const code = codes.get(id);
-    return Boolean(code && Date.now() >= code.Expires * 1000);
+  function renderAddresses(addresses) {
+    const select = el('lan');
+    setOptions(select, addresses.length ? addresses.map(({ ip, adapter, linkLocal, recommended }) => {
+      const quality = linkLocal ? t('autoAssigned') : recommended ? t('recommended') : '';
+      return [ip, [adapter, ip, quality].filter(Boolean).join(' · ')];
+    }) : [['', t('noLan')]]);
+    select.value = addresses.some(({ ip }) => ip === chosenAddress) ? chosenAddress : addresses[0]?.ip ?? '';
+    el('issue-button').disabled = !addresses.length;
   }
 
-  function renderCode(id) {
-    if (expired(id)) codes.delete(id);
-    const code = codes.get(id);
+  function renderCode(code) {
+    const expired = code && Date.now() >= code.Expires * 1000;
     el('invitation').hidden = !code;
-    el('issued-code').value = code?.Code || '';
+    el('issued-code').parentElement.hidden = Boolean(expired);
+    if (!code) return;
+    if (el('issued-code').value !== code.Code) el('issued-code').value = code.Code;
+    setText(el('code-expiry'), t(expired ? 'codeExpired' : 'codeExpiry', { time: clock(code.Expires) }));
   }
 
-  function updateControls(state) {
-    const invitationBusy = Boolean(state?.Pending || state?.Sent);
-    el('issue-button').disabled ||= invitationBusy || !el('lan').value;
-    for (const button of el('direct-targets').querySelectorAll('button')) {
-      button.disabled ||= invitationBusy || !state?.Entry?.Project.Folders?.length;
-    }
-  }
-
-  for (const [id, approve] of [['approve', true], ['deny', false]]) {
-    el(id).addEventListener('click', () => {
-      const { id: selected, state } = getProject();
-      const request = state?.Pending;
-      if (!request) return;
-      const field = el('host-approval-code');
-      const requiresCode = approve && request.RequiresCode;
-      if (requiresCode && !/^[0-9]{2}$/.test(field.value)) {
-        notice('enterApprovalCode', { error: true });
-        field.focus();
-        return;
-      }
-      perform(async () => {
-        const next = requiresCode ? await call('ApproveGuestWithCode', selected, request.DeviceID, field.value) :
-          await call('DecideGuest', selected, request.DeviceID, approve);
-        codes.delete(selected);
-        await update(next);
-      });
+  function setupTarget(row) {
+    const send = row.querySelector('button');
+    send.addEventListener('click', () => {
+      const { id } = getProject();
+      perform(send, () => call('SendDirectInvitation', id, row.item.id));
     });
   }
 
-  el('host-approval-code').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') el('approve').click();
-  });
-
-  function showInviteOptions(open) {
-    el('invite').hidden = !open;
-    el('toggle-invite').setAttribute('aria-expanded', String(open));
+  function paintTarget(row, { id, Name, NameConflict, problem }) {
+    const send = row.querySelector('button');
+    setText(row.querySelector('strong'), Name);
+    setText(row.querySelector('.device-id'), id.slice(0, 12));
+    row.querySelector('.record-problem').hidden = !NameConflict;
+    setText(row.querySelector('.target-note'), problem);
+    send.hidden = Boolean(problem);
+    setLabel(send, t('sendInvite'), Name);
   }
 
-  el('toggle-invite').addEventListener('click', () => showInviteOptions(el('invite').hidden));
-  submitAction('issue', async () => {
-    const { id } = getProject();
-    codes.set(id, await call('CreateCode', id, el('lan').value));
-    renderCode(getProject().id);
-  });
-  el('cancel-direct-invitation').addEventListener('click', () => perform(async () => {
-    await call('CancelDirectInvitation', getProject().id);
-    await reloadProject();
-    notice('inviteCancelled');
-  }));
-
-  function paintLAN(addresses) {
-    const select = el('lan');
-    const key = JSON.stringify([locale(), addresses]);
-    if (key !== lanKey) {
-      lanKey = key;
-      const options = addresses.map(address => {
-        const adapter = address.adapter;
-        const status = address.linkLocal ? t('autoAssigned') : address.recommended ? t('recommended') : '';
-        const label = [adapter, address.ip, status].filter(Boolean).join(' · ');
-        return new Option(label, address.ip);
-      });
-      if (!options.length) options.push(new Option(t('noLan'), ''));
-      select.replaceChildren(...options);
+  // A project without other PCs does nothing yet, so inviting one is what comes
+  // next. The options close again once somebody has joined, and not because the
+  // state has changed otherwise: the code in them may be on its way already.
+  function offerInvitation(id, state) {
+    if (offered === id && state?.Sync.peers?.length) {
+      toggleDetails(toggle, options, false);
+      offered = '';
+    } else if (offered !== id && !toggle.hidden && state.State === 'alone') {
+      toggleDetails(toggle, options, true);
+      offered = id;
     }
-    select.disabled = !addresses.length;
-    if (!addresses.some(address => address.ip === lanOverride)) lanOverride = '';
-    select.value = lanOverride || addresses[0]?.ip || '';
   }
 
-  el('lan').addEventListener('change', () => {
-    lanOverride = el('lan').value;
-    paintLAN(getProject().state?.Sync.lan || []);
-    refreshControls();
+  function render({ id, state }) {
+    const canInvite = canManage(state?.Entry) && state.Sync.running && state.State !== 'unknown';
+    const offer = canInvite && state.Pending;
+    const sent = canInvite && !offer && state.Sent;
+    const inviting = options.contains(document.activeElement);
+    renderRequest(id, offer);
+    renderSent(sent);
+    // One invitation at a time: until it is answered there is nothing to choose.
+    toggle.hidden = !canInvite || Boolean(offer || (sent && !sent.Outcome));
+    if (toggle.hidden) toggleDetails(toggle, options, false);
+    // The answer to the code that somebody has just passed on takes its place.
+    if (inviting && offer) focusHeading(pending);
+    offerInvitation(id, state);
+    if (options.hidden) return;
+    renderAddresses(state.Sync.lan ?? []);
+    renderCode(state.Code);
+    const { problem, targets } = nearby.inviteTargets(state.Sync.peers);
+    setText(el('direct-status'), problem);
+    updateRows(el('direct-targets'), targets, 'direct-target', setupTarget, paintTarget);
+  }
+
+  toggle.addEventListener('click', () => {
+    toggleDetails(toggle, options);
+    render(getProject());
   });
-  el('copy').addEventListener('click', () => perform(async () => {
+  el('lan').addEventListener('change', ({ target }) => { chosenAddress = target.value; });
+  el('issue').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const { id } = getProject();
+    perform(el('issue-button'), () => call('CreateCode', id, el('lan').value));
+  });
+  el('copy').addEventListener('click', () => attempt(async () => {
     await copyText(el('issued-code').value);
     notice('codeCopied');
   }));
+  pending.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const { id, state: { Pending: offer } } = getProject();
+    setProblem(code, problem, !matches(offer));
+    if (!matches(offer)) return code.select();
+    perform(el('approve'), () => offer.RequiresCode
+      ? call('ApproveGuestWithCode', id, offer.DeviceID, code.value)
+      : call('DecideGuest', id, offer.DeviceID, true));
+  });
+  code.addEventListener('input', () => setProblem(code, problem, false));
+  // Input methods for Japanese and Chinese may write wide letters and digits.
+  code.addEventListener('change', () => { code.value = code.value.normalize('NFKC').toUpperCase(); });
+  el('deny').addEventListener('click', ({ currentTarget }) => {
+    const { id, state: { Pending: offer } } = getProject();
+    perform(currentTarget, () => call('DecideGuest', id, offer.DeviceID, false));
+  });
+  el('cancel-direct-invitation').addEventListener('click', ({ currentTarget }) => {
+    const { id } = getProject();
+    perform(currentTarget, () => call('CancelDirectInvitation', id));
+  });
 
-  function sendInvitation(peerID) {
-    perform(async () => {
-      const { id: project } = getProject();
-      await call('SendDirectInvitation', project, peerID);
-      codes.delete(project);
-      renderCode(project);
-      await reloadProject();
-      if (getProject().id === project) {
-        showInviteOptions(false);
-        el('sent-invitation').focus({ preventScroll: true });
-      }
-    });
-  }
-
-  function reset() {
-    lanOverride = '';
-    showInviteOptions(false);
-    el('code-invite').open = false;
-  }
-
-  function clearCode(id) {
-    codes.delete(id);
-  }
-
-  return { render, updateControls, expired, clearCode, reset, sendInvitation };
+  return {
+    render,
+    reset() {
+      chosenAddress = offered = '';
+      toggleDetails(toggle, options, false);
+    },
+    choose() {
+      if (toggle.hidden) return;
+      toggleDetails(toggle, options, true);
+      render(getProject());
+      options.scrollIntoView({ block: 'nearest' });
+      focusHeading(options);
+    },
+    // Leads to the request behind a list entry that asks for a review.
+    review() {
+      if (pending.hidden) return;
+      pending.scrollIntoView({ block: 'center' });
+      code.focus({ preventScroll: true });
+    },
+  };
 }

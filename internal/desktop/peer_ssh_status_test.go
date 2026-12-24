@@ -22,7 +22,7 @@ func TestConfiguredSSHPort(t *testing.T) {
 	if err := os.Mkdir(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	identity, _, err := createCertificate(time.Now().Add(time.Hour))
+	identity, _, err := createCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,12 +29,18 @@ import (
 
 func testSSHPair(t *testing.T) sshPair {
 	t.Helper()
-	root := t.TempDir()
-	dir := filepath.Join(root, "manifest")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	dir := filepath.Join(t.TempDir(), "manifest")
+	return sshPair{project: strings.Repeat("a", 32), self: createDeviceIdentity(t, dir), manifest: dir}
+}
+
+// createDeviceIdentity gives a profile the certificate that signs its messages.
+func createDeviceIdentity(t *testing.T, manifestDir string) string {
+	t.Helper()
+	root := filepath.Dir(manifestDir)
+	if err := os.MkdirAll(manifestDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	identity, _, err := createCertificate(time.Now().Add(time.Hour))
+	identity, _, err := createCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +50,7 @@ func testSSHPair(t *testing.T) sshPair {
 	}
 	putFixture(t, filepath.Join(root, "key.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})))
 	putFixture(t, filepath.Join(root, "cert.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.Certificate[0]})))
-	return sshPair{project: strings.Repeat("a", 32), self: activityDeviceID(identity.Certificate[0]), manifest: dir}
+	return activityDeviceID(identity.Certificate[0])
 }
 
 func TestConcurrentDedicatedSSHKey(t *testing.T) {
@@ -165,6 +171,98 @@ func TestSSHPairing(t *testing.T) {
 	}
 }
 
+func TestRenewedSSHRequestKeepsChosenKey(t *testing.T) {
+	client := testSSHPair(t)
+	client.peer = testSSHPair(t).self
+	chosen := filepath.Join(t.TempDir(), "id_test")
+	public, err := dedicatedSSHKey(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFixture(t, chosen+".pub", public+"\n")
+	renewed := func(identity string) sshPairRequest {
+		t.Helper()
+		if err := client.request(identity, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		profile, err := client.profile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return profile.Request
+	}
+	if first, second := renewed(chosen), renewed(""); !second.Existing || second.PublicKey != public || second.id() == first.id() {
+		t.Fatal("a renewal lost the chosen key")
+	}
+	if err := os.Remove(chosen); err != nil {
+		t.Fatal(err)
+	}
+	if r := renewed(""); r.Existing || r.PublicKey == public {
+		t.Fatal("a renewal kept a key that no longer exists")
+	}
+}
+
+func TestAnsweredSSHRequestIsRenewed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	server, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	go func() { // This port answers, but not as an SSH server.
+		for {
+			conn, err := server.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	client, host := testSSHPair(t), testSSHPair(t)
+	client.peer, host.peer = host.self, client.self
+	h := sshPeerHost{sshPair: client, address: "127.0.0.1", port: uint16(server.Addr().(*net.TCPAddr).Port)}
+	ask := func(renew bool) sshPairRequest {
+		t.Helper()
+		if status, err := h.askApproval(t.Context(), "", "", renew); err != nil || status != "requested" {
+			t.Fatalf("request returned %q, %v", status, err)
+		}
+		copySSHMessage(t, client, host, "request")
+		r, err := host.pendingRequest()
+		if err != nil || r == nil {
+			t.Fatal("the other PC has nothing to decide", err)
+		}
+		return *r
+	}
+	first := ask(false)
+	if again := ask(false); again.id() != first.id() {
+		t.Fatal("replaced a request that waits for an answer")
+	}
+	if err := host.refuse(first); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := host.pendingRequest(); err != nil || r != nil {
+		t.Fatal("a refused request still waits", err)
+	}
+	copySSHMessage(t, host, client, "approval")
+	second := ask(false)
+	if err := host.grant(second, sshPairGrant{User: "operator", HostKey: second.PublicKey, Port: 22}); err != nil {
+		t.Fatal(err)
+	}
+	copySSHMessage(t, host, client, "approval")
+	// A silent server is no reason to discard a valid approval.
+	if status, err := h.askApproval(t.Context(), "", "", false); err != nil || status != "not_checked" {
+		t.Fatalf("request returned %q, %v", status, err)
+	}
+	if profile, err := client.profile(); err != nil || profile.Request.id() != second.id() {
+		t.Fatal("the approved request was replaced", err)
+	}
+	if renewed := ask(true); renewed.id() == second.id() {
+		t.Fatal("a renewal repeated the old request")
+	}
+}
+
 func testSSHSigner(t *testing.T) ssh.Signer {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
@@ -180,6 +278,7 @@ func testSSHSigner(t *testing.T) ssh.Signer {
 
 func TestSSHAccountKeyPreservesPolicy(t *testing.T) {
 	home := t.TempDir()
+	pair := sshPair{project: strings.Repeat("a", 32), peer: testDeviceID("B")}
 	key := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(testSSHSigner(t).PublicKey())))
 	dir := filepath.Join(home, ".ssh")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -188,18 +287,18 @@ func TestSSHAccountKeyPreservesPolicy(t *testing.T) {
 	path := filepath.Join(dir, "authorized_keys")
 	existing := `command="echo limited",no-pty ` + key + " external-comment"
 	putFixture(t, path, existing)
-	if err := authorizeUserSSHKey(home, key, "pair", nil); err != nil {
+	if err := pair.authorizeUserSSHKey(home, key, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(path); string(b) != existing {
 		t.Fatal("existing key restrictions changed")
 	}
 	other := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(testSSHSigner(t).PublicKey())))
-	if err := authorizeUserSSHKey(home, other, "pair", []string{dir}); err == nil {
+	if err := pair.authorizeUserSSHKey(home, other, []string{dir}); err == nil {
 		t.Fatal("wrote to synchronized SSH directory")
 	}
 	for range 2 {
-		if err := authorizeUserSSHKey(home, other, "pair", nil); err != nil {
+		if err := pair.authorizeUserSSHKey(home, other, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -207,12 +306,22 @@ func TestSSHAccountKeyPreservesPolicy(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(b, []byte(existing+"\n")) || strings.Count(string(b), other) != 1 {
 		t.Fatal("did not preserve or deduplicate account keys", err)
 	}
-	if err := updateManagedSSHKeys(home, "pair", nil, nil); err != nil {
+	// The account owner can narrow a managed key without losing track of it.
+	b = []byte(strings.Replace(string(b), "\nno-agent", "\nfrom=\"192.0.2.10\",no-agent", 1))
+	putFixture(t, path, string(b))
+	// Another project can use the same key and must not depend on this one.
+	second := pair
+	second.project = strings.Repeat("b", 32)
+	if err := second.authorizeUserSSHKey(home, other, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateManagedSSHKeys(home, pair.keyComment(), nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := os.ReadFile(path)
-	if err != nil || string(updated) != strings.Replace(string(b), "\nno-agent", "\n#o-agent", 1) {
-		t.Fatal("revocation changed other account data", err)
+	want := strings.Replace(string(b), "\nfrom=", "\n#rom=", 1) + second.keyLine(other) + "\n"
+	if err != nil || string(updated) != want {
+		t.Fatalf("revocation changed other account data: %q, %v", updated, err)
 	}
 }
 
@@ -246,9 +355,15 @@ func TestSSHExistingAccountPair(t *testing.T) {
 	if err != nil || hint != r.Hints[0] || hint == ssh.FingerprintSHA256(key) {
 		t.Fatal("failed to match an existing authorized key", err)
 	}
+	// The key in the request needs no hint, because the client signs in with it.
 	selected := sshPairRequest{Existing: true, PublicKey: public, ReplyTo: r.ReplyTo}
-	if got, err := matchAuthorizedSSHKey(sshHostAccount{authorizedFile: accountFile}, selected); err != nil || got != hint {
+	if got, err := matchAuthorizedSSHKey(sshHostAccount{authorizedFile: accountFile}, selected); err != nil || got != "" {
 		t.Fatal("failed to match the selected authorized key", err)
+	}
+	dedicated := filepath.Join(t.TempDir(), "administrators_authorized_keys")
+	putFixture(t, dedicated, "# comment\n"+remote.keyLine(r.PublicKey)+"\r\n")
+	if got, err := matchAuthorizedSSHKey(sshHostAccount{authorizedFile: dedicated}, *r); err != nil || got != "" {
+		t.Fatal("failed to match the key that the owner registered for this request", err)
 	}
 	selected.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(testSSHSigner(t).PublicKey())))
 	selected.Hints = r.Hints
@@ -297,6 +412,7 @@ func TestSSHNativeLogin(t *testing.T) {
 	if err != nil {
 		t.Skip("Windows OpenSSH Client unavailable")
 	}
+	t.Setenv("USERPROFILE", t.TempDir()) // Offer no keys of the account that runs the test.
 	source, dest := testSSHPair(t), testSSHPair(t)
 	source.peer, dest.peer = dest.self, source.self
 	if err := source.request("", false, nil); err != nil {
@@ -376,7 +492,9 @@ func TestSSHNativeLogin(t *testing.T) {
 	}()
 	g := sshPairGrant{User: "operator", Port: uint16(listener.Addr().(*net.TCPAddr).Port), HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey.PublicKey())))}
 	h := sshPeerHost{sshPair: source, address: "127.0.0.1"}
-	for _, tc := range []struct{ user, want string }{{"operator", "authenticated"}, {"different", "permission_denied"}} {
+	for _, tc := range []struct{ user, want, request string }{
+		{"operator", "authenticated", "authenticated"}, {"different", "permission_denied", "requested"},
+	} {
 		g.User = tc.user
 		if err := dest.grant(*r, g); err != nil {
 			t.Fatal(err)
@@ -394,6 +512,9 @@ func TestSSHNativeLogin(t *testing.T) {
 			if err != nil || result.ExitCode != 128 || !strings.Contains(result.Output, ".git") {
 				t.Fatalf("native SSH status %+v %v", result, err)
 			}
+		}
+		if status, err := h.askApproval(t.Context(), "", "", false); err != nil || status != tc.request {
+			t.Fatalf("request after %s returned %q, %v", tc.want, status, err)
 		}
 	}
 }

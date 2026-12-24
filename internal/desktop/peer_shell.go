@@ -30,9 +30,7 @@ func (d *WindowService) OpenPeerShell(projectID, deviceID string, options PeerSh
 	if err != nil {
 		return err
 	}
-	d.remoteSetupMu.Lock()
-	installed, err := ensureSSHClient()
-	d.remoteSetupMu.Unlock()
+	installed, err := d.installSSHClient()
 	if err != nil {
 		return err
 	}
@@ -67,37 +65,47 @@ func powerShellSSHCommand(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-func (d *WindowService) RequestPeerSSH(projectID, deviceID string, existing, renew bool) error {
+// RequestPeerSSH returns the result of requestPeerSSH, or nothing if the person
+// chose no key.
+func (d *WindowService) RequestPeerSSH(projectID, deviceID string, existing, renew bool) (string, error) {
 	var identity string
 	if existing {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return err
+			return "", err
 		}
-		dialog := d.native.Dialog.OpenFile().CanChooseDirectories(false).CanChooseFiles(true).
+		dialog := d.picker().CanChooseDirectories(false).CanChooseFiles(true).
 			SetDirectory(filepath.Join(home, ".ssh")).AddFilter("OpenSSH (*.pub)", "*.pub")
-		path, err := dialog.PromptForSingleSelection()
-		if (err != nil && err.Error() == "cancelled by user") || (path == "" && err == nil) {
-			return nil
-		}
-		if err != nil {
-			return err
+		path, err := pickPath(dialog)
+		if err != nil || path == "" {
+			return "", err
 		}
 		identity, err = d.selectedSSHIdentity(path)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
-	return d.requestPeerSSH(projectID, "", deviceID, identity, renew)
+	return d.requestPeerSSH(context.Background(), projectID, "", deviceID, identity, renew)
 }
 
 type SSHApprovalPreview struct {
 	RequestID        string `json:"request_id"`
 	Fingerprint      string `json:"fingerprint"`
+	PublicKey        string `json:"public_key"`
 	Account          string `json:"account"`
-	ExistingOnly     bool   `json:"existing_only"`
+	SetupNeeded      bool   `json:"setup_needed"`  // Approval starts with the setup of the Windows SSH server.
+	ExistingOnly     bool   `json:"existing_only"` // Windows protects the key list of administrators.
+	AuthorizeCommand string `json:"authorize_command,omitempty"`
 	AutoMatch        bool   `json:"auto_match"`
 	ExistingSelected bool   `json:"existing_selected"`
+}
+
+// authorizeAdministratorKey is a PowerShell command for the protected key list
+// of administrators. The app shows it and never runs it. The empty value ends a
+// last line that has no line break. Windows ignores a list that others can edit.
+func (p sshPair) authorizeAdministratorKey(public string) string {
+	return `$keys = "$env:ProgramData\ssh\administrators_authorized_keys"; Add-Content -LiteralPath $keys -Encoding ascii -Value '', '` +
+		p.keyLine(public) + `'; icacls $keys /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5-18:F'`
 }
 
 func (d *WindowService) PeerSSHApproval(projectID, deviceID string) (*SSHApprovalPreview, error) {
@@ -109,7 +117,7 @@ func (d *WindowService) PeerSSHApproval(projectID, deviceID string) (*SSHApprova
 	if err != nil || r == nil {
 		return nil, err
 	}
-	account, err := localSSHAccount()
+	account, err := d.sshAccount()
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +125,12 @@ func (d *WindowService) PeerSSHApproval(projectID, deviceID string) (*SSHApprova
 	if err != nil {
 		return nil, err
 	}
-	return &SSHApprovalPreview{RequestID: r.id(), Fingerprint: ssh.FingerprintSHA256(key), Account: account.login, ExistingOnly: account.administrator, AutoMatch: !r.Existing && len(r.Hints) > 0, ExistingSelected: r.Existing}, nil
+	preview := &SSHApprovalPreview{RequestID: r.id(), Fingerprint: ssh.FingerprintSHA256(key), PublicKey: r.PublicKey, Account: account.login,
+		SetupNeeded: host.localPort == 0, ExistingOnly: account.administrator, AutoMatch: !r.Existing && len(r.Hints) > 0, ExistingSelected: r.Existing}
+	if account.administrator {
+		preview.AuthorizeCommand = host.authorizeAdministratorKey(r.PublicKey)
+	}
+	return preview, nil
 }
 
 func (d *WindowService) RevokePeerSSH(projectID, deviceID string) error {
@@ -131,11 +144,7 @@ func (d *WindowService) RevokePeerSSH(projectID, deviceID string) error {
 }
 
 func (d *WindowService) ApprovePeerSSH(projectID, deviceID, requestID string, alreadyAuthorized bool) error {
-	host, err := d.sshPeer(projectID, "", deviceID)
-	if err != nil {
-		return err
-	}
-	r, err := host.reviewRequest(requestID)
+	host, _, err := d.reviewedSSHRequest(projectID, deviceID, requestID)
 	if err != nil {
 		return err
 	}
@@ -147,24 +156,62 @@ func (d *WindowService) ApprovePeerSSH(projectID, deviceID, requestID string, al
 	// The UAC prompt can outlive a connection or a replacement request.
 	d.remoteSetupMu.Lock()
 	defer d.remoteSetupMu.Unlock()
-	host, err = d.sshPeer(projectID, "", deviceID)
-	if err != nil {
-		return err
-	}
-	r, err = host.reviewRequest(r.id())
+	host, r, err := d.reviewedSSHRequest(projectID, deviceID, requestID)
 	if err != nil {
 		return err
 	}
 	return d.approveSSHRequest(host, *r, alreadyAuthorized)
 }
 
-func (d *WindowService) CheckPeerSSH(projectID, deviceID string) (PeerSSHStatus, error) {
-	return d.checkPeerSSH(context.Background(), projectID, "", deviceID)
+// DeclinePeerSSH refuses a request. An earlier approval ends as well, because
+// the other PC replaced it with this request.
+func (d *WindowService) DeclinePeerSSH(projectID, deviceID, requestID string) error {
+	d.remoteSetupMu.Lock()
+	defer d.remoteSetupMu.Unlock()
+	host, r, err := d.reviewedSSHRequest(projectID, deviceID, requestID)
+	if err != nil {
+		return err
+	}
+	entry, err := d.registry().Read(projectID)
+	if err != nil {
+		return err
+	}
+	if err := d.withdrawSSH(entry, deviceID); err != nil {
+		return err
+	}
+	return host.refuse(*r)
+}
+
+func (d *WindowService) reviewedSSHRequest(projectID, deviceID, requestID string) (sshPeerHost, *sshPairRequest, error) {
+	host, err := d.sshPeer(projectID, "", deviceID)
+	if err != nil {
+		return host, nil, err
+	}
+	r, err := host.reviewRequest(requestID)
+	return host, r, err
+}
+
+// PeerSSHCheck also tells the window that a connection starts with the setup of
+// the Windows SSH client.
+type PeerSSHCheck struct {
+	PeerSSHStatus
+	ClientMissing bool `json:"client_missing"`
+}
+
+func (d *WindowService) CheckPeerSSH(projectID, deviceID string) (PeerSSHCheck, error) {
+	status, err := d.checkPeerSSH(context.Background(), projectID, "", deviceID)
+	_, missing := nativeSSHClient()
+	return PeerSSHCheck{status, missing != nil}, err
+}
+
+func (d *WindowService) SetupSSHClient() error {
+	_, err := d.installSSHClient()
+	return err
 }
 
 func (d *WindowService) SetupSSHServer() (uint16, error) {
-	d.remoteSetupMu.Lock()
-	defer d.remoteSetupMu.Unlock()
+	d.installMu.Lock()
+	defer d.installMu.Unlock()
 	port, err := configureOpenSSH(false)
 	if err != nil {
 		return 0, err

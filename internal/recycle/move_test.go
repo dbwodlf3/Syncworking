@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 )
 
 func TestRecycleLockedBranchAndRetry(t *testing.T) {
@@ -65,6 +68,42 @@ func TestRecycleLockedBranchAndRetry(t *testing.T) {
 	}
 	if got, err := os.ReadFile(sibling); err != nil || string(got) != "keep" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestProjectPathLinks(t *testing.T) {
+	base, err := realpath.Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "home", "Default", "Studio")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A whole user directory can be moved to another drive behind a link.
+	testlink.Directory(t, filepath.Join(base, "linked"), filepath.Join(base, "home"))
+	testlink.Directory(t, filepath.Join(base, "home", "Elsewhere"), filepath.Join(base, "home", "Default"))
+	testlink.Directory(t, filepath.Join(base, "home", "Default", "Alias"), project)
+	for _, root := range []string{"home", "linked"} {
+		root = filepath.Join(base, root)
+		if path, err := ProjectPath(root, filepath.Join("Default", "Studio")); err != nil || path != project {
+			t.Errorf("%s: %q, %v", root, path, err)
+		}
+		for _, relative := range []string{"Default", ".", "Elsewhere/Studio", "Default/Alias", "Default/Missing", "../home"} {
+			if path, err := ProjectPath(root, filepath.FromSlash(relative)); err == nil {
+				t.Errorf("%s: offered %q", relative, path)
+			}
+		}
+	}
+	id := func(string) (string, error) { return "identity", nil }
+	sent := 0
+	send := func(string) error { sent++; return nil }
+	users := func(string) []string { return nil }
+	if result := move(filepath.Join(base, "home", "Elsewhere", "Studio"), "identity", id, send, users); result.BlockedPath == "" || sent != 0 {
+		t.Errorf("recycled through a link: %+v", result)
+	}
+	if result := move(project, "identity", id, send, users); result.BlockedPath != "" || sent != 1 {
+		t.Errorf("did not recycle the project: %+v", result)
 	}
 }
 

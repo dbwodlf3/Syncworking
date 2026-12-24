@@ -71,6 +71,7 @@ type AppState struct {
 	Service      string        `json:"service"`
 	Sequence     uint64        `json:"sequence"`
 	State        string        `json:"state"`
+	Code         string        `json:"code,omitempty" jsonschema:"Precise state of the session's report, for example cancelled.requester or timed-out.script."`
 	Note         string        `json:"note,omitempty"`
 	Result       *AppResult    `json:"result,omitempty"`
 	Verification *Verification `json:"verification,omitempty"`
@@ -196,7 +197,7 @@ func (s *Session) GetApp(ctx context.Context, in AppLookup) (AppState, error) {
 			return AppState{}, invalid("the requested step has not been submitted")
 		}
 	}
-	state := AppState{ID: in.ID, Service: d.Request.Service, Sequence: c.Sequence, Note: d.Report.Note}
+	state := AppState{ID: in.ID, Service: d.Request.Service, Sequence: c.Sequence, Code: d.Report.Code, Note: d.Report.Note}
 	current, err := s.appResult(d.Request, c.Sequence)
 	if err != nil {
 		return state, err

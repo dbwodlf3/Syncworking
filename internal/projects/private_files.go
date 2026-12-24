@@ -2,6 +2,7 @@ package projects
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -11,13 +12,7 @@ func IsPrivateName(name string) bool {
 	name = strings.ToLower(name)
 	// The sync rules reserve each private name and its editor backups.
 	base, _, _ := strings.Cut(name, "~")
-	switch base {
-	case ".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json",
-		".aws", ".ssh", ".gnupg", ".docker", ".kube", ".npmrc", ".pypirc",
-		"secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
-		"credentials.json", "export_credentials.cfg", "agent-api-token", "agent-api-management-token",
-		"control-key", "nearby-key", "receiver-secret", "task-hooks", "task-writer.json", "agent-connections", "agent-api-port",
-		"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".htpasswd":
+	if slices.Contains(privateNames, base) {
 		return true
 	}
 	for _, pattern := range privateFilePatterns {
@@ -29,6 +24,16 @@ func IsPrivateName(name string) bool {
 		}
 	}
 	return false
+}
+
+// The protected rules in stignore.template name the same files.
+var privateNames = []string{
+	".git", ".stfolder", ".stversions", ".stignore", ".agents", ".codex", ".claude", ".claude.json",
+	".aws", ".ssh", ".gnupg", ".docker", ".kube", ".npmrc", ".pypirc",
+	"secrets", ".env", ".envrc", ".netrc", "_netrc", ".git-credentials",
+	"credentials.json", "export_credentials.cfg", "agent-api-token", "agent-api-management-token",
+	"control-key", "nearby-key", "receiver-secret", "task-hooks", "task-writer.json", "agent-connections", "agent-api-port",
+	"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".htpasswd",
 }
 
 var privateFilePatterns = []string{

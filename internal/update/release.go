@@ -23,9 +23,16 @@ const (
 	updateRepository = "dbwodlf3/Syncworking"
 	updateAPI        = "https://api.github.com/repos/" + updateRepository + "/releases/latest"
 	updateDownloads  = "https://github.com/" + updateRepository + "/releases/download/"
+	updateNotes      = "https://github.com/" + updateRepository + "/releases/tag/"
 	maxReleaseBytes  = 2 << 20
 	maxPatchBytes    = 128 << 20
+
+	// A download may take as long as it needs while bytes keep arriving. One
+	// that stalls would hold up every later check.
+	stallLimit = time.Minute
 )
+
+var errStalled = errors.New("the update download stopped arriving")
 
 var releaseTagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$`)
 
@@ -52,8 +59,9 @@ func patchName(tag string) string { return "Syncworking-" + tag + "-windows-amd6
 // Use only the exact executable in this repository and bind the staged bytes
 // to that digest, independently of the CDN serving the download.
 type githubReleases struct {
-	client *http.Client
-	cache  string
+	client  *http.Client
+	cache   string
+	arrived func(percent int) // Follows a download.
 }
 
 func (githubReleases) Name() string { return "GitHub Releases" }
@@ -139,7 +147,7 @@ func (p githubReleases) Check(ctx context.Context, req updater.CheckRequest) (*u
 	return nil, errors.New("the release has no Windows x64 application update")
 }
 
-func (p githubReleases) Download(ctx context.Context, rel *updater.Release, dst io.Writer, _ func(int64, int64)) error {
+func (p githubReleases) Download(ctx context.Context, rel *updater.Release, dst io.Writer, report func(written, total int64)) error {
 	if rel == nil || rel.Verification == nil || rel.Verification.DigestAlgo != "sha256" || len(rel.Verification.Digest) != sha256.Size {
 		return errors.New("missing Windows update SHA-256")
 	}
@@ -147,20 +155,46 @@ func (p githubReleases) Download(ctx context.Context, rel *updater.Release, dst 
 		rel.Artifact.Size <= 0 || rel.Artifact.Size > maxPatchBytes {
 		return errors.New("invalid Windows update")
 	}
-	if p.cache != "" {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(stallLimit, func() { cancel(errStalled) })
+	defer stall.Stop()
+	err := p.fetch(ctx, rel, &meter{Writer: dst, wrote: func(total int64) {
+		stall.Reset(stallLimit)
+		report(total, rel.Artifact.Size)
+		p.arrived(int(100 * total / rel.Artifact.Size))
+	}})
+	if err != nil && ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return err
+}
+
+// meter reports the total after every write.
+type meter struct {
+	io.Writer
+	total int64
+	wrote func(total int64)
+}
+
+func (m *meter) Write(p []byte) (int, error) {
+	n, err := m.Writer.Write(p)
+	m.total += int64(n)
+	m.wrote(m.total)
+	return n, err
+}
+
+func (p githubReleases) fetch(ctx context.Context, rel *updater.Release, dst io.Writer) error {
+	// The expected digest comes from this launch's official release lookup. A
+	// stale or damaged cache falls back to a fresh download.
+	if verifyStaged(p.cache, rel) == nil {
 		file, err := os.Open(p.cache)
-		if err == nil {
-			defer file.Close()
-			// The expected digest comes from this launch's official release
-			// lookup. A stale or damaged cache falls back to a fresh download.
-			if verifyImage(file, rel) == nil {
-				if _, err := file.Seek(0, io.SeekStart); err != nil {
-					return err
-				}
-				_, err := io.Copy(dst, io.LimitReader(file, rel.Artifact.Size+1))
-				return err
-			}
+		if err != nil {
+			return err
 		}
+		defer file.Close()
+		_, err = io.Copy(dst, io.LimitReader(file, rel.Artifact.Size+1))
+		return err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, updateDownloads+rel.Version+"/"+patchName(rel.Version), nil)
 	if err != nil {
@@ -175,8 +209,8 @@ func (p githubReleases) Download(ctx context.Context, rel *updater.Release, dst 
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub update download returned HTTP %d", response.StatusCode)
 	}
-	// The Wails staging writer tracks progress and verifies the digest. Bound
-	// the stream even if a server omits or misreports the content length.
+	// The Wails staging writer verifies the digest. Bound the stream even if a
+	// server omits or misreports the content length.
 	size, err := io.Copy(dst, io.LimitReader(response.Body, rel.Artifact.Size+1))
 	if err == nil && size != rel.Artifact.Size {
 		return errors.New("Windows update download size mismatch")

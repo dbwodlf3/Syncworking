@@ -1,11 +1,12 @@
 package desktop
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,21 +43,80 @@ type AgentTask struct {
 	Device           string                `json:"device"`
 	CreatedAt        time.Time             `json:"created_at"`
 	UpdatedAt        time.Time             `json:"updated_at"`
+
+	// The agent works in a Git worktree of its own, so its changes are not in
+	// the shared folder until they are merged there.
+	InUnsharedWorktree bool `json:"in_unshared_worktree,omitempty"`
 }
 
 type TaskReport struct {
 	AgentTask
 	NeedsConfirmation bool                     `json:"needs_confirmation,omitempty"`
-	Overlaps          []agentapi.ScopeMatch    `json:"overlaps,omitempty"`
+	Overlaps          []agentapi.ScopeMatch    `json:"overlaps,omitzero"`
 	FileConflicts     *agentapi.ScopeConflicts `json:"file_conflicts,omitempty"`
 }
 
 func (task AgentTask) report(now time.Time) TaskReport {
-	needs := task.AwaitingReport || now.Sub(task.UpdatedAt) >= 24*time.Hour
-	if review := task.CompletionReview; review != nil && review.TaskRevision == task.Revision {
-		needs = review.Outcome == "unknown" || now.Sub(review.AnsweredAt) >= 24*time.Hour
+	result := TaskReport{AgentTask: task}
+	if task.Status != "working" {
+		return result
 	}
-	return TaskReport{AgentTask: task, NeedsConfirmation: task.Status == "working" && needs}
+	result.CompletionReview = task.standingReview(now)
+	switch {
+	case task.placeholder():
+		result.NeedsConfirmation = task.placeholderExpired(now)
+	case result.CompletionReview != nil:
+		result.NeedsConfirmation = result.CompletionReview.Outcome == "unknown"
+	default:
+		result.NeedsConfirmation = task.AwaitingReport || now.Sub(task.UpdatedAt) >= 24*time.Hour
+	}
+	return result
+}
+
+// standingReview is the owner's answer while it still describes the open task.
+// It covers the time until the next turn ends. "Working" also ages in a day.
+func (task AgentTask) standingReview(now time.Time) *taskCompletionReview {
+	review := task.CompletionReview
+	if review == nil || review.TaskRevision != task.Revision ||
+		(task.TurnEndedAt != nil && task.TurnEndedAt.After(review.AnsweredAt)) ||
+		(review.Outcome == "working" && now.Sub(review.AnsweredAt) >= 24*time.Hour) {
+		return nil
+	}
+	return review
+}
+
+// The task hook registers a placeholder when an agent starts to work without
+// a report. Nobody can verify one that never received any text.
+func (task AgentTask) placeholder() bool {
+	return task.Status == "working" && task.Provisional && task.Note == ""
+}
+
+// A late report can still follow for half an hour after the turn. A session
+// that was lost before its turn ended leaves the placeholder for a day.
+func (task AgentTask) placeholderExpired(now time.Time) bool {
+	last, wait := task.UpdatedAt, 24*time.Hour
+	if task.AwaitingReport && task.TurnEndedAt != nil {
+		last, wait = *task.TurnEndedAt, 30*time.Minute
+	}
+	return task.placeholder() && now.Sub(last) >= wait
+}
+
+// claims lists the paths that an open report covers, including files that its
+// owner had to change outside the planned scope.
+func (task AgentTask) claims() []string {
+	var named, paths []string
+	if !task.Provisional {
+		named = strings.Split(task.Scope, "\n")
+	}
+	if task.Checkpoint != nil {
+		named = append(named, task.Checkpoint.ChangedPaths...)
+	}
+	for _, path := range named {
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 func (s taskStart) valid() bool {
@@ -68,6 +128,7 @@ type taskAssignment struct {
 	taskStart
 	FolderID    string `json:"folder_id,omitempty"`
 	Provisional bool   `json:"provisional,omitempty"`
+	worktree    bool
 }
 
 // Folder-scoped clients supply paths relative to their workspace. Project-wide
@@ -98,14 +159,14 @@ func readTaskAssignment(w http.ResponseWriter, r *http.Request, entry projects.E
 			writeAgentError(w, http.StatusBadRequest, "invalid_task")
 			return taskAssignment{}, false
 		}
-		scope, ok := workspace.taskScope(input.Paths)
+		scope, worktree, ok := workspace.taskScope(input.Paths)
 		if !ok {
 			writeAgentError(w, http.StatusBadRequest, "invalid_workspace_paths")
 			return taskAssignment{}, false
 		}
 		assignment.taskStart = taskStart{Agent: input.Agent, Title: input.Title, Scope: scope}
 		assignment.FolderID = workspace.folder.ID
-		assignment.Provisional = input.Provisional
+		assignment.Provisional, assignment.worktree = input.Provisional, worktree
 	}
 	if !assignment.valid() || (assignment.Provisional && workspace == nil) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_task")
@@ -118,13 +179,20 @@ func taskStatusValid(status string) bool {
 	return status == "working" || status == "completed"
 }
 
-var errTaskChanged = errors.New("작업 보고가 변경되었습니다. 최신 상태를 확인하세요")
+var (
+	errTaskMissing   = errors.New("작업을 찾을 수 없습니다")
+	errTaskChanged   = errors.New("작업 보고가 변경되었습니다. 최신 상태를 확인하세요")
+	errTaskNote      = errors.New("작업과 완료 보고를 확인하세요")
+	errTaskElsewhere = errors.New("작업을 등록한 PC에서 완료로 표시할 수 있습니다")
+)
 
 func (t *AgentTask) applyUpdate(update taskUpdate) (bool, error) {
 	if update.Checkpoint == nil {
 		update.Checkpoint = t.Checkpoint
 	}
-	if t.Status == update.Status && t.Note == update.Note && sameCheckpoint(t.Checkpoint, update.Checkpoint) && (!t.AwaitingReport || update.Revision != t.Revision) {
+	// An equal report at the current revision is news: the work still goes on.
+	if t.Status == update.Status && t.Note == update.Note && sameCheckpoint(t.Checkpoint, update.Checkpoint) &&
+		(t.Status == "completed" || update.Revision < t.Revision) {
 		return false, nil
 	}
 	if t.Status == "completed" || t.Revision != update.Revision {
@@ -139,15 +207,13 @@ func (t *AgentTask) applyUpdate(update taskUpdate) (bool, error) {
 	return true, nil
 }
 
+// readAgentTask treats a damaged record as missing, so its owner can register
+// the work again. The questions, answers and closures follow the same rule.
 func readAgentTask(dir, projectID, id string) (AgentTask, bool, error) {
-	var task AgentTask
-	found, err := manifest.Read(filepath.Join(dir, "task-"+id+".json"), &task)
-	if err == nil && found && (task.ID != id || task.ProjectID != projectID || !projects.ValidChangeID(task.Writer) ||
-		!task.taskStart.valid() || !taskStatusValid(task.Status) || task.Revision == 0 || len(task.Note) > 2048 ||
-		task.CreatedAt.IsZero() || task.UpdatedAt.IsZero()) {
-		err = errors.New("invalid task record")
-	}
-	return task, found, err
+	task, found, err := manifest.ReadIntact[AgentTask](filepath.Join(dir, "task-"+id+".json"))
+	return task, found && task.ID == id && task.ProjectID == projectID && projects.ValidChangeID(task.Writer) &&
+		task.taskStart.valid() && taskStatusValid(task.Status) && task.Revision != 0 && len(task.Note) <= 2048 &&
+		!task.CreatedAt.IsZero() && !task.UpdatedAt.IsZero(), err
 }
 
 func (d *Desktop) agentTasks(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +236,24 @@ func (d *Desktop) agentTasks(w http.ResponseWriter, r *http.Request) {
 	for _, task := range tasks {
 		reports = append(reports, task.report(now))
 	}
-	writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": entry.ID, "tasks": reports})
+	writeListPage(w, r, entry.ID, "tasks", reports)
+}
+
+func writeListPage[T any](w http.ResponseWriter, r *http.Request, projectID, key string, rows []T) {
+	var page agentapi.ListPage
+	valid := true
+	for name, field := range map[string]*int{"limit": &page.Limit, "offset": &page.Offset} {
+		if value := r.URL.Query().Get(name); value != "" {
+			number, err := strconv.Atoi(value)
+			*field, valid = number, valid && err == nil
+		}
+	}
+	rows, shown, ok := agentapi.Page(rows, page)
+	if !valid || !ok {
+		writeAgentError(w, http.StatusBadRequest, "invalid_list_range")
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, map[string]any{"project_id": projectID, key: rows, "offset": shown.Offset, "total": shown.Total})
 }
 
 func (d *Desktop) agentFolderTask(w http.ResponseWriter, r *http.Request) {
@@ -183,50 +266,17 @@ func (d *Desktop) agentFolderTask(w http.ResponseWriter, r *http.Request) {
 	case nil:
 		writeAgentJSON(w, http.StatusOK, task.report(time.Now()))
 	case errQuestionMissing, errQuestionArguments:
-		writeAgentError(w, http.StatusNotFound, "task_not_found")
+		d.writeMissingTask(w, r, ws.entry)
 	default:
 		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
 	}
-}
-
-type ProjectTask struct {
-	TaskReport
-	CanComplete bool                    `json:"can_complete,omitempty"`
-	Questions   []agentapi.TaskQuestion `json:"questions,omitempty"`
-}
-
-func (d *Desktop) ProjectTasks(id string) ([]ProjectTask, error) {
-	entry, err := d.registry().Read(id)
-	if err != nil {
-		return nil, err
-	}
-	tasks, err := d.readProjectTasks(entry, "", "")
-	if err != nil {
-		return nil, err
-	}
-	dir := d.projectManifestDir(entry)
-	writer, err := manifest.LocalWriterID(dir)
-	if err != nil {
-		return nil, err
-	}
-	questions, err := readTaskQuestions(dir, tasks, "")
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]ProjectTask, 0, len(tasks))
-	now := time.Now()
-	for _, task := range tasks {
-		rows = append(rows, ProjectTask{TaskReport: task.report(now), CanComplete: task.Status == "working" && task.Writer == writer,
-			Questions: questions[task.ID]})
-	}
-	return rows, nil
 }
 
 // CompleteProjectTask lets the person on the originating PC close a report
 // even when the agent that held its private key is gone.
 func (d *Desktop) CompleteProjectTask(projectID, taskID string, revision uint64, note string) (AgentTask, error) {
 	if !projects.ValidID(taskID) || revision == 0 || !validTaskMessage(note) {
-		return AgentTask{}, errors.New("작업과 완료 보고를 확인하세요")
+		return AgentTask{}, errTaskNote
 	}
 	entry, err := d.registry().Read(projectID)
 	if err != nil {
@@ -240,14 +290,14 @@ func (d *Desktop) CompleteProjectTask(projectID, taskID string, revision uint64,
 		return AgentTask{}, err
 	}
 	if !found {
-		return AgentTask{}, errors.New("작업을 찾을 수 없습니다")
+		return AgentTask{}, errTaskMissing
 	}
 	writer, err := manifest.LocalWriterID(dir)
 	if err != nil {
 		return AgentTask{}, err
 	}
 	if task.Writer != writer {
-		return AgentTask{}, errors.New("작업을 등록한 PC에서 완료로 표시할 수 있습니다")
+		return AgentTask{}, errTaskElsewhere
 	}
 	if changed, err := task.applyUpdate(taskUpdate{Revision: revision, Status: "completed", Note: note}); err != nil || !changed {
 		return task, err
@@ -257,27 +307,25 @@ func (d *Desktop) CompleteProjectTask(projectID, taskID string, revision uint64,
 
 func (d *Desktop) readProjectTasks(entry projects.Entry, status, folderID string) ([]AgentTask, error) {
 	dir := d.projectManifestDir(entry)
-	ids, err := manifest.RecordIDs(dir, "task-")
+	records, err := d.taskRecords.Records(dir, "task-", func(id string) (AgentTask, bool, error) { return readAgentTask(dir, entry.Project.ID, id) })
 	if err != nil {
 		return nil, err
 	}
-	tasks := make([]AgentTask, 0)
-	for _, id := range ids {
-		task, found, err := readAgentTask(dir, entry.Project.ID, id)
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) {
-			return nil, err
-		}
-		if err == nil && found && (status == "" || status == task.Status) && (folderID == "" || task.FolderID == folderID) {
+	closures, err := d.taskClosures(dir)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	tasks := make([]AgentTask, 0, len(records))
+	for _, task := range records {
+		task = closures[task.ID].apply(task, now)
+		if (status == "" || status == task.Status) && (folderID == "" || task.FolderID == folderID) {
 			tasks = append(tasks, task)
 		}
 	}
-	// ReadDir supplies a stable ID order for records with identical timestamps.
-	sort.SliceStable(tasks, func(i, j int) bool {
-		if tasks[i].Status != tasks[j].Status {
-			return tasks[i].Status == "working"
-		}
-		return tasks[i].UpdatedAt.After(tasks[j].UpdatedAt)
+	// The records have a stable ID order for identical timestamps.
+	slices.SortStableFunc(tasks, func(a, b AgentTask) int {
+		return cmp.Or(openFirst(a.finished(), b.finished()), b.UpdatedAt.Compare(a.UpdatedAt))
 	})
 	return tasks, nil
 }
@@ -288,32 +336,26 @@ func (d *Desktop) agentWriteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("task")
-	folderID := r.PathValue("folder")
 	if workspace != nil {
 		key := r.Header.Get("X-Syncworking-Task-Key")
 		if !projects.ValidID(key) {
 			writeAgentError(w, http.StatusBadRequest, "invalid_task_key")
 			return
 		}
-		id = manifest.ScopedID("task", folderID, key)
+		id = manifest.ScopedID("task", workspace.folder.ID, key)
 	}
 	if !projects.ValidID(id) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_task_id")
 		return
 	}
-	var start taskStart
-	var provisional bool
+	var start taskAssignment
 	var update taskUpdate
-	creating := r.Method == http.MethodPut
-	endingTurn := r.Method == http.MethodPost
-	if creating {
-		assignment, ok := readTaskAssignment(w, r, entry, workspace)
-		if !ok {
+	switch r.Method {
+	case http.MethodPut:
+		if start, ok = readTaskAssignment(w, r, entry, workspace); !ok {
 			return
 		}
-		start, folderID = assignment.taskStart, assignment.FolderID
-		provisional = assignment.Provisional
-	} else if endingTurn {
+	case http.MethodPost: // The agent's turn ended.
 		var observed struct {
 			Revision uint64 `json:"revision"`
 		}
@@ -322,77 +364,84 @@ func (d *Desktop) agentWriteTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		update.Revision = observed.Revision
-	} else if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &update) || !taskStatusValid(update.Status) ||
-		update.Revision == 0 || !validTaskMessage(update.Note) || !normalizeCheckpoint(workspace, update.Checkpoint) {
-		writeAgentError(w, http.StatusBadRequest, "invalid_update")
-		return
+	default:
+		if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &update) || !taskStatusValid(update.Status) || update.Revision == 0 || !validTaskMessage(update.Note) {
+			writeAgentError(w, http.StatusBadRequest, "invalid_update")
+			return
+		}
+		if !normalizeCheckpoint(workspace, update.Checkpoint) {
+			writeAgentError(w, http.StatusBadRequest, "invalid_checkpoint")
+			return
+		}
 	}
+	task, status, code := d.changeTask(entry, workspace, id, start, update)
+	switch code {
+	case "":
+		d.writeTaskResult(w, r, status, workspace, task)
+	case "task_not_found":
+		d.writeMissingTask(w, r, entry)
+	default:
+		writeAgentError(w, status, code)
+	}
+}
 
+// changeTask stores a registration, an update or, without a status, the end of
+// a turn. The lock covers this record only. The response also reads others.
+func (d *Desktop) changeTask(entry projects.Entry, ws *taskWorkspace, id string, start taskAssignment, update taskUpdate) (AgentTask, int, string) {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
 	dir := d.projectManifestDir(entry)
 	task, found, err := readAgentTask(dir, entry.Project.ID, id)
 	if err != nil {
-		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
-		return
+		return task, http.StatusInternalServerError, "task_store_unavailable"
 	}
-	if !creating && !found {
-		writeAgentError(w, http.StatusNotFound, "task_not_found")
-		return
+	starting := start.Agent != ""
+	if !starting && !found {
+		return task, http.StatusNotFound, "task_not_found"
 	}
-	if found && (task.PrivateEdit != (workspace != nil) || (workspace != nil && task.FolderID != folderID)) {
-		writeAgentError(w, http.StatusConflict, "task_owned_by_another_agent")
-		return
+	if found && (task.PrivateEdit != (ws != nil) || (ws != nil && task.FolderID != ws.folder.ID)) {
+		return task, http.StatusConflict, "task_owned_by_another_agent"
 	}
 	writer, err := manifest.WriterID(dir)
 	if err != nil {
-		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
-		return
+		return task, http.StatusInternalServerError, "task_store_unavailable"
 	}
 	if found && task.Writer != writer {
-		writeAgentError(w, http.StatusConflict, "task_owned_by_another_device")
-		return
+		return task, http.StatusConflict, "task_owned_by_another_device"
 	}
 	now := time.Now().UTC()
 	status := http.StatusOK
-	if creating {
-		switch {
-		case !found:
-			task = AgentTask{taskStart: start, ID: id, ProjectID: entry.Project.ID, FolderID: folderID, PrivateEdit: workspace != nil, Provisional: provisional, Device: d.activityDeviceName(),
-				Writer: writer, CreatedAt: now, UpdatedAt: now, taskUpdate: taskUpdate{Status: "working", Revision: 1}}
-			status = http.StatusCreated
-		case task.Provisional && !provisional && task.Status == "working":
-			task.taskStart, task.Provisional, task.UpdatedAt = start, false, now
-			task.AwaitingReport = false
-			task.TurnEndedAt = nil
-			task.CompletionReview = nil
-			task.Revision++
-		case provisional || task.taskStart == start:
-			d.writeTaskResult(w, r, status, workspace, task)
-			return
-		default:
-			writeAgentError(w, http.StatusConflict, "task_id_in_use")
-			return
-		}
-	} else if endingTurn {
+	same := !task.Provisional && task.taskStart == start.taskStart && task.InUnsharedWorktree == start.worktree
+	switch {
+	case !found:
+		task = AgentTask{taskStart: start.taskStart, ID: id, ProjectID: entry.Project.ID, FolderID: start.FolderID, PrivateEdit: ws != nil, Provisional: start.Provisional, InUnsharedWorktree: start.worktree,
+			Writer: writer, CreatedAt: now, UpdatedAt: now, taskUpdate: taskUpdate{Status: "working", Revision: 1}}
+		status = http.StatusCreated
+	case starting && (start.Provisional || (same && !task.report(now).NeedsConfirmation)):
+		return task, status, "" // A repeated request.
+	case starting && (task.Status != "working" || (ws == nil && !same)):
+		return task, http.StatusConflict, "task_id_in_use"
+	case starting: // Its owner resumes it, names a placeholder or changes the title and paths.
+		task.taskStart, task.InUnsharedWorktree, task.Provisional, task.UpdatedAt = start.taskStart, start.worktree, false, now
+		task.AwaitingReport, task.TurnEndedAt, task.CompletionReview = false, nil, nil
+		task.Revision++
+	case update.Status == "":
 		// A newer report wins even if it arrives between the hook reading
 		// this revision and publishing the end of its turn.
-		if task.Status != "working" || task.AwaitingReport || task.Revision != update.Revision {
-			d.writeTaskResult(w, r, status, workspace, task)
-			return
+		if task.Status != "working" || task.Revision != update.Revision {
+			return task, status, ""
 		}
-		task.AwaitingReport = true
-		task.TurnEndedAt = &now
-	} else if changed, err := task.applyUpdate(update); err != nil {
-		writeAgentError(w, http.StatusConflict, "task_changed")
-		return
-	} else if !changed {
-		d.writeTaskResult(w, r, status, workspace, task)
-		return
+		task.AwaitingReport, task.TurnEndedAt = true, &now
+	default:
+		if changed, err := task.applyUpdate(update); err != nil {
+			return task, http.StatusConflict, "task_changed"
+		} else if !changed {
+			return task, status, ""
+		}
 	}
+	task.Device = d.activityDeviceName() // The PC can have a new name by now.
 	if err := manifest.Write(filepath.Join(dir, "task-"+id+".json"), task); err != nil {
-		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
-		return
+		return task, http.StatusInternalServerError, "task_store_unavailable"
 	}
-	d.writeTaskResult(w, r, status, workspace, task)
+	return task, status, ""
 }

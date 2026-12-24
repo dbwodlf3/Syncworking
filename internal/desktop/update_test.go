@@ -3,10 +3,10 @@ package desktop
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -23,11 +23,6 @@ func TestAutomaticUpdateForApprovedGuest(t *testing.T) {
 	if err := d.registry().Save(entry); err != nil {
 		t.Fatal(err)
 	}
-	d.sessions = map[string]*App{"pending": {waiting: &pendingJoin{}}}
-	if _, err := d.saveUpdateProjects(target, true); !errors.Is(err, errUpdateAdmission) {
-		t.Fatal("interrupted an admission", err)
-	}
-	delete(d.sessions, "pending")
 	if err := d.postponeUpdate(target, 6*time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -49,25 +44,98 @@ func TestAutomaticUpdateForApprovedGuest(t *testing.T) {
 	}
 }
 
-func TestUpdateRollbackRestoresAfterPreviousProcessExits(t *testing.T) {
+func TestUpdateRollbackRestoresInTheNextProcess(t *testing.T) {
 	d := &Desktop{library: t.TempDir(), releaseVersion: "v1.0.6+preview", lastProjectPath: filepath.Join(t.TempDir(), "last-project.json")}
-	exe, err := os.Executable()
-	if err != nil {
+	// Another program may have been given the number of the earlier process.
+	for _, tc := range []struct {
+		pid      int
+		consumed bool
+	}{{os.Getpid(), false}, {os.Getppid(), true}} {
+		record := updateProjects{Version: "v1.2.3", PreviousVersion: d.releaseVersion, PreviousPID: tc.pid}
+		if err := atomicfile.WriteJSON(d.updateProjectsPath(), record); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.RestoreStartupProjects(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(d.updateProjectsPath()); os.IsNotExist(err) != tc.consumed {
+			t.Fatalf("restart handoff of process %d: %v", tc.pid, err)
+		}
+	}
+}
+
+func TestFailedUpdateIsRetriedLessAndLess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &Desktop{library: t.TempDir(), lastProjectPath: filepath.Join(t.TempDir(), "last-project.json")}
+		entry := registerAgentProject(t, d, "Blocked update")
+		entry.Role = "guest"
+		if err := d.registry().Save(entry); err != nil {
+			t.Fatal(err)
+		}
+		due := func(version string) bool {
+			t.Helper()
+			due, err := d.automaticUpdateDue(version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return due
+		}
+		for _, wait := range []time.Duration{30 * time.Minute, 6 * time.Hour, 24 * time.Hour} {
+			if !due("v1.2.3") {
+				t.Fatal("no attempt before waiting", wait)
+			}
+			if _, err := d.saveUpdateProjects("v1.2.3", true); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(wait - time.Second)
+			if due("v1.2.3") {
+				t.Fatal("next attempt came before", wait)
+			}
+			time.Sleep(time.Second)
+		}
+		// Postponing an attempt does not forget the earlier ones.
+		if err := d.postponeUpdate("v1.2.3", time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		if _, err := d.saveUpdateProjects("v1.2.3", true); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(365 * 24 * time.Hour)
+		if due("v1.2.3") || !due("v1.2.4") {
+			t.Fatal("did not stop after the last attempt, or stopped for a newer release too")
+		}
+		if _, err := d.saveUpdateProjects("v1.2.3", false); err != nil {
+			t.Fatal("a person can still try", err)
+		}
+	})
+}
+
+func TestDamagedUpdateNotesDoNotBlockUpdates(t *testing.T) {
+	d := &Desktop{library: t.TempDir(), lastProjectPath: filepath.Join(t.TempDir(), "last-project.json"), releaseVersion: "v1.2.2"}
+	entry := registerAgentProject(t, d, "Power cut")
+	entry.Role = "guest"
+	if err := d.registry().Save(entry); err != nil {
 		t.Fatal(err)
 	}
-	exited := exec.Command(exe, "-test.run=^$")
-	if err := exited.Run(); err != nil {
-		t.Fatal(err)
+	damage := func() {
+		for _, path := range []string{d.updateProjectsPath(), d.postponedUpdatePath()} {
+			if err := os.WriteFile(path, make([]byte, 64), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	record := updateProjects{Version: "v1.2.3", PreviousVersion: d.releaseVersion, PreviousPID: exited.Process.Pid}
-	if err := atomicfile.WriteJSON(d.updateProjectsPath(), record); err != nil {
-		t.Fatal(err)
-	}
+	damage()
 	if _, err := d.RestoreStartupProjects(); err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot start", err)
 	}
-	if _, err := os.Stat(d.updateProjectsPath()); !os.IsNotExist(err) {
-		t.Fatal("rollback left the restart handoff behind", err)
+	damage()
+	if due, err := d.automaticUpdateDue("v1.2.3"); !due || err != nil {
+		t.Fatal("automatic updates stopped", err)
+	}
+	damage()
+	if _, err := d.saveUpdateProjects("v1.2.3", false); err != nil {
+		t.Fatal("cannot restart", err)
 	}
 }
 
@@ -95,6 +163,29 @@ func TestFailedUpdatePreservesUnrestoredProjects(t *testing.T) {
 	}
 }
 
+func TestUpdateRepeatsAnUnreadMessage(t *testing.T) {
+	d := testDesktop(t)
+	d.lastProjectPath, d.releaseVersion = filepath.Join(t.TempDir(), "last-project.json"), "v1.2.3"
+	entry := joinedEntry(t, testDeviceID("B"))
+	ws, _ := openMember(t, d, entry, testDeviceID("A"), testDeviceID("B"))
+	for _, tc := range []struct {
+		request *pendingReconnect
+		want    string
+	}{{nil, errDeletionsSent.Error()}, {&pendingReconnect{}, ""}} {
+		ws.reconnect, ws.joinError = tc.request, errDeletionsSent.Error()
+		if _, err := d.saveUpdateProjects(d.releaseVersion, false); err != nil {
+			t.Fatal(err)
+		}
+		ws.reconnect, ws.joinError = nil, "" // The next process knows neither.
+		if _, err := d.RestoreStartupProjects(); err != nil {
+			t.Fatal(err)
+		}
+		if state, err := d.Status(entry.ID); err != nil || state.JoinError != tc.want {
+			t.Fatalf("after the restart: %q, %v, want %q", state.JoinError, err, tc.want)
+		}
+	}
+}
+
 func TestUpdateRestoresOnlyOpenProjects(t *testing.T) {
 	binary := os.Getenv("SYNCWORKING_TEST_SYNCTHING")
 	if binary == "" {
@@ -107,19 +198,19 @@ func TestUpdateRestoresOnlyOpenProjects(t *testing.T) {
 	}
 	makeDesktop := func(version string) *Desktop {
 		d := &Desktop{library: library, root: filepath.Join(base, "profiles"), lastProjectPath: filepath.Join(base, "last-project.json"),
-			releaseVersion: version, ignoreTemplate: testIgnoreTemplate(t), sessions: map[string]*App{}, failures: map[string]string{}, done: make(chan struct{})}
+			releaseVersion: version, ignoreTemplate: testIgnoreTemplate(t), sessions: map[string]*App{}, failures: map[string]sessionFailure{}, done: make(chan struct{})}
 		t.Cleanup(d.shutdown)
 		return d
 	}
 	old := makeDesktop("v1.0.1")
-	stopped, err := old.CreateProject("Stopped", []string{t.TempDir()}, binary)
+	stopped, err := createTestProject(old, "Stopped", []string{t.TempDir()}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old.StopProject(stopped.Entry.ID)
 	var active []DesktopState
 	for _, name := range []string{"First", "Second"} {
-		state, err := old.CreateProject(name, []string{t.TempDir()}, binary)
+		state, err := createTestProject(old, name, []string{t.TempDir()}, binary)
 		if err != nil {
 			t.Fatal(err)
 		}

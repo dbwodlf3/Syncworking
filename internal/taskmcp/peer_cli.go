@@ -18,7 +18,7 @@ import (
 // RunPeerSSH uses the running desktop's TLS-protected local API. The CLI and
 // MCP therefore resolve the same workspace, live device and SSH approval.
 func RunPeerSSH(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {
-	const usage = "Syncworking ssh list | check <device> | request <device> | git-status <device> (run inside a shared folder)"
+	const usage = "usage: ssh list | check <device> | request <device> | git-status <device> (run it inside a shared folder)"
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(stdout, usage)
 		return 0, nil
@@ -30,20 +30,17 @@ func RunPeerSSH(ctx context.Context, args []string, stdout, stderr io.Writer) (i
 	if (action == "list") != (len(args) == 1) || (action != "list" && action != "check" && action != "request" && action != "git-status") {
 		return 2, errors.New(usage)
 	}
-	c, _, err := localConnection("", "", agentapi.ManagementTokenFile)
+	api, err := newLocalAPI("", "", agentapi.ManagementTokenFile)
 	if err != nil {
 		return 1, err
 	}
-	defer c.client.CloseIdleConnections()
-	c.workspace, err = os.Getwd()
-	if err != nil {
-		return 1, err
-	}
-	if err := c.bind(ctx); err != nil {
+	defer api.close()
+	c := &connection{api: api}
+	if c.workspace, err = os.Getwd(); err != nil {
 		return 1, err
 	}
 	var peers agentapi.DesktopPeers
-	if err := c.request(ctx, "POST", c.folderPath+"/desktop/list_peer_desktops", "", "", struct{}{}, &peers); err != nil {
+	if err := c.request(ctx, "POST", "/desktop/list_peer_desktops", "", "", struct{}{}, &peers); err != nil {
 		return 1, err
 	}
 	if action == "list" {
@@ -86,7 +83,7 @@ func namedSSHDevice(peers agentapi.DesktopPeers, name string) (string, error) {
 func (c *connection) peerCLIAction(ctx context.Context, action, id string, stdout, stderr io.Writer) (int, error) {
 	target := agentapi.PeerSSH{DeviceID: id}
 	call := func(method string, result any) error {
-		return c.request(ctx, "POST", c.folderPath+"/ssh/"+method, "", "", target, result)
+		return c.request(ctx, "POST", "/ssh/"+method, "", "", target, result)
 	}
 	if action == "request" {
 		var response map[string]string
@@ -122,7 +119,7 @@ func (c *connection) peerCLIAction(ctx context.Context, action, id string, stdou
 		}
 	}
 	if status.Login == "awaiting_approval" {
-		fmt.Fprintln(stderr, "Open the SSH request beside this device on the receiving PC in Syncworking.")
+		fmt.Fprintln(stderr, "Select Review SSH request at the top of the Syncworking window on the receiving PC.")
 		if !status.PairingAdvertised {
 			fmt.Fprintln(stderr, "The peer has not advertised SSH pairing yet. Check its Syncworking version and sync status.")
 		}
@@ -135,7 +132,7 @@ func (c *connection) peerCLIAction(ctx context.Context, action, id string, stdou
 			case <-wait.Done():
 				return 1, errors.New("SSH approval is still pending; retry git-status after approval")
 			case <-ticker.C:
-				if err := c.request(wait, "POST", c.folderPath+"/ssh/check_peer_ssh", "", "", target, &status); err != nil {
+				if err := call("check_peer_ssh", &status); err != nil {
 					return 1, err
 				}
 			}

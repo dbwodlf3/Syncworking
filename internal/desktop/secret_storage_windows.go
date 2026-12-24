@@ -11,20 +11,27 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func (d *Desktop) storeSecret(o secretOffer, value []byte) error {
+func (d *Desktop) secretPath(o secretOffer) (string, error) {
 	local, err := os.UserCacheDir()
 	if err != nil {
-		return err
+		return "", err
 	}
 	dir := filepath.Join(local, "Syncworking", "secrets", o.Folder)
 	roots, err := d.registeredProgramRoots()
 	if err != nil || privateSSHPath(dir, roots) != nil {
-		return errors.New("private storage unavailable")
+		return "", errors.New("private storage unavailable")
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	return filepath.Join(dir, "env-"+strings.ToUpper(o.Name)+".dpapi"), nil
+}
+
+func (d *Desktop) storeSecret(o secretOffer, value []byte) error {
+	path, err := d.secretPath(o)
+	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "env-"+strings.ToUpper(o.Name)+".dpapi")
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
 	return protectSecret(path, value)
 }
 

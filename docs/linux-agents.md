@@ -22,12 +22,43 @@ The instance number is its stable TCP sync port. For a second independent agent 
 
 ## Enroll each agent once
 
-1. Start the project on its Syncworking Manager. Under **Project settings → Project devices → Invite PC**, expand **Invite with a connection code**. Choose the Manager's reachable private IPv4 address and select **Create connection code**.
+1. Start the project on its Syncworking Manager. If the project page does not show **Invite with a connection code** under **Project devices**, select **Invite PC** there. Choose the Manager's reachable private IPv4 address and select **Create connection code**.
 2. Deliver the code through your provisioning system as `~/.config/syncworking-agent/22001.code` for the intended instance. Make the file readable only by the workload account and write or rename it into place when complete. A fresh service waits for its file.
-3. Compare the device ID in the instance journal with the Manager's pending request and select **Approve editing access**. The journal prints the local project folder paths. Point the AI workload at the folder it should edit.
+3. On the Manager, select **Review request**, enter the first seven characters of the device ID in the instance journal and select **Approve access**. The journal prints the local project folder paths. Point the AI workload at the folder it should edit.
 4. Remove the code file after approval. Keep `~/.local/state/syncworking-agent/22001` and `~/Syncworking/22001` on persistent storage. The service reopens its project and reconnects with the same device ID on subsequent starts.
 
 You can provision and start all instances together. The Manager handles one ten-minute, single-device invitation per project at a time. Wait for one agent to receive its project before creating the next code for that project. After enrollment, all approved agents can sync concurrently. Fresh instances need their own state directories on first boot. Copying a running agent's state into a VM image would duplicate its device certificate.
+
+## Update an agent
+
+Agents do not update themselves. Download the archive of the new release for the machine and run these commands as the account that runs the agent.
+
+```sh
+archive=Syncworking-agent-v1.0.1-linux-amd64.tar.gz
+agent_dir="$HOME/.local/lib/syncworking-agent"
+systemctl --user stop syncworking-agent@22001.service
+tar -xzf "$archive" --strip-components=1 -C "$agent_dir"
+install -m 644 "$agent_dir/syncworking-agent@.service" "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user start syncworking-agent@22001.service
+"$agent_dir/syncworking-agent" -version
+```
+
+All instances run the same program, so name each of them in the `stop` and `start` commands. The archive also replaces the bundled Syncthing. Each instance keeps its device identity and project in `~/.local/state/syncworking-agent` and its files in `~/Syncworking`, so it needs no new code or approval. Overrides made with `systemctl --user edit` stay in effect.
+
+For a container, build the image with the new archive and mount the same state and workspace directories.
+
+## Move an agent to another Manager
+
+If [another PC takes over](sharing.md#continue-when-the-manager-leaves), create a connection code there, save it as the instance's `.code` file and restart the service. On the new Manager, select **Review request**, enter the first seven characters of the device ID in the instance journal and select **Approve access**. The agent keeps its device ID and folders and ends the previous Manager's access. After its access was revoked, an agent returns the same way with a new code from its Manager.
+
+The agent stays with its current Manager while that one is connected, and when the code is declined, expires or belongs to another project. It also stays if items were deleted in its workspace that the new Manager still has or the current one last had, because connecting would delete them everywhere. The journal reports the reason and the number of items. Update the new Manager first, because an earlier version cannot tell which files it has and the number then includes older deletions. If a disconnected agent has sent the request to its own Manager, the two stay apart until this or a later code connects them. To receive every file again, enroll a fresh instance with new state and workspace directories.
+
+An agent cannot become the Manager. If only agents remain, copy the project folder from one of them to a desktop PC, create a project from it and enroll fresh instances.
+
+## Restart sync of a folder without its marker
+
+Each project folder has a `.stfolder` directory that marks it for sync. If the marker is gone, the agent stops sync of the folder, because other files can be missing too, for example after a volume was replaced. Compare the folder with another device before you create an empty `.stfolder` directory in it. The agent then deletes every file that is missing there on all devices. To receive the files again instead, enroll a fresh instance with new state and workspace directories.
 
 ## Private network rules
 
@@ -43,7 +74,7 @@ The Manager's project sync ports range from 22001 to 22128. Code-based enrollmen
 
 ## Foreground and container deployments
 
-With a supervisor or container runtime, invoke the binary directly. Mount the instance state and workspace at stable, separate paths and make the selected sync port reachable at the worker's private address. Use a routable address per replica or preserve each instance's port through any port mapping. Send SIGTERM to stop cleanly.
+With a supervisor or container runtime, invoke the binary directly. Mount the instance state and workspace at stable, separate paths and make the selected sync port reachable at the worker's private address. Use a routable address per replica or preserve each instance's port through any port mapping. If the runtime limits the memory, the agent offers only what that limit leaves free. Send SIGTERM to stop cleanly.
 
 ```sh
 exec "$HOME/.local/lib/syncworking-agent/syncworking-agent" \
@@ -53,7 +84,7 @@ exec "$HOME/.local/lib/syncworking-agent/syncworking-agent" \
   -sync-port 22001 -name worker-01
 ```
 
-The workload account needs write access to both directories. The invitation file is needed only for enrollment. The agent selects its bundled Syncthing or one on `PATH`. Use `-syncthing /absolute/path/to/syncthing` to select a specific executable. If enrollment expires or is declined, replace that instance's code with a fresh invitation and restart the service. To remove an instance from the project, revoke its device ID on the Manager and disable the unit with `systemctl --user disable --now syncworking-agent@22001.service`.
+The workload account needs write access to both directories. The invitation file is needed only for enrollment, for moving to another Manager and for returning to one that revoked the instance. The agent selects its bundled Syncthing or one on `PATH`. Use `-syncthing /absolute/path/to/syncthing` to select a specific executable. If enrollment expires or is declined, replace that instance's code with a fresh invitation and restart the service. To remove an instance from the project, revoke its device ID on the Manager and disable the unit with `systemctl --user disable --now syncworking-agent@22001.service`.
 
 By default each instance chooses a free HTTPS port on `127.0.0.1` and records it in `<state-dir>/agent-api-port`. The same directory holds the pinned `agent-api-cert.pem`, reporting credential `agent-api-token` and project inspection credential `agent-api-management-token`. Set `-api-port 22255` for a fixed port or `-api-port 0` to disable the API, automatic client setup and the background conflict scan. [Local agent API](agent-api.md)
 

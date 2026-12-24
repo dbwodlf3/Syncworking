@@ -41,34 +41,52 @@ func (d *Desktop) lockProject(id string) (*App, func()) {
 	return ws, ws.mu.Unlock
 }
 
+var errClosing = errors.New("Syncworking이 종료 중입니다")
+
+func (d *Desktop) closing() bool {
+	select {
+	case <-d.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *Desktop) existingSession(id string) (*App, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closing() {
+		return nil, errClosing
+	}
+	ws := d.sessions[id]
+	if ws != nil {
+		ws.sessionUsers++
+	}
+	return ws, nil
+}
+
 func (d *Desktop) session(id string) (*App, error) {
 	d.sessionMu.Lock()
 	defer d.sessionMu.Unlock()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	select {
-	case <-d.done:
-		return nil, errors.New("Syncworking이 종료 중입니다")
-	default:
-	}
-	if ws := d.sessions[id]; ws != nil {
-		ws.sessionUsers++
-		return ws, nil
+	if ws, err := d.existingSession(id); ws != nil || err != nil {
+		return ws, err
 	}
 	if !projects.ValidEntryID(id) {
 		return nil, errors.New("프로젝트 ID가 올바르지 않습니다")
 	}
-	gui, err := freePort("127.0.0.1", 0)
-	if err != nil {
-		return nil, err
-	}
+	// Probing ports takes time, and only sessionMu has to cover it.
 	port, err := d.projectPort(id)
 	if err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closing() {
+		return nil, errClosing
+	}
 	ws := &App{
 		sessionUsers:   1,
-		engine:         &syncEngine{root: d.root, guiPort: gui, syncPort: port, deviceName: d.activityDeviceName, ignoreTemplate: d.ignoreTemplate, nearby: d.nearby},
+		engine:         &syncEngine{root: d.root, syncPort: port, deviceName: d.activityDeviceName, ignoreTemplate: d.ignoreTemplate, nearby: d.nearby, activityIndexes: &d.activityIndexes},
 		invitationPort: port + 256, store: d.registry(),
 		onProjectJoined: d.rememberLastProject,
 	}
@@ -166,7 +184,7 @@ func (d *Desktop) projectPort(id string) (int, error) {
 }
 
 func (d *Desktop) releaseStalePort(owner string, port int, file os.DirEntry) (bool, error) {
-	if !projects.ValidEntryID(owner) || d.sessions[owner] != nil {
+	if !projects.ValidEntryID(owner) || d.lookup(owner) != nil {
 		return false, nil
 	}
 	if _, err := os.Stat(filepath.Join(d.library, owner+".json")); !os.IsNotExist(err) {
@@ -193,14 +211,16 @@ func (d *Desktop) releaseStalePort(owner string, port int, file os.DirEntry) (bo
 func (d *Desktop) monitor() {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var last notices
 	for {
 		select {
 		case <-d.done:
 			return
 		case <-ticker.C:
 			for id, ws := range d.snapshot() {
-				d.refreshSession(id, ws)
+				go d.refreshSession(id, ws)
 			}
+			last = d.notice(last)
 		}
 	}
 }
@@ -208,14 +228,18 @@ func (d *Desktop) monitor() {
 // Publish the outcome before releasing the session lock, so a concurrent
 // stop or retry cannot be overwritten by a previous refresh.
 func (d *Desktop) refreshSession(id string, ws *App) {
-	ws.mu.Lock()
-	if ws.active == nil && ws.waiting == nil {
+	// A project that is starting, or whose last refresh still runs, has its turn later.
+	if !ws.mu.TryLock() {
+		return
+	}
+	if ws.active == nil && ws.waiting == nil || ws.waiting != nil && ws.waiting.asking {
 		ws.mu.Unlock()
 		return
 	}
 	err := ws.refreshLocked()
 	d.setSessionFailure(id, ws, err)
 	ws.mu.Unlock()
+	_ = d.pollReconnect(ws) // The state of the project carries its error.
 	if err != nil {
 		d.releaseSession(id, ws, false)
 	}
@@ -232,9 +256,11 @@ func (d *Desktop) setSessionFailure(id string, ws *App, err error) {
 		return
 	}
 	if d.failures == nil {
-		d.failures = make(map[string]string)
+		d.failures = make(map[string]sessionFailure)
 	}
-	d.failures[id] = err.Error()
+	_, unreachable := errors.AsType[unreachableError](err)
+	passing := unreachable || engineBusy(err) || errors.Is(err, errCodeExpired)
+	d.failures[id] = sessionFailure{err.Error(), ws.joining, ws.waiting != nil && passing}
 }
 
 func (d *Desktop) shutdown() {
@@ -246,8 +272,10 @@ func (d *Desktop) shutdown() {
 		_ = d.agentServer.Close()
 	}
 	d.activityIndexes.close()
-	if d.nearby != nil && d.nearby.direct != nil {
-		_ = d.nearby.direct.server.Close()
+	if d.nearby != nil {
+		if inbox := d.nearby.direct.Load(); inbox != nil {
+			_ = inbox.server.Close()
+		}
 	}
 	var stops sync.WaitGroup
 	for _, ws := range d.snapshot() {

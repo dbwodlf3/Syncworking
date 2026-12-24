@@ -1,12 +1,12 @@
 package desktop
 
 import (
-	"context"
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
-	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +21,9 @@ import (
 type storedQuestion struct {
 	agentapi.QuestionMessage
 	Writer string `json:"writer_id"`
+	// An agent asked for this completion check. Versions up to v1.0.13 do not tell,
+	// and they write most of these checks by themselves.
+	ByAgent bool `json:"by_agent,omitempty"`
 }
 
 type storedAnswer struct {
@@ -35,6 +38,7 @@ var (
 	errQuestionOwner     = errors.New("only the PC that registered the task can answer")
 	errAlreadyAnswered   = errors.New("this question already has a different answer")
 	errCompletionAnswer  = errors.New("a completion check requires its current task_revision, a completed, working, or unknown outcome, and a verified result or reason")
+	errListRange         = errors.New("use a limit from 1 to 500 and an offset of 0 or more")
 )
 
 func validTaskMessage(s string) bool {
@@ -42,79 +46,82 @@ func validTaskMessage(s string) bool {
 }
 
 func readQuestion(dir, id string) (storedQuestion, bool, error) {
-	var q storedQuestion
-	found, err := manifest.Read(filepath.Join(dir, "question-"+id+".json"), &q)
-	if err == nil && found && (q.ID != id || !projects.ValidID(q.TaskID) || !projects.ValidChangeID(q.Writer) ||
-		q.AskedAt.IsZero() || !validTaskMessage(q.Question)) {
-		err = errors.New("invalid task question record")
+	q, found, err := manifest.ReadIntact[storedQuestion](filepath.Join(dir, "question-"+id+".json"))
+	q.Automatic = q.Kind == "completion" && !q.ByAgent
+	return q, found && q.ID == id && projects.ValidID(q.TaskID) && projects.ValidChangeID(q.Writer) &&
+		!q.AskedAt.IsZero() && validTaskMessage(q.Question), err
+}
+
+func readAnswer(dir, id string) (storedAnswer, bool, error) {
+	a, found, err := manifest.ReadIntact[storedAnswer](filepath.Join(dir, "answer-"+id+".json"))
+	return a, found && a.QuestionID == id && !a.AnsweredAt.IsZero() && validTaskMessage(a.Text), err
+}
+
+// withAnswer joins a question with its answer. The task holds the verdict on
+// its completion. Only its own PC can answer the other questions.
+func (q storedQuestion) withAnswer(task AgentTask, a storedAnswer) (agentapi.TaskQuestion, error) {
+	view := agentapi.TaskQuestion{QuestionMessage: q.QuestionMessage}
+	if q.Kind != "completion" {
+		if a.QuestionID == q.ID && a.Writer == task.Writer {
+			view.Answer = &a.TaskAnswer
+		}
+		return view, nil
 	}
-	return q, found, err
+	if q.TaskRevision == 0 || q.ID != completionQuestionID(task.ID, q.Writer, q.TaskRevision) {
+		return view, errQuestionArguments
+	}
+	view.Answer = completionAnswer(task, q.TaskRevision)
+	return view, nil
 }
 
 func questionWithAnswer(dir string, q storedQuestion, task AgentTask) (agentapi.TaskQuestion, error) {
-	view := agentapi.TaskQuestion{QuestionMessage: q.QuestionMessage}
-	if q.Kind == "completion" {
-		if q.TaskRevision == 0 || q.ID != completionQuestionID(task.ID, q.Writer, q.TaskRevision) {
-			return view, errQuestionArguments
-		}
-		view.Answer = completionAnswer(task, q.TaskRevision)
-		return view, nil
+	answer, found, err := readAnswer(dir, q.ID)
+	if err != nil {
+		return agentapi.TaskQuestion{QuestionMessage: q.QuestionMessage}, err
 	}
-	var answer storedAnswer
-	found, err := manifest.Read(filepath.Join(dir, "answer-"+q.ID+".json"), &answer)
-	if err == nil && found {
-		if answer.Writer != task.Writer || answer.QuestionID != q.ID || answer.AnsweredAt.IsZero() || !validTaskMessage(answer.Text) {
-			return view, errors.New("invalid task answer record")
-		}
-		view.Answer = &answer.TaskAnswer
+	if !found {
+		answer = storedAnswer{}
 	}
-	return view, err
+	return q.withAnswer(task, answer)
 }
 
-func readTaskQuestions(dir string, tasks []AgentTask, askedBy string) (map[string][]agentapi.TaskQuestion, error) {
-	result := make(map[string][]agentapi.TaskQuestion)
-	err := visitTaskQuestions(context.Background(), dir, tasks, askedBy, func(task AgentTask, _ string, q agentapi.TaskQuestion) {
-		result[task.ID] = append(result[task.ID], q)
-	})
+type askedQuestion struct {
+	agentapi.TaskQuestion
+	writer string
+	task   AgentTask
+}
+
+// taskQuestions returns the questions about these tasks, oldest first.
+func (d *Desktop) taskQuestions(dir string, tasks []AgentTask) ([]askedQuestion, error) {
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+	questions, err := d.questionRecords.Records(dir, "question-", func(id string) (storedQuestion, bool, error) { return readQuestion(dir, id) })
 	if err != nil {
 		return nil, err
 	}
-	for _, questions := range result {
-		sort.SliceStable(questions, func(i, j int) bool { return questions[i].AskedAt.Before(questions[j].AskedAt) })
-	}
-	return result, nil
-}
-
-func visitTaskQuestions(ctx context.Context, dir string, tasks []AgentTask, askedBy string, visit func(AgentTask, string, agentapi.TaskQuestion)) error {
-	if len(tasks) == 0 {
-		return nil
-	}
-	allowed := make(map[string]AgentTask, len(tasks))
-	for _, task := range tasks {
-		allowed[task.ID] = task
-	}
-	ids, err := manifest.RecordIDs(dir, "question-")
+	records, err := d.answerRecords.Records(dir, "answer-", func(id string) (storedAnswer, bool, error) { return readAnswer(dir, id) })
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		q, found, err := readQuestion(dir, id)
-		if task, ok := allowed[q.TaskID]; err == nil && found && ok && (askedBy == "" || q.Writer == askedBy) {
-			var row agentapi.TaskQuestion
-			row, err = questionWithAnswer(dir, q, task)
-			if err == nil {
-				visit(task, q.Writer, row)
+	answers := make(map[string]storedAnswer, len(records))
+	for _, a := range records {
+		answers[a.QuestionID] = a
+	}
+	byID := make(map[string]AgentTask, len(tasks))
+	for _, task := range tasks {
+		byID[task.ID] = task
+	}
+	var asked []askedQuestion
+	for _, q := range questions {
+		if task, ok := byID[q.TaskID]; ok {
+			if view, err := q.withAnswer(task, answers[q.ID]); err == nil {
+				asked = append(asked, askedQuestion{view, q.Writer, task})
 			}
 		}
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) {
-			return err
-		}
 	}
-	return nil
+	slices.SortStableFunc(asked, func(a, b askedQuestion) int { return a.AskedAt.Compare(b.AskedAt) })
+	return asked, nil
 }
 
 func (d *Desktop) scopedTask(entry projects.Entry, folderID, id string) (AgentTask, error) {
@@ -138,10 +145,14 @@ func completionQuestionID(taskID, writer string, revision uint64) string {
 
 func (d *Desktop) askAtRevision(entry projects.Entry, folderID string, in agentapi.AskTask, expectedRevision uint64) (agentapi.TaskQuestion, error) {
 	var out agentapi.TaskQuestion
-	if in.Kind == "completion" {
-		in.Question = "Has the entire assignment finished? Verify the result on the originating PC."
-	}
+	var code string
 	in.Question = strings.TrimSpace(in.Question)
+	switch {
+	case in.Kind == "completion":
+		in.Question = "Has the entire assignment finished? Verify the result on the originating PC."
+	case in.Kind == "status" && in.Question == "":
+		in.Question, code = "What is the last report on this task?", "last_report"
+	}
 	if !validTaskMessage(in.Question) || (in.RequestID != "" && !projects.ValidID(in.RequestID)) ||
 		(in.Kind != "" && in.Kind != "status" && in.Kind != "agent" && in.Kind != "interactive" && in.Kind != "completion") {
 		return out, errQuestionArguments
@@ -152,7 +163,8 @@ func (d *Desktop) askAtRevision(entry projects.Entry, folderID string, in agenta
 	if err != nil {
 		return out, err
 	}
-	if expectedRevision != 0 && (task.Revision != expectedRevision || task.Status != "working") {
+	automatic := expectedRevision != 0
+	if automatic && (task.Revision != expectedRevision || task.Status != "working") {
 		return out, errTaskChanged
 	}
 	dir := d.projectManifestDir(entry)
@@ -160,11 +172,16 @@ func (d *Desktop) askAtRevision(entry projects.Entry, folderID string, in agenta
 	if err != nil {
 		return out, err
 	}
-	domain := "question"
+	domain, request := "question", in.RequestID+"\x00"+in.Question
 	if in.Kind != "" {
 		domain += "-" + in.Kind
 	}
-	id := manifest.ScopedID(domain, task.ID, writer+"\x00"+in.RequestID+"\x00"+in.Question)
+	if in.Kind == "status" {
+		// The same words ask again once there is something new to report.
+		known, _ := task.lastReport(time.Now())
+		request += "\x00" + known
+	}
+	id := manifest.ScopedID(domain, task.ID, writer+"\x00"+request)
 	var targetRevision uint64
 	if in.Kind == "completion" {
 		targetRevision = task.Revision
@@ -177,33 +194,51 @@ func (d *Desktop) askAtRevision(entry projects.Entry, folderID string, in agenta
 	if err != nil {
 		return out, err
 	}
-	if found {
-		if q.Writer != writer || q.TaskID != task.ID || q.Question != in.Question || q.Kind != in.Kind {
-			return out, errors.New("question does not match its original request")
-		}
-		return questionWithAnswer(dir, q, task)
+	if found && (q.Writer != writer || q.TaskID != task.ID || q.Question != in.Question || q.Kind != in.Kind) {
+		return out, errors.New("question does not match its original request")
 	}
-	q = storedQuestion{Writer: writer, QuestionMessage: agentapi.QuestionMessage{
-		ID: id, TaskID: task.ID, Question: in.Question, Device: d.activityDeviceName(), AskedAt: time.Now().UTC(), Kind: in.Kind, TaskRevision: targetRevision,
-	}}
-	if err = manifest.Write(filepath.Join(dir, "question-"+id+".json"), q); err != nil {
+	if !found {
+		q = storedQuestion{Writer: writer, QuestionMessage: agentapi.QuestionMessage{
+			ID: id, TaskID: task.ID, Question: in.Question, Device: d.activityDeviceName(), AskedAt: time.Now().UTC(), Kind: in.Kind, Code: code, TaskRevision: targetRevision, Automatic: automatic,
+		}}
+	}
+	if !found || (q.Automatic && !automatic) {
+		q.Automatic = automatic // An agent now waits for this answer, too.
+		q.ByAgent = in.Kind == "completion" && !automatic
+		if err = manifest.Write(filepath.Join(dir, "question-"+id+".json"), q); err != nil {
+			return out, err
+		}
+	}
+	closures, err := d.taskClosures(dir)
+	if err != nil {
 		return out, err
 	}
-	return questionWithAnswer(dir, q, task)
+	return questionWithAnswer(dir, q, closures[task.ID].apply(task, time.Now()))
 }
 
 func (d *Desktop) answerTask(entry projects.Entry, folderID string, in agentapi.AnswerTask) (agentapi.TaskQuestion, error) {
-	return d.recordAnswer(entry, folderID, in, answerOrigin{})
+	return d.recordAnswer(entry, folderID, in, answerOrigin{observed: d.observedFiles(entry, in)})
 }
 
-// A background reply is valid only for the state its agent inspected.
+// A background reply has a name and is valid only for the state its agent
+// inspected. An interactive one carries the file versions it covers.
 type answerOrigin struct {
 	name           string
 	revision       uint64
 	previousReview *agentapi.TaskAnswer
+	observed       map[string]string
+	code           string
+	report         agentapi.StatusReport
 }
 
 func (d *Desktop) agentAnswerTaskQuestion(w http.ResponseWriter, r *http.Request) {
+	// Receive the body first. All processes wait for the folder lock.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, manifest.MaxRecordBytes))
+	if err != nil {
+		writeAgentError(w, http.StatusBadRequest, "invalid_question_body")
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	release, err := d.registry().LockFolderChanges()
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "project_library_unavailable")
@@ -244,7 +279,7 @@ func (d *Desktop) recordAnswer(entry projects.Entry, folderID string, in agentap
 		if origin.name != "" && !sameCompletionAnswer(completionAnswer(task, in.TaskRevision), origin.previousReview) {
 			return out, errTaskChanged
 		}
-		return d.recordCompletionReview(entry, q, task, in, origin.name)
+		return d.recordCompletionReview(entry, q, task, in, origin)
 	}
 	if in.Outcome != "" || in.TaskRevision != 0 {
 		return out, errCompletionAnswer
@@ -262,54 +297,60 @@ func (d *Desktop) recordAnswer(entry projects.Entry, folderID string, in agentap
 	if origin.revision != 0 && origin.revision != task.Revision {
 		return out, errors.New("the task changed while answering the question")
 	}
-	out.Answer = &agentapi.TaskAnswer{Text: in.Answer, AnsweredAt: time.Now().UTC(), Source: origin.name, TaskRevision: task.Revision}
+	out.Answer = &agentapi.TaskAnswer{Text: in.Answer, AnsweredAt: time.Now().UTC(), Source: origin.name, TaskRevision: task.Revision, Code: origin.code, Report: origin.report}
 	return out, manifest.Write(filepath.Join(dir, "answer-"+q.ID+".json"), storedAnswer{
 		QuestionID: q.ID, Writer: writer, TaskAnswer: *out.Answer,
 	})
 }
 
+// listTaskQuestions returns every match, open questions first and then the
+// newest. The receiver works through all of them.
 func (d *Desktop) listTaskQuestions(entry projects.Entry, folderID string, in agentapi.QuestionFilter) (agentapi.TaskQuestions, error) {
 	result := agentapi.TaskQuestions{Questions: []agentapi.TaskQuestion{}}
-	var tasks []AgentTask
-	var err error
 	if in.TaskID != "" {
-		var task AgentTask
-		task, err = d.scopedTask(entry, folderID, in.TaskID)
-		tasks = []AgentTask{task}
-	} else {
-		tasks, err = d.readProjectTasks(entry, "", folderID)
+		if _, err := d.scopedTask(entry, folderID, in.TaskID); err != nil {
+			return result, err
+		}
 	}
+	tasks, err := d.readProjectTasks(entry, "", folderID)
 	if err != nil {
 		return result, err
 	}
 	dir := d.projectManifestDir(entry)
-	var writer string
-	if in.Inbox || in.AskedHere {
-		writer, err = manifest.LocalWriterID(dir)
-		if err != nil || writer == "" {
-			return result, err
+	writer, err := manifest.LocalWriterID(dir)
+	if err != nil {
+		return result, err
+	}
+	questions, err := d.taskQuestions(dir, tasks)
+	for _, q := range slices.Backward(questions) {
+		if (in.TaskID == "" || q.TaskID == in.TaskID) && (!in.AskedHere || q.writer == writer) &&
+			(!in.Inbox || (q.task.Writer == writer && needsOwnerAnswer(q.TaskQuestion, q.task))) {
+			result.Questions = append(result.Questions, q.TaskQuestion)
 		}
 	}
-	var askedBy string
-	if in.AskedHere {
-		askedBy = writer
-	}
-	questions, err := readTaskQuestions(dir, tasks, askedBy)
-	for _, task := range tasks {
-		for _, q := range questions[task.ID] {
-			if !in.Inbox || (task.Writer == writer && needsOwnerAnswer(q, task)) {
-				result.Questions = append(result.Questions, q)
-			}
-		}
-	}
+	slices.SortStableFunc(result.Questions, func(a, b agentapi.TaskQuestion) int { return openFirst(a.Answer != nil, b.Answer != nil) })
 	return result, err
 }
 
-func needsOwnerAnswer(q agentapi.TaskQuestion, task AgentTask) bool {
-	if q.Kind == "completion" {
-		return task.Status == "working" && q.TaskRevision == task.Revision && (q.Answer == nil || q.Answer.Outcome == "unknown")
+func (d *Desktop) pageTaskQuestions(entry projects.Entry, folderID string, in agentapi.QuestionFilter) (agentapi.TaskQuestions, error) {
+	result, err := d.listTaskQuestions(entry, folderID, in)
+	if err != nil {
+		return result, err
 	}
-	return q.Answer == nil
+	var ok bool
+	if result.Questions, result.ListRange, ok = agentapi.Page(result.Questions, in.ListPage); !ok {
+		return result, errListRange
+	}
+	return result, nil
+}
+
+// An agent can add to a background review that found too little evidence. Once
+// an agent itself could not tell, only a new turn or report asks again.
+func needsOwnerAnswer(q agentapi.TaskQuestion, task AgentTask) bool {
+	if q.Kind == "completion" && (task.Status != "working" || task.placeholder() || q.TaskRevision != task.Revision) {
+		return false
+	}
+	return q.Answer == nil || (q.Answer.Outcome == "unknown" && q.Answer.Source != "interactive")
 }
 
 func questionEndpoint[In, Out any](d *Desktop, run func(projects.Entry, string, In) (Out, error)) http.HandlerFunc {
@@ -330,7 +371,7 @@ func questionEndpoint[In, Out any](d *Desktop, run func(projects.Entry, string, 
 		}
 		var status int
 		switch err {
-		case errQuestionArguments, errCompletionAnswer:
+		case errQuestionArguments, errCompletionAnswer, errListRange:
 			status = http.StatusBadRequest
 		case errQuestionMissing:
 			status = http.StatusNotFound
@@ -342,6 +383,6 @@ func questionEndpoint[In, Out any](d *Desktop, run func(projects.Entry, string, 
 			writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
 			return
 		}
-		writeAgentJSON(w, status, map[string]string{"error": "task_question_rejected", "message": err.Error()})
+		writeAgentRefusal(w, status, "task_question_rejected", agentMessage(err))
 	}
 }

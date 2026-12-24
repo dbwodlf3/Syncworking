@@ -1,101 +1,116 @@
-import { call } from './desktop.js';
-import { locale, t, translateError } from './i18n.js';
-import { diffHunk } from './text-diff.js';
-import { el, setMessage } from './ui.js';
+import { call, errorText } from './desktop.js';
+import { dateFormat, t, translateError } from './i18n.js';
+import { changeMarks, diffHunks, plainText } from './text-diff.js';
+import { el, openDialog, setMessage, setOptions, setText } from './ui.js';
 
-const dialog = el('activity-history-dialog');
-const select = el('activity-history-version');
-const content = el('activity-history-diff');
-const legend = dialog.querySelector('.history-legend');
-const modeMessages = new Map([
-  ['baseline', 'activityBaseline'], ['binary', 'activityBinary'], ['large', 'activityLimit'],
-  ['same', 'sameConflictText'], ['pending', 'activityPending'],
-]);
-let view = null;
-let request = 0;
+const modeTexts = {
+  baseline: 'activityBaseline', binary: 'activityBinary', large: 'activityLimit',
+  same: 'sameConflictText', pending: 'activityPending',
+};
 
-function message(text, error = false) {
-  el('activity-history-status').dataset.error = error;
-  setMessage('activity-history-status', text);
-  content.replaceChildren();
-  legend.hidden = true;
-}
-
-async function showVersion() {
-  const selected = view?.versions[select.selectedIndex];
-  if (!selected) return;
-  const token = ++request;
-  const baseline = selected.Comparison === 'baseline' && selected.After;
-  if (!baseline && selected.Comparison !== 'text') {
-    message(t(modeMessages.get(selected.Comparison) ?? 'activityMetadataOnly'));
-    return;
-  }
-  message(t('loadingComparison'));
-  try {
-    const result = baseline ? await call('ActivityVersionPreview', view.project, selected.After) :
-      await call('CompareActivityVersions', view.project, selected.Before, selected.After);
-    if (token !== request || !dialog.open) return;
-    if (result.Mode === 'diff') {
-      message('');
-      content.replaceChildren(...result.Hunks.map(diffHunk));
-      legend.hidden = false;
-    } else if (baseline && result.Mode === 'text') {
-      message(t('activityBaseline'));
-      const preview = document.createElement('pre');
-      preview.className = 'conflict-preview';
-      preview.textContent = result.Text;
-      content.append(preview);
-    } else {
-      message(t(modeMessages.get(result.Mode) ?? 'activityMetadataOnly'));
-    }
-  } catch (error) {
-    if (token === request && dialog.open) message(translateError(error.message ?? String(error)), true);
+// The app indexes a long history in steps, and each answer holds what is ready.
+// Asks until all of it is there or the person has gone on to something else.
+export async function readHistory(method, args, isCurrent, show) {
+  for (;;) {
+    const answer = await call(method, ...args);
+    if (!isCurrent()) return;
+    show(answer);
+    if (!answer.Indexing) return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!isCurrent()) return;
   }
 }
 
-async function loadHistory() {
-  const token = ++request;
-  const priorTime = view.versions[select.selectedIndex]?.Time;
-  const { project, device, file, days } = view;
-  select.disabled = true;
-  message(t('activityLoading'));
-  try {
-    const versions = await call('ProjectFileHistory', project, device, file.FolderID, file.Path, days);
-    if (token !== request || !dialog.open) return;
-    view.versions = versions ?? [];
-    const dates = new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
-    select.replaceChildren(...view.versions.map(v => {
-      const date = dates.format(new Date(v.Time));
-      return new Option(v.AuthorVerified ? date : date + ' · ' + t('activityUnverified'), v.Time);
-    }));
-    if (!view.versions.length) {
-      message(t('activityEmpty'));
+export function createActivityHistory() {
+  const dialog = el('activity-history-dialog');
+  const select = el('activity-history-version');
+  const content = el('activity-history-diff');
+  const legend = el('activity-history-legend');
+  let view = null;
+  let versions = [];
+  let compared = ''; // The version whose text is shown.
+  let reading = 0;
+  let comparing = 0;
+
+  function show(message, nodes = [], error = false) {
+    setMessage('activity-history-status', message, error);
+    legend.hidden = true;
+    content.replaceChildren(...nodes);
+  }
+
+  async function showVersion() {
+    const latest = ++comparing;
+    const { Comparison: comparison, Before: before, After: after } = versions[select.selectedIndex];
+    compared = select.value;
+    const first = comparison === 'baseline' && after;
+    if (!first && comparison !== 'text') {
+      show(t(modeTexts[comparison] ?? 'activityMetadataOnly'));
       return;
     }
-    if (view.versions.some(v => v.Time === priorTime)) select.value = priorTime;
-    select.disabled = view.versions.length < 2;
-    await showVersion();
-  } catch (error) {
-    if (token === request && dialog.open) message(translateError(error.message ?? String(error)), true);
+    show(t('loadingComparison'));
+    try {
+      const result = first ? await call('ActivityVersionPreview', view.project, after) :
+        await call('CompareActivityVersions', view.project, before, after);
+      if (latest !== comparing) return;
+      if (result.Mode === 'diff') {
+        show('', diffHunks(result.Hunks, changeMarks));
+        legend.hidden = false;
+      } else if (first && result.Mode === 'text') show(t('activityBaseline'), [plainText(result.Text)]);
+      else show(t(modeTexts[result.Mode] ?? 'activityMetadataOnly'));
+    } catch (error) {
+      if (latest === comparing) show(translateError(errorText(error)), [], true);
+    }
   }
-}
 
-export function showActivityHistory(project, name, device, file, days) {
-  view = { project, device, file, days, versions: [] };
-  el('activity-history-device').textContent = name || device.split('-')[0];
-  el('activity-history-title').textContent = file.Path.split('/').at(-1);
-  el('activity-history-path').textContent = file.Folder + '/' + file.Path;
-  select.replaceChildren();
-  dialog.showModal();
-  dialog.querySelector('.report-results').scrollTop = 0;
-  void loadHistory();
-}
+  function showVersions({ Versions, Indexing }) {
+    if (!Versions.length && Indexing) {
+      if (!versions.length) show(t('activityIndexing'));
+      return;
+    }
+    versions = Versions;
+    const newest = select.selectedIndex <= 0; // Stays the newest until the person selects another one.
+    const dates = dateFormat('medium');
+    setOptions(select, versions.map(({ Time, AuthorVerified }) => {
+      const time = dates.format(new Date(Time));
+      return [Time, AuthorVerified ? time : `${time} · ${t('activityUnverified')}`];
+    }));
+    if (newest) select.selectedIndex = 0;
+    select.disabled = versions.length < 2;
+    if (!versions.length) show(t('activityEmpty'));
+    else if (select.value !== compared) showVersion();
+  }
 
-select.addEventListener('change', showVersion);
-el('refresh-activity-history').addEventListener('click', loadHistory);
-dialog.addEventListener('close', () => {
-  if (dialog.open) return;
-  request++;
-  view = null;
-  content.replaceChildren();
-});
+  async function load() {
+    const latest = ++reading;
+    const isCurrent = () => latest === reading;
+    const { project, device, file, days } = view;
+    comparing++;
+    compared = '';
+    show(t('activityLoading'));
+    try {
+      await readHistory('ProjectFileHistory', [project, device, file.FolderID, file.Path, days], isCurrent, showVersions);
+    } catch (error) {
+      if (isCurrent()) show(translateError(errorText(error)), [], true);
+    }
+  }
+
+  select.addEventListener('change', showVersion);
+  el('refresh-activity-history').addEventListener('click', load);
+  dialog.addEventListener('close', () => {
+    reading++;
+    comparing++;
+    show('');
+  });
+
+  return function open(project, { name, device, file }, days) {
+    view = { project, device, file, days };
+    versions = [];
+    setOptions(select, []);
+    select.disabled = true;
+    setText(el('activity-history-device'), name);
+    setText(el('activity-history-title'), file.Path.slice(file.Path.lastIndexOf('/') + 1));
+    setText(el('activity-history-path'), `${file.Folder}/${file.Path}`);
+    openDialog(dialog);
+    load();
+  };
+}

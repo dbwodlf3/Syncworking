@@ -1,15 +1,18 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +32,7 @@ func TestLinuxAgentsJoinSyncAndResume(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "initial"), []byte("initial"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := host.CreateProject("Cloud", []string{source}, binary); err != nil {
+	if _, err := createSessionProject(host, "Cloud", []string{source}, binary); err != nil {
 		t.Fatal(err)
 	}
 	template := testIgnoreTemplate(t)
@@ -176,4 +179,88 @@ func TestLinuxAgentsJoinSyncAndResume(t *testing.T) {
 		data, _ := os.ReadFile(filepath.Join(workers[1].folder, "result"))
 		return string(data) == "from cloud-a"
 	})
+}
+
+func TestLinuxAgentFollowsNewManager(t *testing.T) {
+	d := testDesktop(t)
+	self, managerID, nextID := testDeviceID("A"), testDeviceID("B"), testDeviceID("C")
+	entry := joinedEntry(t, managerID)
+	app, engine := openMember(t, d, entry, self, managerID)
+	status := http.StatusForbidden
+	engine.remembered, engine.index = 2, map[string]string{"old.txt": `{"deleted":true}`}
+	files := []listedItem{{Name: "old.txt"}, {Name: "new.txt"}}
+	manager := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/files" {
+			_ = json.NewEncoder(w).Encode(map[string][]listedItem{entry.Project.Folders[0].ID: files})
+			return
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(entry.Project.ForSharing())
+	}))
+	defer manager.Close()
+	var output bytes.Buffer
+	logger := log.New(&output, "", 0)
+	file, options := filepath.Join(t.TempDir(), "invite.code"), &AgentOptions{}
+	follow := func() error { return followInvitation(app, app.active, options, logger) }
+	// Every start reads the invitation file once and then waits for an answer.
+	start := func(code, wantManager, wantLog string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(code+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		output.Reset()
+		options.InviteFile = file
+		if err := errors.Join(follow(), pollAgentReconnect(t.Context(), d, app, logger)); err != nil || options.InviteFile != "" {
+			t.Fatalf("the agent would use %q again: %v", options.InviteFile, err)
+		}
+		got := output.String()
+		if app.active.HostID != wantManager || app.reconnect != nil || !strings.Contains(got, wantLog) {
+			t.Fatalf("Manager %s, log %q; want %s and %q", app.active.HostID, got, wantManager, wantLog)
+		}
+	}
+	expired := func(invitation string) string {
+		t.Helper()
+		code, err := parseCode(invitation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code.Expires = time.Now().Unix()
+		return encodeInvitation(t, code)
+	}
+	current, next := testInvitation(t, manager, entry.Project.ID, managerID), testInvitation(t, manager, entry.Project.ID, nextID)
+	start(expired(current), managerID, "the code of the current Manager expired") // The agent enrolled with this one.
+	start(next, managerID, errAdmissionClosed.Error())
+	// The first scan can keep the engine busy, also while a Manager that revoked
+	// the access of this device ends its connection.
+	options.InviteFile = file
+	engine.refuse(managerID)
+	for _, endpoint := range []string{"system/connections", "db/completion"} {
+		engine.stall(endpoint)
+		if err := follow(); !engineBusy(err) || options.InviteFile != file {
+			t.Fatalf("gave up on the code while %s was slow: %v", endpoint, err)
+		}
+	}
+	engine.stall("")
+	engine.connect()
+	status = http.StatusOK
+	start(testInvitation(t, manager, strings.Repeat("e", 32), nextID), managerID, "another project")
+	start(next, managerID, "would delete 1 items")
+	if got := output.String(); !strings.Contains(got, "to approve device "+self) {
+		t.Fatalf("nobody learns which device to approve: %q", got)
+	}
+	files = files[1:]
+	// The Manager can have revoked the access of this device.
+	app.managerMissing = time.Now().Add(-memberReturnDelay)
+	start(current, managerID, "approved by Manager "+managerID)
+	start(next, nextID, "approved by Manager "+nextID)
+	start(expired(next), nextID, "the code of the current Manager expired")
+	// The Manager answers with another certificate after it opened the project
+	// again. Nobody approves the old code any more.
+	engine.connect(nextID)
+	code, err := parseCode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code.Fingerprint = strings.Repeat("0", 64)
+	start(encodeInvitation(t, code), nextID, "already connected to Manager "+nextID)
 }

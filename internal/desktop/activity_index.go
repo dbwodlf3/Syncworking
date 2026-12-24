@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,13 +14,14 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// Index files stay in the private profile. Each request advances at most four
-// changed batches (256 events) and 128 directory entries. Concurrent readers
-// of the same project cannot multiply ingestion or retain an unbounded queue.
-const indexBatchBudget = 4
+// Index files stay in the private profile. Each request spends this long on new
+// batches, or indexes one if that takes longer. Concurrent readers of the same
+// project cannot multiply ingestion or retain an unbounded queue.
+var activityIndexTime = 150 * time.Millisecond
 
 var errActivityBusy = errors.New("activity index busy")
 
@@ -30,11 +32,13 @@ type activityIndexes struct {
 }
 
 type activityIndex struct {
-	db                                 *sql.DB
-	dir                                *os.File
-	generation                         int64
-	atEnd, busy, hasSnapshot           bool
-	checkedAt, directoryTime, lastUsed time.Time
+	db                         *sql.DB
+	dir                        *os.File
+	generation                 int64 // Of the enumeration in progress, or 0.
+	listing                    directoryListing
+	busy, hasSnapshot, rebuilt bool
+	lastUsed                   time.Time
+	revision                   int64 // Rises when the events change.
 }
 
 func (pool *activityIndexes) acquire(directory string) (*activityIndex, error) {
@@ -81,6 +85,20 @@ func (pool *activityIndexes) release(idx *activityIndex) {
 	}
 }
 
+// use runs a task on the index of one directory, and again if that index was damaged.
+func (pool *activityIndexes) use(directory string, task func(*activityIndex) error) error {
+	idx, err := pool.acquire(directory)
+	if err != nil {
+		return err
+	}
+	defer pool.release(idx)
+	err = task(idx)
+	if idx.rebuild(directory, err) {
+		err = task(idx)
+	}
+	return err
+}
+
 func (pool *activityIndexes) close() {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
@@ -97,7 +115,7 @@ func (idx *activityIndex) resetScan() {
 		idx.dir.Close()
 		idx.dir = nil
 	}
-	idx.generation, idx.atEnd = 0, false
+	idx.generation, idx.listing = 0, directoryListing{}
 }
 
 func (idx *activityIndex) close() {
@@ -121,13 +139,38 @@ CREATE INDEX IF NOT EXISTS recent ON events(at DESC,device,folder,path,verified)
 CREATE UNIQUE INDEX IF NOT EXISTS latest_file ON events(device,folder,path,verified) WHERE latest=1;
 CREATE TABLE IF NOT EXISTS dirty(device TEXT,folder TEXT,path TEXT,PRIMARY KEY(device,folder,path));`
 
+// The name changes with the contents. Older caches include paths that are now
+// reserved and keep a single preferred event across all time ranges.
+func activityIndexPath(directory string) string {
+	return filepath.Join(filepath.Dir(directory), "activity-index-v2.sqlite")
+}
+
+// rebuild discards a database that SQLite cannot read. Everything in it comes
+// from the signed batches. Try once, in case the disk itself is failing.
+func (idx *activityIndex) rebuild(directory string, cause error) bool {
+	var failure *sqlite.Error
+	if idx.rebuilt || !errors.As(cause, &failure) {
+		return false
+	}
+	if code := failure.Code() & 0xff; code != sqlite3.SQLITE_CORRUPT && code != sqlite3.SQLITE_NOTADB {
+		return false
+	}
+	log.Printf("rebuilding the activity index %s: %v", activityIndexPath(directory), cause)
+	idx.close()
+	idx.rebuilt, idx.hasSnapshot = true, false
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		if err := os.Remove(activityIndexPath(directory) + suffix); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
 func (idx *activityIndex) openDB(ctx context.Context, directory string) error {
 	if idx.db != nil {
 		return nil
 	}
-	// Rebuild from the signed batches. Older caches include paths that are
-	// now reserved and keep a single preferred event across all time ranges.
-	name := filepath.ToSlash(filepath.Join(filepath.Dir(directory), "activity-index-v2.sqlite"))
+	name := filepath.ToSlash(activityIndexPath(directory))
 	if !strings.HasPrefix(name, "/") {
 		name = "/" + name
 	}
@@ -151,19 +194,29 @@ func (idx *activityIndex) openDB(ctx context.Context, directory string) error {
 
 func activityTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
-func (idx *activityIndex) page(ctx context.Context, since time.Time, page activityPage) ([]json.RawMessage, int, error) {
-	from := activityTime(since)
+// The history of a folder outlives its sharing on some PCs. Show only folders
+// that still belong to the project. A negative limit returns every row.
+func (idx *activityIndex) page(ctx context.Context, folders []string, page activityPage) ([]json.RawMessage, int, error) {
+	var since time.Time
+	if page.days != 0 {
+		since = time.Now().AddDate(0, 0, -page.days)
+	}
+	shared, err := json.Marshal(folders)
+	if err != nil {
+		return nil, 0, err
+	}
 	// Compare at most two candidates per file. A verified edit outside the
 	// requested period must not hide a newer legacy edit inside the period.
 	where := `latest=1 AND at>=?1 AND (verified=1 OR NOT EXISTS (
 		SELECT 1 FROM events v WHERE v.device=events.device AND v.folder=events.folder
 			AND v.path=events.path AND v.latest=1 AND v.verified=1 AND v.at>=?1))`
 	order := "at DESC,device,folder,path"
-	args := []any{from}
+	args := []any{activityTime(since), string(shared)}
 	if file := page.history; file != nil {
-		where, order = "device=? AND folder=? AND path=? AND at>=?", "at DESC,batch,seq"
-		args = []any{file.deviceID, file.folderID, file.path, from}
+		where, order = "at>=?1 AND device=?3 AND folder=?4 AND path=?5", "at DESC,batch,seq"
+		args = append(args, file.deviceID, file.folderID, file.path)
 	}
+	where += " AND folder IN (SELECT value FROM json_each(?2))"
 	var total int
 	if err := idx.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE "+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -173,7 +226,7 @@ func (idx *activityIndex) page(ctx context.Context, since time.Time, page activi
 		return nil, 0, err
 	}
 	defer rows.Close()
-	changes := make([]json.RawMessage, 0, page.limit)
+	changes := []json.RawMessage{}
 	for rows.Next() {
 		var body []byte
 		if err := rows.Scan(&body); err != nil {
@@ -184,6 +237,53 @@ func (idx *activityIndex) page(ctx context.Context, since time.Time, page activi
 	return changes, total, rows.Err()
 }
 
+// textsOf returns the texts that only these folders use.
+func (idx *activityIndex) textsOf(ctx context.Context, folders []string) ([]string, error) {
+	ids, err := json.Marshal(folders)
+	if err != nil {
+		return nil, err
+	}
+	return idx.names(ctx, `
+		WITH versions AS (
+			SELECT folder, json_extract(CAST(body AS TEXT),'$.before') AS hash FROM events
+			UNION ALL SELECT folder, json_extract(CAST(body AS TEXT),'$.after') FROM events)
+		SELECT hash FROM versions WHERE hash<>'' GROUP BY hash
+		HAVING MIN(folder IN (SELECT value FROM json_each(?1)))=1`, string(ids))
+}
+
+// batchesOf returns the batches with entries of these folders that this device can
+// clean up. Nobody else can sign the other entries of a batch, so its author has to
+// rewrite it. The text of a recent batch may still be on its way, and only the batch
+// tells about it.
+func (idx *activityIndex) batchesOf(ctx context.Context, folders []string, deviceID string) ([]string, error) {
+	ids, err := json.Marshal(folders)
+	if err != nil {
+		return nil, err
+	}
+	return idx.names(ctx, `
+		SELECT batch FROM events GROUP BY batch
+		HAVING MAX(folder IN (SELECT value FROM json_each(?1)))=1
+			AND (device=?2 OR MIN(folder IN (SELECT value FROM json_each(?1)))=1) AND MAX(at)<?3`,
+		string(ids), deviceID, activityTime(time.Now().Add(-activityCleanupPause)))
+}
+
+func (idx *activityIndex) names(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := idx.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
 func removeActivityBatch(ctx context.Context, tx *sql.Tx, name string) error {
 	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO dirty SELECT device,folder,path FROM events WHERE batch=?", name); err != nil {
 		return err
@@ -192,80 +292,57 @@ func removeActivityBatch(ctx context.Context, tx *sql.Tx, name string) error {
 	return err
 }
 
-func indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, entry os.DirEntry, generation int64) (bool, error) {
+func indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, entry os.DirEntry, generation int64) error {
 	name := entry.Name()
-	match := activityBatchName.FindStringSubmatch(name)
-	if match == nil || !entry.Type().IsRegular() {
-		return false, nil
+	if !activityBatchName.MatchString(name) || !entry.Type().IsRegular() {
+		return nil
 	}
 	info, err := entry.Info()
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	size, modified := info.Size(), info.ModTime().UnixNano()
 	res, err := tx.ExecContext(ctx, "UPDATE batches SET seen=? WHERE name=? AND modified=? AND size=?", generation, name, modified, size)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if n, err := res.RowsAffected(); n != 0 || err != nil {
-		return false, err
+		return err
 	}
-	batch, err := readActivityBatch(root, project, name, match[1])
+	batch, err := readActivityBatch(root, project, name)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := removeActivityBatch(ctx, tx, name); err != nil {
-		return false, err
+		return err
 	}
 	for seq, f := range batch.Files {
 		row := agentDeviceChange{agentFileChange(f), batch.DeviceID, batch.Name}
 		body, err := json.Marshal(row)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO events(batch,seq,device,folder,path,at,verified,body) VALUES(?,?,?,?,?,?,?,?)",
 			name, seq, batch.DeviceID, f.FolderID, f.Path, activityTime(f.Time), f.AuthorVerified, body); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO dirty SELECT device,folder,path FROM events WHERE batch=?", name); err != nil {
-		return false, err
+		return err
 	}
 	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO batches(name,modified,size,seen) VALUES(?,?,?,?)", name, modified, size, generation)
-	return true, err
+	return err
 }
 
-func pruneActivity(ctx context.Context, tx *sql.Tx, generation int64) (bool, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT name FROM batches WHERE seen<? OR seen>? LIMIT ?", generation, generation, indexBatchBudget)
-	if err != nil {
-		return false, err
-	}
-	var stale []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return false, err
-		}
-		stale = append(stale, name)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return false, err
-	}
-	for _, name := range stale {
-		if err := removeActivityBatch(ctx, tx, name); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM batches WHERE name=?", name); err != nil {
-			return false, err
-		}
-	}
-	return len(stale) < indexBatchBudget, nil
+func pruneActivity(ctx context.Context, tx *sql.Tx, generation int64) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO dirty SELECT device,folder,path FROM events WHERE batch IN (SELECT name FROM batches WHERE seen<>?1);
+		DELETE FROM events WHERE batch IN (SELECT name FROM batches WHERE seen<>?1);
+		DELETE FROM batches WHERE seen<>?1;`, generation)
+	return err
 }
 
 // Directory iteration resumes at the next unread entry. A failed transaction
@@ -280,15 +357,15 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 		return false, err
 	}
 	if idx.generation == 0 {
-		if info.ModTime().Equal(idx.directoryTime) && time.Since(idx.checkedAt) < 30*time.Second {
+		if idx.listing.current(info) {
 			return true, nil
 		}
 		idx.dir, err = os.Open(directory)
 		if err != nil {
 			return false, err
 		}
-		idx.generation, idx.directoryTime = time.Now().UnixNano(), info.ModTime()
-		idx.checkedAt = time.Time{}
+		now := time.Now()
+		idx.generation, idx.listing = now.UnixNano(), directoryListing{info.ModTime(), now}
 	}
 	defer func() {
 		if err != nil {
@@ -305,40 +382,38 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 		return false, err
 	}
 	defer tx.Rollback()
-	for scanned, changed := 0, 0; !idx.atEnd && scanned < 128 && changed < indexBatchBudget; scanned++ {
+	for until := time.Now().Add(activityIndexTime); !ready; {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		entries, err := idx.dir.ReadDir(1)
 		if err == io.EOF {
-			idx.atEnd = true
+			ready, err = true, pruneActivity(ctx, tx, idx.generation)
+		} else if err == nil {
+			err = indexBatch(ctx, tx, root, project, entries[0], idx.generation)
+		}
+		if err != nil {
+			return false, err
+		}
+		if !time.Now().Before(until) {
 			break
 		}
-		if err != nil {
-			return false, err
-		}
-		loaded, err := indexBatch(ctx, tx, root, project, entries[0], idx.generation)
-		if err != nil {
-			return false, err
-		}
-		if loaded {
-			changed++
-		}
 	}
-	if idx.atEnd {
-		ready, err = pruneActivity(ctx, tx, idx.generation)
-		if err != nil {
-			return false, err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE events SET latest=0 WHERE latest=1 AND (device,folder,path) IN (SELECT * FROM dirty);
-		UPDATE events SET latest=1 WHERE rowid IN (
-			SELECT (SELECT rowid FROM events e WHERE e.device=d.device AND e.folder=d.folder AND e.path=d.path
-				AND e.verified=v.verified ORDER BY at DESC,batch,seq LIMIT 1)
-			FROM dirty d CROSS JOIN (SELECT 0 AS verified UNION ALL SELECT 1) v);
-		DELETE FROM dirty;`); err != nil {
+	var changed bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM dirty)").Scan(&changed); err != nil {
 		return false, err
+	}
+	if changed {
+		idx.revision++
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE events SET latest=0 WHERE latest=1 AND (device,folder,path) IN (SELECT * FROM dirty);
+			UPDATE events SET latest=1 WHERE rowid IN (
+				SELECT (SELECT rowid FROM events e WHERE e.device=d.device AND e.folder=d.folder AND e.path=d.path
+					AND e.verified=v.verified ORDER BY at DESC,batch,seq LIMIT 1)
+				FROM dirty d CROSS JOIN (SELECT 0 AS verified UNION ALL SELECT 1) v);
+			DELETE FROM dirty;`); err != nil {
+			return false, err
+		}
 	}
 	if ready && !idx.hasSnapshot {
 		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO completed VALUES(1)"); err != nil {
@@ -349,9 +424,37 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 		return false, err
 	}
 	if ready {
+		listing := idx.listing
 		idx.resetScan()
-		idx.checkedAt = time.Now()
-		idx.hasSnapshot = true
+		idx.listing, idx.hasSnapshot = listing, true
 	}
 	return ready, nil
+}
+
+// activityResult holds no changes until the index has covered the whole history
+// once. It is current when it includes every batch in the directory.
+type activityResult struct {
+	changes           []json.RawMessage
+	total             int
+	complete, current bool
+}
+
+func (d *Desktop) queryActivity(ctx context.Context, source activitySource, page activityPage) (result activityResult, err error) {
+	err = d.activityIndexes.use(source.directory, func(idx *activityIndex) (err error) {
+		result, err = idx.query(ctx, source, page)
+		return err
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return activityResult{changes: []json.RawMessage{}, complete: true, current: true}, nil // Never opened.
+	}
+	return result, err
+}
+
+func (idx *activityIndex) query(ctx context.Context, source activitySource, page activityPage) (activityResult, error) {
+	ready, err := idx.advance(ctx, source.directory, source.projectID)
+	if err != nil || !ready && !idx.hasSnapshot {
+		return activityResult{}, err
+	}
+	changes, total, err := idx.page(ctx, source.folders, page)
+	return activityResult{changes, total, true, ready}, err
 }

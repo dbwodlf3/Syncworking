@@ -5,6 +5,9 @@
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Syncworking is already installed." />
+    <!-- An in-app update replaces the program without Windows Installer. Always copy
+         the files of this package instead of comparing versions with the ones found. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" />
     <Condition Message="Syncworking installs for the current user.">NOT ALLUSERS</Condition>
 
@@ -20,6 +23,7 @@
               <File Id="LicenseGuide" Source="$(var.PackageDir)\LICENSES.md" />
               <File Id="ThirdPartyNotices" Source="$(var.PackageDir)\THIRD_PARTY_NOTICES.txt" />
               <RemoveFile Id="RemovePreviousAppImages" Name="Syncworking.exe.old.*" On="uninstall" />
+              <RemoveFile Id="RemoveAppBackup" Name="Syncworking.exe.bak" On="uninstall" />
               <RemoveFile Id="RemovePendingAppUpdate" Name="Syncworking.pending-update" On="uninstall" />
               <Shortcut Id="SyncworkingShortcut" Directory="ProgramMenuFolder" Name="Syncworking"
                         Target="[#SyncworkingExe]" WorkingDirectory="INSTALLFOLDER" />
@@ -36,11 +40,18 @@
                 <File Id="SyncthingReadme" Source="$(var.PackageDir)\syncthing\README.txt" />
                 <File Id="SyncthingSource" Source="$(var.PackageDir)\syncthing\SOURCE.txt" />
                 <RemoveFolder Id="RemoveSyncthingFolder" On="uninstall" />
+                <RemoveFile Id="RemoveSpareEngine" Directory="SpareEngineFolder" Name="*" On="uninstall" />
+                <RemoveFolder Id="RemoveSpareEngineFolder" Directory="SpareEngineFolder" On="uninstall" />
+                <RemoveFolder Id="RemoveLocalDataFolder" Directory="LocalDataFolder" On="uninstall" />
                 <RegistryValue Root="HKCU" Key="Software\Syncworking\Installer" Name="Syncthing"
                                Type="integer" Value="1" KeyPath="yes" />
               </Component>
             </Directory>
           </Directory>
+        </Directory>
+        <!-- The app keeps its engine here while it cannot replace the installed one. -->
+        <Directory Id="LocalDataFolder" Name="Syncworking">
+          <Directory Id="SpareEngineFolder" Name="engine" />
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder" />
@@ -51,8 +62,11 @@
       <ComponentRef Id="Syncthing" />
     </Feature>
 
+    <Icon Id="Syncworking.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="Syncworking.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Syncworking" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
     <CustomAction Id="LaunchSyncworking" FileKey="SyncworkingExe"
                   ExeCommand="--install-Moonlight=[SetupMoonlight] --install-Sunshine=[SetupSunshine] --setup-ssh-server=[SetupSSHServer]"
                   Execute="immediate" Return="asyncNoWait" />
@@ -82,7 +96,7 @@
         <Control Id="ShellHost" Type="CheckBox" X="20" Y="142" Width="330" Height="18" Property="SetupSSHServer" CheckBoxValue="1"
                  Text="Allow SSH sign-in to this PC (set up Windows OpenSSH Server)" />
         <Control Id="Hint" Type="Text" X="15" Y="177" Width="337" Height="44"
-                 Text="After you click Finish, Syncworking sets up your selections. SSH server setup requires administrator approval and starts the service automatically. SSH uses the accounts and keys authorized on this PC." />
+                 Text="After you click Finish, Syncworking asks before each setup. SSH server setup requires administrator approval and starts the service with Windows. Devices on the local network can then sign in with an authorized key or a Windows account password." />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="1" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
           <Publish Event="NewDialog" Value="WelcomeDlg">1</Publish>

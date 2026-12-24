@@ -20,13 +20,17 @@ func RecordIDs(dir, prefix string) ([]string, error) {
 	}
 	var ids []string
 	for _, entry := range entries {
-		id, ok := strings.CutPrefix(entry.Name(), prefix)
-		id, suffix := strings.CutSuffix(id, ".json")
-		if ok && suffix && projects.ValidID(id) && entry.Type().IsRegular() {
+		if id, ok := recordID(entry, prefix); ok {
 			ids = append(ids, id)
 		}
 	}
 	return ids, nil
+}
+
+func recordID(entry fs.DirEntry, prefix string) (string, bool) {
+	id, ok := strings.CutPrefix(entry.Name(), prefix)
+	id, suffix := strings.CutSuffix(id, ".json")
+	return id, ok && suffix && projects.ValidID(id) && entry.Type().IsRegular()
 }
 
 // The private key is known only to the caller. Peers receive the derived public

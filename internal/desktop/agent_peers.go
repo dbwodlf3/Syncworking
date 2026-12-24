@@ -10,6 +10,7 @@ import (
 )
 
 func (d *Desktop) registerPeerAPI(mux *http.ServeMux) {
+	d.registerPeerRunAPI(mux)
 	mux.HandleFunc("POST /api/v1/projects/{id}/ssh/check", d.agentCheckPeerSSH)
 	if d.supportsPeerSecrets() {
 		mux.HandleFunc("POST /api/v1/projects/{id}/folders/{folder}/secrets/send_peer_secret", d.agentSendSecret)
@@ -79,13 +80,14 @@ func (d *Desktop) agentSSHAction(w http.ResponseWriter, r *http.Request, action 
 		result, err = d.peerGitStatus(r.Context(), id, folder, in.DeviceID)
 	case "request":
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
-		err = d.requestPeerSSH(id, folder, in.DeviceID, "", false)
-		result = map[string]string{"status": "requested"}
+		var status string
+		status, err = d.requestPeerSSH(r.Context(), id, folder, in.DeviceID, "", false)
+		result = map[string]string{"status": status}
 	default:
 		result, err = d.checkPeerSSH(r.Context(), id, folder, in.DeviceID)
 	}
 	if err != nil {
-		writeAgentJSON(w, http.StatusConflict, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+		writeAgentRefusal(w, http.StatusConflict, "project_operation_rejected", agentMessage(err))
 		return
 	}
 	writeAgentJSON(w, http.StatusOK, result)
@@ -98,7 +100,7 @@ func (d *Desktop) agentFolderDesktopPeers(w http.ResponseWriter, r *http.Request
 	}
 	app, peers, err := d.lockDirectProject(ws.entry.ID, ws.folder.ID)
 	if err != nil {
-		writeAgentJSON(w, http.StatusConflict, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+		writeAgentRefusal(w, http.StatusConflict, "project_operation_rejected", agentMessage(err))
 		return
 	}
 	app.mu.Unlock()
@@ -129,9 +131,9 @@ func (d *Desktop) agentFolderDesktop(w http.ResponseWriter, r *http.Request) {
 	if in.IfReady || in.MinResources != nil {
 		target.ReadyFolderID = ws.folder.ID
 	}
-	window, err := d.launchPeerDesktop(r.Context(), ws.entry.ID, ws.folder.ID, target, "paired-stream")
+	window, err := d.openPairedDesktop(r.Context(), ws.entry.ID, ws.folder.ID, target)
 	if err != nil {
-		writeAgentJSON(w, http.StatusConflict, map[string]string{"error": "project_operation_rejected", "message": err.Error()})
+		writeAgentRefusal(w, http.StatusConflict, "project_operation_rejected", agentMessage(err))
 		return
 	}
 	writeAgentJSON(w, http.StatusOK, window)

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 )
 
@@ -27,6 +30,10 @@ func newActivityJournal(directory, projectID string) activityJournal {
 		cursorPath:  filepath.Join(profile, "activity-cursor.json"),
 		pendingPath: filepath.Join(profile, "activity-pending.json"),
 	}
+}
+
+func activityBatchFile(deviceID string, position int64) string {
+	return fmt.Sprintf("activity-%s-%020d.json", deviceID, position)
 }
 
 // Keep the exact batch locally until both the shared report and its local
@@ -49,13 +56,8 @@ func (j activityJournal) commit(p activityPublication) error {
 }
 
 func (j activityJournal) publish(p activityPublication) error {
-	name := fmt.Sprintf("activity-%s-%020d.json", p.Batch.DeviceID, p.Start)
+	name := activityBatchFile(p.Batch.DeviceID, p.Start)
 	batch := activityBatch{ProjectContributor: p.Batch, deviceSignature: deviceSignature{p.Certificate, p.Signature}}
-	// An upgrade may resume a batch assembled under older privacy rules.
-	// Authenticate the original before filtering and re-signing any remainder.
-	if _, acceptable := batch.verify(j.projectID, name); !acceptable {
-		return errors.New("pending activity signature is invalid")
-	}
 	files := slices.DeleteFunc(batch.Files, func(file ActivityFile) bool { return !file.valid(j.projectID) })
 	if len(files) == 0 {
 		return nil
@@ -78,30 +80,46 @@ func (j activityJournal) publish(p activityPublication) error {
 	return manifest.Write(filepath.Join(j.directory, name), batch)
 }
 
-func (j activityJournal) resume() (bool, error) {
-	pending, err := os.Open(j.pendingPath)
+// resume finishes an interrupted publication. Drop a record that cannot be used
+// again: the cursor moves last, so its events are still ahead in the log.
+func (j activityJournal) resume(deviceID string) error {
+	data, err := atomicfile.ReadRegular(j.pendingPath, activityBatchLimit)
 	if os.IsNotExist(err) {
-		return false, nil
+		return nil
 	}
-	if err != nil {
-		return false, err
+	if err != nil && !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, atomicfile.ErrTooLarge) {
+		return err
 	}
 	var p activityPublication
-	err = json.NewDecoder(io.LimitReader(pending, activityBatchLimit)).Decode(&p)
-	pending.Close()
-	if err != nil {
-		return true, err
+	if json.Unmarshal(data, &p) != nil || !p.usable(j.projectID, deviceID) {
+		log.Printf("file activity of project %s: dropped a damaged unfinished report", j.projectID)
+		return os.Remove(j.pendingPath)
 	}
-	if !deviceIDPattern.MatchString(p.Batch.DeviceID) || p.Start < 0 || p.Next.Offset <= p.Start {
-		return true, errors.New("파일 활동 로그의 위치를 확인할 수 없습니다")
-	}
-	return true, j.commit(p)
+	return j.commit(p)
 }
 
-func (j activityJournal) loadCursor(started time.Time) (activityCursor, error) {
-	var cursor activityCursor
-	if _, err := manifest.Read(j.cursorPath, &cursor); err != nil {
+// An upgrade may resume a batch assembled under older privacy rules.
+// Authenticate the original before publish filters and re-signs any remainder.
+func (p activityPublication) usable(projectID, deviceID string) bool {
+	batch := activityBatch{ProjectContributor: p.Batch, deviceSignature: deviceSignature{p.Certificate, p.Signature}}
+	_, acceptable := batch.verify(projectID, activityBatchFile(deviceID, p.Start))
+	return acceptable && p.Batch.DeviceID == deviceID && p.Start >= 0 && p.Next.position() > p.Start
+}
+
+// loadCursor returns the place to continue from. The cursor and the log are
+// private bookkeeping that may be deleted or damaged. Continue at the end then:
+// this misses a few events, but going back would report old edits as new ones.
+func (j activityJournal) loadCursor(size int64) (activityCursor, error) {
+	cursor, found, err := manifest.ReadIntact[activityCursor](j.cursorPath)
+	if err != nil {
 		return cursor, err
+	}
+	usable := found && cursor.Offset >= 0 && cursor.Offset <= size && cursor.position() >= 0
+	if !usable {
+		if size > 0 {
+			log.Printf("file activity of project %s: lost the position in the log and continue at its end", j.projectID)
+		}
+		cursor.restart(size)
 	}
 	if cursor.Scanned == nil {
 		cursor.Scanned = make(map[string]bool)
@@ -109,23 +127,23 @@ func (j activityJournal) loadCursor(started time.Time) (activityCursor, error) {
 	if cursor.Sequences == nil {
 		cursor.Sequences = make(map[string]int64)
 	}
-	if cursor.HistoryStart.IsZero() {
-		cursor.HistoryStart = started
-		return cursor, manifest.Write(j.cursorPath, cursor)
+	if usable && !cursor.HistoryStart.IsZero() {
+		return cursor, nil
 	}
-	return cursor, nil
+	if cursor.HistoryStart.IsZero() {
+		cursor.HistoryStart = time.Now()
+	}
+	return cursor, manifest.Write(j.cursorPath, cursor)
 }
 
+// publishActivity continues after a large transfer until it has caught up, but
+// leaves most of the time between two refreshes to everything else.
 func (session *syncSession) publishActivity() error {
 	if !deviceIDPattern.MatchString(session.deviceID) {
 		return nil
 	}
 	journal := newActivityJournal(session.manifestDir, session.projectID)
-	if resumed, err := journal.resume(); err != nil || resumed {
-		return err
-	}
-	cursor, err := journal.loadCursor(session.activityStarted)
-	if err != nil {
+	if err := journal.resume(session.deviceID); err != nil {
 		return err
 	}
 	audit, err := os.Open(filepath.Join(filepath.Dir(session.manifestDir), activityAuditFile))
@@ -137,38 +155,57 @@ func (session *syncSession) publishActivity() error {
 	if err != nil {
 		return err
 	}
-	if cursor.Offset < 0 || cursor.Offset > info.Size() {
-		return errors.New("파일 활동 로그의 위치를 확인할 수 없습니다")
-	}
-	defer func() {
-		if cursor.Offset == info.Size() {
-			session.seedActivityBaselines(cursor.Scanned)
-		}
-	}()
-	if cursor.Offset == info.Size() {
-		return nil
-	}
-	if _, err := audit.Seek(cursor.Offset, io.SeekStart); err != nil {
+	cursor, err := journal.loadCursor(info.Size())
+	if err != nil {
 		return err
 	}
-	start := cursor.Offset
-	scan := activityScan{session: session, cursor: &cursor}
+	for until := time.Now().Add(500 * time.Millisecond); cursor.Offset < info.Size() && time.Now().Before(until); {
+		start := cursor.Offset
+		if err := session.publishBatch(journal, &cursor, io.NewSectionReader(audit, start, info.Size()-start)); err != nil {
+			return err
+		}
+		if cursor.Offset == start {
+			return nil // The last line is still being written.
+		}
+	}
+	if cursor.Offset == info.Size() {
+		session.seedActivityBaselines(cursor.Scanned)
+	}
+	return nil
+}
+
+func (session *syncSession) publishBatch(journal activityJournal, cursor *activityCursor, audit io.Reader) error {
+	start := cursor.position()
+	scan := activityScan{session: session, cursor: cursor}
 	if err := scan.read(audit); err != nil {
 		return err
 	}
-	if len(scan.files) == 0 {
-		if cursor.Offset == start {
-			return nil
-		}
+	// A power cut can bring back an older cursor. Never replace a batch that
+	// was already published from the same place.
+	_, err := os.Lstat(filepath.Join(session.manifestDir, activityBatchFile(session.deviceID, start)))
+	if len(scan.files) == 0 || err == nil {
 		return manifest.Write(journal.cursorPath, cursor)
 	}
 	batch := ProjectContributor{DeviceID: session.deviceID, Files: scan.files}
 	if session.deviceName != nil {
 		batch.Name = session.deviceName()
 	}
-	publication := activityPublication{Start: start, Next: cursor, Batch: batch}
+	publication := activityPublication{Start: start, Next: *cursor, Batch: batch}
 	if err := manifest.Write(journal.pendingPath, publication); err != nil {
 		return err
 	}
 	return journal.commit(publication)
+}
+
+// updateActivity keeps the history up to date. Files sync without it, so a
+// problem goes to the log and does not mark the project as failed.
+func (session *syncSession) updateActivity(indexes *activityIndexes) {
+	problem := ""
+	if err := errors.Join(session.publishActivity(), session.cleanActivity(indexes)); err != nil {
+		problem = err.Error()
+	}
+	if problem != "" && problem != session.activityProblem {
+		log.Printf("file activity of project %s: %s", session.projectID, problem)
+	}
+	session.activityProblem = problem
 }

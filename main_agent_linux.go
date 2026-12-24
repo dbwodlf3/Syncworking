@@ -16,9 +16,6 @@ import (
 )
 
 func main() {
-	if runSubcommand() {
-		return
-	}
 	home, _ := os.UserHomeDir()
 	stateHome := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(stateHome) && filepath.IsAbs(home) {
@@ -28,11 +25,14 @@ func main() {
 	version := flag.Bool("version", false, "print the agent version and exit")
 	flag.StringVar(&options.StateDir, "state-dir", filepath.Join(stateHome, "syncworking-agent"), "persistent, private directory for this agent's identity and project")
 	flag.StringVar(&options.Workspace, "workspace", filepath.Join(home, "Syncworking"), "directory for received project folders")
-	flag.StringVar(&options.InviteFile, "invite-file", "", "file containing this agent's first-use Manager connection code")
+	flag.StringVar(&options.InviteFile, "invite-file", "", "file containing a Manager connection code, for the first start, to move to another Manager or to return to one that revoked this agent")
 	flag.StringVar(&options.Name, "name", "", "device name shown to the Manager (defaults to the hostname)")
 	flag.StringVar(&options.Syncthing, "syncthing", "", "Syncthing 2.x executable (defaults to bundled executable or PATH)")
 	flag.IntVar(&options.SyncPort, "sync-port", 22001, "stable IPv4 TCP sync port for this agent")
 	flag.IntVar(&options.APIPort, "api-port", -1, "loopback TCP port for the local agent API (automatic by default, 0 disables it)")
+	if runSubcommand() {
+		return
+	}
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()

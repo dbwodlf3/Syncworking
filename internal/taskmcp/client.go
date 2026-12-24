@@ -2,8 +2,10 @@ package taskmcp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,89 +13,108 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
 
-type connection struct {
-	client              *http.Client
-	base                string
-	workspace           string
-	token               string
-	folderPath          string
-	expectedFolder      string
-	folderInbox         bool
-	folderConflicts     bool
-	folderPeerDesktop   bool
-	folderPeerSSH       bool
-	folderPeerSecret    bool
-	clientName, contact string
+// localAPI reaches the Syncworking instance that owns a state directory. Its
+// port, certificate and token are read for every call, so a connection that
+// stays open also finds an instance that starts or restarts later.
+type localAPI struct {
+	state     string
+	port      int // given by -api-port, otherwise the recorded port applies
+	tokenFile string
+
+	mu     sync.Mutex
+	client *http.Client
+	roots  *x509.CertPool
 }
 
-func newConnection(port int, token string, config *tls.Config) *connection {
-	transport := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		TLSClientConfig:     config,
-		TLSHandshakeTimeout: 5 * time.Second,
+func newLocalAPI(state, portFlag, tokenFile string) (*localAPI, error) {
+	if state == "" {
+		var err error
+		if state, err = agentapi.DefaultState(); err != nil {
+			return nil, err
+		}
 	}
-	return &connection{
-		client: &http.Client{
-			Transport: transport,
+	if !filepath.IsAbs(state) {
+		return nil, errors.New("the state directory must be absolute")
+	}
+	api := &localAPI{state: state, tokenFile: tokenFile}
+	if portFlag != "" {
+		var err error
+		if api.port, err = strconv.Atoi(portFlag); err != nil || api.port < 1 || api.port > 65535 {
+			return nil, errors.New("-api-port must be a port number from 1 to 65535")
+		}
+	}
+	return api, nil
+}
+
+func (a *localAPI) token() (string, error) {
+	return agentapi.ReadToken(a.state, a.tokenFile)
+}
+
+func (a *localAPI) open() (*http.Client, int, error) {
+	port := a.port
+	if port == 0 {
+		var err error
+		if port, err = agentapi.Port(a.state); err != nil {
+			return nil, 0, err
+		}
+	}
+	config, err := agentapi.ClientTLS(a.state)
+	if err != nil {
+		return nil, 0, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.client == nil || !a.roots.Equal(config.RootCAs) {
+		a.roots = config.RootCAs
+		a.client = &http.Client{
+			Transport: &http.Transport{
+				DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+				TLSClientConfig:     config,
+				TLSHandshakeTimeout: 5 * time.Second,
+			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
-		},
-		base:  "https://127.0.0.1:" + strconv.Itoa(port) + "/api/v1",
-		token: token,
+		}
+	}
+	return a.client, port, nil
+}
+
+func (a *localAPI) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.client != nil {
+		a.client.CloseIdleConnections()
 	}
 }
 
-func (c *connection) bind(ctx context.Context) error {
-	var target struct {
-		ProjectID         string `json:"project_id"`
-		FolderID          string `json:"folder_id"`
-		FolderInbox       bool   `json:"folder_inbox"`
-		FolderConflicts   bool   `json:"folder_conflicts"`
-		FolderPeerDesktop bool   `json:"folder_peer_desktop"`
-		FolderPeerSSH     bool   `json:"folder_peer_ssh"`
-		FolderPeerSecret  bool   `json:"folder_peer_secret"`
+// errNotRunning also covers an instance that has never run with this state
+// directory and a port that another program has taken in the meantime.
+var errNotRunning = errors.New("Syncworking is not running on this PC. Start it and retry.")
+
+func (a *localAPI) do(ctx context.Context, method, path string, query url.Values, header map[string]string, body, result any) error {
+	client, port, err := a.open()
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w Its state directory has no local API credentials yet.", errNotRunning)
 	}
-	if err := c.request(ctx, "GET", "/workspace", "", "", nil, &target); err != nil {
+	if err != nil {
 		return err
 	}
-	if !projects.ValidEntryID(target.ProjectID) || !projects.ValidFolderID(target.ProjectID[:32], target.FolderID) {
-		return errors.New("the local API returned an invalid shared folder")
-	}
-	if c.expectedFolder != "" && c.expectedFolder != target.FolderID {
-		return errFolderInactive
-	}
-	c.folderPath = "/projects/" + target.ProjectID + "/folders/" + target.FolderID
-	c.folderInbox = target.FolderInbox
-	c.folderConflicts = target.FolderConflicts
-	c.folderPeerDesktop = target.FolderPeerDesktop
-	c.folderPeerSSH = target.FolderPeerSSH
-	c.folderPeerSecret = target.FolderPeerSecret
-	return nil
-}
-
-func (c *connection) request(ctx context.Context, method, path, status, key string, body, result any) error {
-	// Resolve the client's local working directory on each call so a moved
-	// link is checked against the folder bound at startup.
-	workspace, err := filepath.EvalSymlinks(c.workspace)
+	token, err := a.token()
 	if err != nil {
-		return errors.New("cannot resolve this agent's local working directory")
+		return err
 	}
-	query := url.Values{"workspace": {workspace}}
-	if status != "" {
-		query.Set("status", status)
-	}
-	return c.do(ctx, method, path, query, key, body, result)
-}
-
-func (c *connection) do(ctx context.Context, method, path string, query url.Values, key string, body, result any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -102,33 +123,28 @@ func (c *connection) do(ctx context.Context, method, path string, query url.Valu
 		}
 		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, "https://127.0.0.1:"+strconv.Itoa(port)+"/api/v1"+path, reader)
 	if err != nil {
 		return err
 	}
 	req.URL.RawQuery = query.Encode()
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	for name, value := range header {
+		req.Header.Set(name, value)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if path == "/workspace" && c.contact != "" {
-		req.Header.Set("X-Syncworking-Folder", c.expectedFolder)
-		req.Header.Set("X-Syncworking-Client", c.clientName)
-		req.Header.Set("X-Syncworking-Contact", c.contact)
-	}
-	if key != "" {
-		req.Header.Set("X-Syncworking-Task-Key", key)
-	}
-	resp, err := c.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		var verification *tls.CertificateVerificationError
 		if errors.As(err, &verification) {
-			return errors.New("local API certificate verification failed; check that the port and state directory belong to the same Syncworking instance")
+			return fmt.Errorf("%w Another program answers on its port %d.", errNotRunning, port)
 		}
-		return errors.New("cannot reach Syncworking on this computer; check that its local API is running on the configured port")
+		return errNotRunning
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -139,52 +155,128 @@ func (c *connection) do(ctx context.Context, method, path string, query url.Valu
 	return decoder.Decode(result)
 }
 
-var errTaskNotFound = errors.New("this task has not been registered in this folder")
-var errFolderInactive = errors.New("this folder is no longer registered for this connection")
+// apiError carries the reason that the local API gives for a refusal.
+type apiError struct{ code, message string }
+
+func (err apiError) Error() string { return err.message }
+
+func (err apiError) Is(target error) bool {
+	other, ok := target.(apiError)
+	return ok && other.code == err.code
+}
+
+var (
+	errTaskNotFound   = apiError{code: "task_not_found"}
+	errUnknownRequest = apiError{code: "http_404"}
+	errFolderInactive = apiError{"workspace_not_shared", "this folder is no longer registered for this connection"}
+)
 
 func responseError(resp *http.Response) error {
 	var problem struct{ Error, Message string }
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem)
-	switch problem.Error {
-	case "handoff_rejected", "project_operation_rejected", "task_question_rejected":
-		return errors.New(problem.Message)
-	case "handoff_store_unavailable", "invalid_handoff_body":
-		return fmt.Errorf("Syncworking could not process this handoff (%s)", problem.Error)
-	case "workspace_not_shared":
-		return errFolderInactive
-	case "ambiguous_workspace":
-		return errors.New("this workspace belongs to more than one registered folder")
-	case "invalid_workspace_paths":
-		return errors.New("use relative paths inside the shared folder, totaling up to 1024 UTF-8 bytes in the recorded scope. Use directory names or . for the whole working directory")
-	case "conflicts_not_ready":
-		return errors.New("this folder is waiting for a conflict scan; retry the conflict lookup shortly")
-	case "conflict_pair_unavailable":
-		return errors.New("the listed conflict pair is unavailable; refresh the conflict list for this connection")
-	case "invalid_task_key":
-		return errors.New("supply the private task key as 32 lowercase hex characters")
-	case "task_not_found":
-		return errTaskNotFound
-	case "task_owned_by_another_agent", "task_owned_by_another_device":
-		return errors.New("this task key cannot edit a task in this folder on this device")
-	case "task_changed":
-		return errors.New("the task was updated or completed; list tasks to check its latest revision")
-	case "task_id_in_use":
-		return errors.New("this task key already belongs to a different assignment")
-	case "invalid_task":
-		return errors.New("supply a contributor label and a single-line task title of 1 to 100 characters each")
-	case "invalid_update":
-		return errors.New("supply a positive revision and a report of 1 to 2048 UTF-8 bytes")
-	case "invalid_status":
-		return fmt.Errorf("Syncworking rejected the tool arguments (%s)", problem.Error)
-	case "unauthorized":
-		return errors.New("the local token was rejected; check the state directory and restart the MCP connection")
-	case "management_token_required":
-		return errors.New("this operation requires the project management credential")
-	case "activity_busy", "activity_query_interrupted":
-		return errors.New("the project activity index is busy; retry the same request shortly")
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&problem)
+	switch {
+	case problem.Message != "":
+	case problem.Error != "":
+		problem.Message = fmt.Sprintf("Syncworking returned HTTP %d (%s)", resp.StatusCode, problem.Error)
+	default:
+		problem.Message = fmt.Sprintf("Syncworking returned HTTP %d", resp.StatusCode)
 	}
-	if problem.Error != "" {
-		return fmt.Errorf("Syncworking returned HTTP %d (%s)", resp.StatusCode, problem.Error)
+	return apiError{cmp.Or(problem.Error, "http_"+strconv.Itoa(resp.StatusCode)), problem.Message}
+}
+
+// folderBinding is the shared folder that contains a client's working directory.
+type folderBinding struct {
+	ProjectID   string `json:"project_id"`
+	FolderID    string `json:"folder_id"`
+	PeerDesktop bool   `json:"folder_peer_desktop"`
+	PeerSSH     bool   `json:"folder_peer_ssh"`
+	PeerSecret  bool   `json:"folder_peer_secret"`
+	PeerRun     bool   `json:"folder_peer_run"`
+}
+
+func (f *folderBinding) path() string {
+	return "/projects/" + f.ProjectID + "/folders/" + f.FolderID
+}
+
+// connection serves one working directory on this PC.
+type connection struct {
+	api            *localAPI
+	workspace      string
+	expectedFolder string
+	clientName     string
+
+	mu      sync.Mutex
+	contact string // the component that this client has proved to run
+	folder  *folderBinding
+	seen    []seenInbox
+	offers  workerOffers
+}
+
+// bind finds the shared folder once. Every request names that folder, so a
+// directory that is moved or registered again cannot redirect an open connection.
+func (c *connection) bind(ctx context.Context) (*folderBinding, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.folder == nil {
+		folder, err := c.lookup(ctx, c.contact)
+		if err != nil {
+			return nil, err
+		}
+		c.folder = folder
 	}
-	return fmt.Errorf("Syncworking returned HTTP %d; check that the local instance supports this operation", resp.StatusCode)
+	return c.folder, nil
+}
+
+// lookup also tells the window which components of a client have been seen.
+func (c *connection) lookup(ctx context.Context, contact string) (*folderBinding, error) {
+	var header map[string]string
+	if contact != "" {
+		header = map[string]string{
+			"X-Syncworking-Folder":  c.expectedFolder,
+			"X-Syncworking-Client":  c.clientName,
+			"X-Syncworking-Contact": contact,
+		}
+	}
+	var folder folderBinding
+	if err := c.inWorkspace(ctx, "GET", "/workspace", nil, header, nil, &folder); err != nil {
+		return nil, err
+	}
+	if !projects.ValidEntryID(folder.ProjectID) || !projects.ValidFolderID(folder.ProjectID[:32], folder.FolderID) {
+		return nil, errors.New("the local API returned an invalid shared folder")
+	}
+	if c.expectedFolder != "" && c.expectedFolder != folder.FolderID {
+		return nil, errFolderInactive
+	}
+	return &folder, nil
+}
+
+// request calls a route of the bound folder. The filter is an encoded query.
+func (c *connection) request(ctx context.Context, method, path, filter, key string, body, result any) error {
+	folder, err := c.bind(ctx)
+	if err != nil {
+		return err
+	}
+	query, err := url.ParseQuery(filter)
+	if err != nil {
+		return err
+	}
+	var header map[string]string
+	if key != "" {
+		header = map[string]string{"X-Syncworking-Task-Key": key}
+	}
+	return c.inWorkspace(ctx, method, folder.path()+path, query, header, body, result)
+}
+
+func (c *connection) inWorkspace(ctx context.Context, method, path string, query url.Values, header map[string]string, body, result any) error {
+	// Resolve the client's local working directory on each call so a moved
+	// link is checked against the folder found first.
+	workspace, err := realpath.ResolveKeepingDrive(c.workspace)
+	if err != nil {
+		return errors.New("cannot resolve this agent's local working directory")
+	}
+	if query == nil {
+		query = url.Values{}
+	}
+	query.Set("workspace", workspace)
+	return c.api.do(ctx, method, path, query, header, body, result)
 }

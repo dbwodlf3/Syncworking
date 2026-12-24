@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestTaskReportingHooks(t *testing.T) {
+	t.Setenv("AI_AGENT", "") // Claude Code may run this test.
 	for _, client := range []string{"codex", "claude"} {
 		t.Run(client, func(t *testing.T) {
 			d := &Desktop{root: t.TempDir(), library: t.TempDir()}
@@ -170,6 +172,99 @@ func TestUnconfirmedTaskRecovery(t *testing.T) {
 	rows, err = d.ProjectTasks(entry.ID)
 	if err != nil || len(rows) != 1 || rows[0].Status != "completed" || rows[0].Revision != 3 || rows[0].CanComplete {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestRepeatedReportIsNews(t *testing.T) {
+	task := AgentTask{UpdatedAt: time.Now().Add(-25 * time.Hour), taskUpdate: taskUpdate{Revision: 4, Status: "working", Note: "Migration still running"}}
+	again := task.taskUpdate
+	if changed, err := task.applyUpdate(again); err != nil || !changed || task.Revision != 5 || task.report(time.Now()).NeedsConfirmation {
+		t.Fatal("an equal daily report did not confirm the work", changed, err, task.Revision)
+	}
+	if changed, err := task.applyUpdate(again); err != nil || changed {
+		t.Fatal("a repeated request was recorded twice", changed, err)
+	}
+	if _, err := task.applyUpdate(taskUpdate{Revision: 4, Status: "working", Note: "Another note"}); !errors.Is(err, errTaskChanged) {
+		t.Fatal("a stale report replaced a newer one", err)
+	}
+	for i, revision := range []uint64{5, 5, 6} {
+		if changed, err := task.applyUpdate(taskUpdate{Revision: revision, Status: "completed", Note: "Migrated"}); err != nil || changed != (i == 0) {
+			t.Fatal("completion is not repeatable", revision, changed, err)
+		}
+	}
+}
+
+// The task hook names no assignment. Its report ends without any question.
+func TestPlaceholderEndsWithItsTurn(t *testing.T) {
+	d := &Desktop{root: t.TempDir(), library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Placeholders")
+	folder := entry.Project.Folders[0]
+	ws, problem := d.resolveTaskWorkspace(folder.Path)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	start := taskAssignment{taskStart: taskStart{"Codex", "Work in shared folder", "."}, FolderID: folder.ID, Provisional: true}
+	path := func(id string) string { return filepath.Join(d.projectManifestDir(entry), "task-"+id+".json") }
+	register := func(id string, change func(*AgentTask)) {
+		t.Helper()
+		task, _, code := d.changeTask(entry, ws, id, start, taskUpdate{})
+		if code == "" {
+			task, _, code = d.changeTask(entry, ws, id, taskAssignment{}, taskUpdate{Revision: 1})
+		}
+		if code != "" || !task.AwaitingReport {
+			t.Fatal(code)
+		}
+		change(&task)
+		if err := manifest.Write(path(id), task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-31 * time.Minute).UTC()
+	ended, recent, described, lost := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32), strings.Repeat("d", 32)
+	register(ended, func(t *AgentTask) { t.TurnEndedAt = &past })
+	register(recent, func(*AgentTask) {})
+	register(described, func(t *AgentTask) { t.TurnEndedAt, t.Note = &past, "Found the cause" })
+	register(lost, func(t *AgentTask) {
+		t.AwaitingReport, t.TurnEndedAt, t.UpdatedAt = false, nil, time.Now().Add(-25*time.Hour).UTC()
+	})
+	peer := &Desktop{root: t.TempDir(), library: d.library}
+	if err := os.CopyFS(peer.projectManifestDir(entry), os.DirFS(d.projectManifestDir(entry))); err != nil {
+		t.Fatal(err)
+	}
+	if work, err := (&folderReceiver{desktop: peer}).completionWork(t.Context(), entry); err != nil || len(work) != 0 {
+		t.Fatal("another PC handles these reports", len(work), err)
+	}
+	work, err := (&folderReceiver{desktop: d}).completionWork(t.Context(), entry)
+	if err != nil || len(work) != 3 {
+		t.Fatal(len(work), err)
+	}
+	for _, item := range work {
+		if err := item.run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := d.ProjectTasks(entry.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	for _, row := range rows {
+		checked := row.ID == described
+		if (!checked && row.ID != recent) || row.NeedsConfirmation != checked || (len(row.Questions) == 1) != checked {
+			t.Fatal("a placeholder asks for attention or stays", row)
+		}
+	}
+}
+
+// Other PCs put the work of a Linux agent under its device, which they find by the
+// name that its engine publishes.
+func TestLinuxAgentReportsUnderItsDeviceName(t *testing.T) {
+	engine := &syncEngine{deviceName: func() string { return "buildhost-22001" }}
+	d := &Desktop{root: t.TempDir(), library: t.TempDir(), supervisedGuest: &App{engine: engine}}
+	entry := registerAgentProject(t, d, "Names")
+	var task AgentTask
+	taskRequest(t, d, "PUT", "/api/v1/projects/"+entry.ID+"/tasks/"+strings.Repeat("d", 32), taskStart{"Editor", "Compare the names", "."}, 201, &task)
+	if published := engine.localDeviceName(); published != "buildhost-22001" || task.Device != published {
+		t.Fatalf("reports as %q, but is listed as %q", task.Device, published)
 	}
 }
 

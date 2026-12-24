@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -42,23 +43,42 @@ func artifactPath(name string) bool {
 	return true
 }
 
+func hasPrivatePart(name string) bool {
+	return slices.ContainsFunc(strings.Split(name, "/"), projects.IsPrivateName)
+}
+
+// artifactPaths refuses files that would never arrive. The other PC would wait
+// for them without an end.
 func (s *Session) artifactPaths(inputs, outputs []string) ([]string, []string, error) {
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer root.Close()
-	seen := map[string]bool{}
+	rules, _, err := atomicfile.ReadRegularAt(root, ".stignore", 4<<20)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
+	}
 	normalize := func(paths []string) ([]string, error) {
 		result := make([]string, 0, len(paths))
-		for _, name := range paths {
-			if !artifactPath(name) {
+		seen := map[string]bool{}
+		for _, given := range paths {
+			path := filepath.Join(s.relative, filepath.FromSlash(given))
+			name := filepath.ToSlash(path)
+			switch rule := projects.ExcludingRule(string(rules), name); {
+			case !fs.ValidPath(given):
+			case hasPrivatePart(filepath.ToSlash(s.relative)):
+				return nil, invalid("the files of this working directory stay on this PC; merge or copy your changes into the shared folder and send the request from there")
+			case hasPrivatePart(given):
+				return nil, invalid(given + " stays on this PC, because its name is reserved for credentials or local state")
+			case rule != "":
+				return nil, invalid(fmt.Sprintf("%s stays on this PC, because the rule %s in the .stignore of the shared folder excludes it; use a path that is shared", given, rule))
+			}
+			if !artifactPath(given) || !artifactPath(name) || !projects.ValidPlannedPath(root, path) {
 				return nil, invalid("use portable relative artifact paths inside the shared folder")
 			}
-			path := filepath.Join(s.relative, filepath.FromSlash(name))
-			name = filepath.ToSlash(path)
-			if !artifactPath(name) || seen[strings.ToLower(name)] || !projects.ValidPlannedPath(root, path) {
-				return nil, invalid("artifact paths must be distinct files within the shared folder")
+			if seen[strings.ToLower(name)] {
+				return nil, invalid(given + " is listed twice")
 			}
 			seen[strings.ToLower(name)] = true
 			result = append(result, name)
@@ -74,12 +94,10 @@ func (s *Session) artifactPaths(inputs, outputs []string) ([]string, []string, e
 	return in, out, err
 }
 
+var errDifferentSize = fmt.Errorf("%w: the file has another size", fs.ErrInvalid)
+
 // Hash only ordinary files in the opened share. The descriptor and path must
 // still identify the same version when the read finishes.
-func fingerprint(ctx context.Context, root *os.Root, name string, buffer []byte) (File, error) {
-	return readFingerprint(ctx, root, name, buffer, nil, nil)
-}
-
 func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []byte, copyTo io.Writer, expected *File) (File, error) {
 	if !artifactPath(name) {
 		return File{}, fs.ErrInvalid
@@ -90,7 +108,7 @@ func readFingerprint(ctx context.Context, root *os.Root, name string, buffer []b
 	}
 	defer f.Close()
 	if expected != nil && before.Size() != expected.Bytes {
-		return File{}, fs.ErrInvalid
+		return File{}, errDifferentSize
 	}
 	source := io.LimitReader(f, before.Size())
 	hash := sha256.New()
@@ -130,13 +148,34 @@ func (s *Session) snapshotFiles(ctx context.Context, names []string) ([]File, er
 	files := make([]File, 0, len(names))
 	buf := make([]byte, 256<<10)
 	for _, name := range names {
-		file, err := fingerprint(ctx, root, name, buf)
+		file, err := readFingerprint(ctx, root, name, buf, nil, nil)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			return nil, invalid("a stable, readable regular file is required at " + name)
 		}
 		files = append(files, file)
 	}
 	return files, nil
+}
+
+// stillPublished compares the published files with a program's own result.
+// Another program can hold a file for a moment.
+func (s *Session) stillPublished(ctx context.Context, result []File) error {
+	check, err := s.verifyFiles(ctx, result)
+	if err != nil {
+		return err
+	}
+	for _, file := range check.Files {
+		switch file.State {
+		case "pending", "different":
+			return errPublishedResult
+		case "unreadable":
+			err = errResultUnreadable
+		}
+	}
+	return err
 }
 
 func (s *Session) verifyFiles(ctx context.Context, expected []File) (*Verification, error) {
@@ -148,7 +187,7 @@ func (s *Session) verifyFiles(ctx context.Context, expected []File) (*Verificati
 	check := &Verification{AllReady: true, Files: make([]FileState, 0, len(expected))}
 	buf := make([]byte, 256<<10)
 	for _, file := range expected {
-		local, err := fingerprint(ctx, root, file.Path, buf)
+		local, err := readFingerprint(ctx, root, file.Path, buf, nil, &file)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -156,15 +195,40 @@ func (s *Session) verifyFiles(ctx context.Context, expected []File) (*Verificati
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			state = "pending"
+		case errors.Is(err, errDifferentSize), err == nil && local != file:
+			state = "different"
 		case err != nil:
 			state = "unreadable"
-		case local != file:
-			state = "different"
 		}
 		check.Files = append(check.Files, FileState{Path: file.Path, State: state})
 		check.AllReady = check.AllReady && state == "ready"
 	}
 	return check, nil
+}
+
+// arrived tells whether this PC has exactly the expected files of a handoff.
+// The receiver asks on every pass, so it looks at the sizes first and reads
+// the same versions of the files only once.
+func (s *Session) arrived(ctx context.Context, id string, expected []File) (bool, error) {
+	versions := make([]fileVersion, 0, len(expected))
+	for _, file := range expected {
+		info, err := os.Lstat(filepath.Join(s.root, filepath.FromSlash(file.Path)))
+		if err != nil || info.Size() != file.Bytes {
+			return false, nil
+		}
+		versions = append(versions, versionOf(info))
+	}
+	if same, known := s.cache().knownComparison(id, expected, versions); known {
+		return same, nil
+	}
+	check, err := s.verifyFiles(ctx, expected)
+	if err != nil {
+		return false, err
+	}
+	if check.AllReady || slices.ContainsFunc(check.Files, func(f FileState) bool { return f.State == "different" }) {
+		s.cache().rememberComparison(id, comparison{expected, versions, check.AllReady})
+	}
+	return check.AllReady, nil
 }
 
 func validArtifactManifest(files []File) bool {
@@ -190,6 +254,7 @@ func (s *Session) Lookup(ctx context.Context, in Lookup) (Detail, error) {
 	if err != nil {
 		return detail, err
 	}
+	detail.State = detail.summary().State
 	switch in.Verify {
 	case "":
 	case "inputs":

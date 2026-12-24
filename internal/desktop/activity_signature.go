@@ -12,7 +12,9 @@ import (
 	"crypto/x509"
 	"encoding/base32"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -73,6 +75,17 @@ func activityDeviceID(cert []byte) string {
 		groups = append(groups, block[:7], block[7:]+string(alphabet[(32-sum%32)%32]))
 	}
 	return strings.Join(groups, "-")
+}
+
+// profileDeviceID lets the page tell what came from this PC while its engine is
+// stopped. A project that never ran has no ID yet.
+func profileDeviceID(profile string) string {
+	data, _ := os.ReadFile(filepath.Join(profile, "cert.pem"))
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return ""
+	}
+	return activityDeviceID(block.Bytes)
 }
 
 func (b *activityBatch) signingBytes(project, filename string) ([]byte, error) {

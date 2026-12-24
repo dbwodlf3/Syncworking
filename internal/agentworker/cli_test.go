@@ -1,13 +1,18 @@
 package agentworker
 
 import (
+	"cmp"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // Exercise actual argv, stdio and process lifetimes without using either
@@ -30,6 +35,7 @@ func TestMain(m *testing.M) {
 		args := os.Args[1:]
 		data, _ := io.ReadAll(os.Stdin)
 		wd, _ := os.Getwd()
+		reply := cmp.Or(os.Getenv("SYNCWORKING_FIXTURE_REPLY"), "review reply") + "\n"
 		if !strings.HasPrefix(filepath.Base(wd), "syncworking-review-") || !strings.Contains(string(data), "fixture peer text") || strings.Contains(strings.Join(args, " "), "fixture peer text") {
 			os.Exit(2)
 		}
@@ -39,13 +45,13 @@ func TestMain(m *testing.M) {
 			if i < 0 || args[i+1] != "" || !slices.Contains(args, "--strict-mcp-config") {
 				os.Exit(3)
 			}
-			os.Stdout.WriteString("review reply\n")
+			os.Stdout.WriteString(reply)
 		case "codex":
 			i := slices.Index(args, "--output-last-message")
 			if i < 0 || !slices.Contains(args, "read-only") || !slices.Contains(args, "--ignore-user-config") {
 				os.Exit(3)
 			}
-			if err := os.WriteFile(args[i+1], []byte("review reply\n"), 0600); err != nil {
+			if err := os.WriteFile(args[i+1], []byte(reply), 0600); err != nil {
 				os.Exit(4)
 			}
 		}
@@ -65,7 +71,7 @@ func TestLoginUsesNativeStatusOnly(t *testing.T) {
 		t.Setenv("SYNCWORKING_FIXTURE_CLIENT", name)
 		for exit, want := range map[string]string{"0": "signed-in", "1": "signed-out", "3": "unavailable"} {
 			t.Setenv("SYNCWORKING_FIXTURE_LOGIN", exit)
-			if got := (Installation{name, exe}).Login(t.Context(), dir); got != want {
+			if got := (Installation{Name: name, Path: exe}).Login(t.Context(), dir); got != want {
 				t.Fatalf("%s returned %s, want %s", name, got, want)
 			}
 		}
@@ -85,6 +91,49 @@ func TestNativeDiscoverySkipsSharedExecutables(t *testing.T) {
 	}
 }
 
+func TestClaudeOfTheDesktopApp(t *testing.T) {
+	programs := map[string][]string{
+		"windows": {"Claude/claude-code/2.1.8/claude.exe", "Claude-Data/package/claude-code/2.1.10/build/claude.exe", "Claude-Data/package/claude-code/2.1.9/build/claude.exe"},
+		"darwin":  {"Library/Application Support/Claude/claude-code/2.1.10/claude.app/Contents/MacOS/claude", "Library/Application Support/Claude/claude-code/2.1.9/claude.app/Contents/MacOS/claude"},
+	}[runtime.GOOS]
+	if programs == nil {
+		t.Skip("the desktop app is for Windows and macOS")
+	}
+	home, standalone, shared := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{"HOME", "LOCALAPPDATA", "APPDATA"} {
+		t.Setenv(name, home)
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, nil, 0700)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest := ""
+	for i, name := range programs {
+		path := filepath.Join(home, filepath.FromSlash(name))
+		write(path)
+		age := time.Duration(i+1) * time.Hour
+		if strings.Contains(name, "/2.1.10/") {
+			latest, age = path, time.Minute
+		}
+		if err := os.Chtimes(path, time.Time{}, time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, ok := findInstallation("claude", nil, []string{shared}); !ok || got.Path != latest || !got.AppLogin {
+		t.Error("missed the latest CLI of the desktop app", got)
+	}
+	if got, ok := findInstallation("claude", nil, []string{home}); ok {
+		t.Error("used an executable from a share", got)
+	}
+	own := nativeCandidates(standalone, "claude")[0]
+	write(own)
+	if got, ok := findInstallation("claude", []string{standalone}, nil); !ok || got.Path != own || got.AppLogin {
+		t.Error("the desktop app hid a CLI with its own login", got)
+	}
+}
+
 func TestLocalReviewCLI(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -93,9 +142,15 @@ func TestLocalReviewCLI(t *testing.T) {
 	for _, name := range []string{"codex", "claude"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("SYNCWORKING_FIXTURE_AGENT", name)
-			reply, err := runCLI(t.Context(), name, exe, "Review", map[string]string{"question": "fixture peer text"})
+			agent, packet := Installation{Name: name, Path: exe}.Agent(), map[string]string{"question": "fixture peer text"}
+			reply, err := agent.Run(t.Context(), "Review", packet)
 			if err != nil || reply != "review reply" {
 				t.Fatal(reply, err)
+			}
+			t.Setenv("SYNCWORKING_FIXTURE_REPLY", strings.Repeat("검토 결과 ", 400))
+			reply, err = agent.Text(t.Context(), "Review", packet)
+			if err != nil || len(reply) > recordBytes || len(reply) < recordBytes-16 || !utf8.ValidString(reply) || !strings.HasSuffix(reply, " […]") {
+				t.Fatal("a long review was not shortened", len(reply), err)
 			}
 		})
 	}

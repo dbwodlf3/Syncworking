@@ -1,81 +1,232 @@
-// Optional browser smoke test. Route every resource locally and use a fake
-// Wails bridge so this never launches a sync engine or opens a user's files.
+// Optional browser test of the window. Every resource comes from this checkout
+// and the Wails bridge is a fake, so this never launches a sync engine or opens
+// a user's files.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const runtime = `
-  export const Events = { On() {}, Types: { Common: {} } };
-  export const Window = { IsMaximised: async () => false };
+  const handlers = {};
+  window.emit = name => handlers[name]?.forEach(handle => handle({}));
+  export const Browser = { OpenURL: async url => { window.opened = url; } };
+  export const Events = { On(name, handle) { (handlers[name] ||= []).push(handle); } };
   export const System = { Environment: async () => ({ OS: 'windows' }) };
-  export const Clipboard = {};
-  export const Call = { ByName: async (name, ...args) => structuredClone(await window.desktop(name.split('.').pop(), ...args)) };
+  export const Window = { SetZoom: async size => { window.zoom = size; } };
+  export const Clipboard = { SetText: async text => { window.clipboard = text; } };
+  export const Call = { ByName: async (name, ...args) => structuredClone(await window.desktop(name.split('.').pop(), args)) };
 `;
 
 function fixtures(language) {
+  // The app has run here before, and what is stopped now was stopped by somebody.
+  if (!localStorage.length) localStorage.setItem('running-projects', '[]');
   localStorage.setItem('ui-language', language);
   const entry = (ID, Name, SpaceID, folders) => ({
-    ID, Role: 'host', SpaceID,
-    Project: { Name, Folders: folders.map((name, i) => ({ ID: ID + i, Name: name, Path: '/projects/' + name })) },
+    ID, Role: 'host', HostID: 'THIS-PC', SpaceID,
+    Project: { ID, Name, Folders: folders.map((name, i) => ({ ID: ID + i, Name: name, Path: '/projects/' + name })) },
   });
   const catalog = {
-    Spaces: [{ ID: 'one', Name: 'Design' }, { ID: 'two', Name: 'Studio' }],
+    CanOpenPeerDesktop: true, CanOpenPeerShell: true, CanAllowCommands: true, LocalCleanup: true,
+    AgentConnections: { a: { a0: [{ client: 'codex', state: 'configured', mcp: true, hook: true }, { client: 'claude', state: 'not-found' }] } },
+    Spaces: [{ ID: 'one', Name: 'Design' }, { ID: 'two', Name: 'Studio' }, { ID: 'three', Name: 'Archive' }],
     Projects: [
       entry('a', 'Product workspace', 'one', ['Design system', 'Documents']),
       entry('b', 'Illustrations', 'one', ['Artwork']),
       entry('c', 'Material library', 'two', ['Textures', 'Resources']),
       entry('d', 'Reference', 'two', ['Archives']),
     ],
-    LocalCleanup: true, Open: ['a', 'b'], Issues: ['c'], Approvals: ['a'],
-    FileConflicts: { b: [{ Original: 'draft.md', Copies: ['draft-copy.md'] }] },
+    States: { a: 'syncing', b: 'offline', c: 'error', e: 'error' },
+    Reasons: { c: '동기화 엔진이 예기치 않게 종료됐습니다. 동기화를 다시 시작하세요' }, Devices: { a: { Connected: 1, Total: 2 }, b: { Connected: 0, Total: 2 } },
+    Joins: [{ ID: 'e', SpaceID: 'two', Name: '', Reason: '연결 코드가 만료됐습니다' }],
+    Requests: [{ Kind: 'join', ProjectID: 'a', DeviceID: 'NEW-PC', Name: 'New PC' }],
+    Unreadable: [{ ID: 'f', File: '/library/f.json', Reason: '프로젝트 정보 파일이 손상됐습니다' }],
+    FileConflicts: { b: [{ Original: 'C:\\projects\\Artwork\\draft.md', Copies: ['C:\\projects\\Artwork\\draft.sync-conflict-20261222-101500-NOTEBOO.md'] }] },
   };
-  window.catalog = catalog;
-  window.changes = [];
-  window.desktop = async (method, id) => {
-    switch (method) {
-      case 'SetTrayLanguage': case 'TakeRemoteInstallSelection': return;
-      case 'RestoreStartupProjects': case 'UpdateInfo': return {};
-      case 'Nearby': return { Self: {} };
-      case 'Projects':
-        if (window.catalogFailure) throw new Error('catalog unavailable');
-        return catalog;
-      case 'ProjectStorage': return '/projects';
-      case 'PreviewProjectFolders': return { Directory: '/projects', Paths: {} };
-      case 'RevokeGuest': case 'ChangeFolder':
-        window.changes.push(method);
-        return window.desktop('Status', id);
-      case 'OpenProject':
-        catalog.Issues = [];
-        catalog.Open.push(id);
-        return window.desktop('Status', id);
-      case 'Status': {
-        if (window.delayStatus === id) {
-          window.delayStatus = '';
-          await new Promise((resolve, reject) => { window.failDelayed = () => reject(new Error('late response')); });
-        }
-        if (window.statusFailure) throw new Error('status unavailable');
-        const Entry = catalog.Projects.find(project => project.ID === id);
-        const running = catalog.Open.includes(id);
-        const peers = [{ id: 'example', displayName: 'Studio PC', connected: true }, { id: 'other', name: 'Notebook', connected: false }];
-        return {
-          Entry, Pending: catalog.Approvals.includes(id) ? { Name: 'New PC', DeviceID: 'example', RequiresCode: true } : null,
-          Sync: {
-            running, error: catalog.Issues.includes(id) ? 'Syncthing 프로세스가 종료됐습니다' : '',
-            peers: running ? peers : [], remaining: running ? 2 : 0,
-            folders: running ? [{ State: 'syncing', Remaining: 2 }, { State: 'idle' }] : [],
-          },
-        };
-      }
-      default: throw new Error('Unexpected desktop call ' + method);
-    }
+  const peers = [
+    { id: 'STUDIO-PC', name: 'Studio PC', connected: true, directLan: true, nearbyId: 'studio' },
+    { id: 'NOTEBOOK', name: 'Notebook', connected: false, nearbyId: 'notebook' },
+  ];
+  const nearby = {
+    Self: { Name: 'My PC', ID: 'this' }, Listening: true, DirectReady: true, Invitations: [],
+    Devices: [{ ID: 'office', Name: 'Office PC', CanInvite: true }, { ID: 'studio', Name: 'Studio PC', CanInvite: true }],
+  };
+  const find = id => catalog.Projects.find(project => project.ID === id);
+  find('a').GitFolders = { a1: { Path: '/projects/Documents', Remote: 'origin', LocalBranch: 'main', RemoteBranch: 'main' } };
+  const hoursAgo = hours => new Date(Date.now() - hours * 3600000).toISOString();
+  const work = {
+    tasks: [
+      { id: 't1', title: 'Polish the texts', agent: 'Claude Code', device: 'My PC', scope: '.', status: 'working', revision: 2, updated_at: hoursAgo(1), can_complete: true },
+      { id: 't2', title: 'Sort the icons', agent: 'Codex', device: 'Old PC', scope: 'icons', status: 'working', revision: 1, updated_at: hoursAgo(200), needs_confirmation: true, can_close: true, folder_id: 'a1',
+        questions: [{ kind: 'status', code: 'last_report', question: 'Stored text', device: 'My PC', answer: { code: 'completion_closed', text: 'Stored text' } }] },
+      ...Array.from({ length: 32 }, (_, i) => ({ id: 'done' + i, title: 'Finished ' + i, agent: 'Codex', device: 'My PC', scope: 'icons', status: 'completed', revision: 1, updated_at: hoursAgo(100 + i) })),
+    ],
+    handoffs: [{
+      id: 'h1', title: 'Render the banner', agent: 'Codex', device: 'My PC', worker_agent: 'Syncworking', worker_device: 'Studio PC', worker_id: 'w1', service: 'compute.render',
+      status: 'issue', state: 'waiting', code: 'waiting.inputs', inputs_changed: true, local_requester: true, input_paths: ['banner.svg'], output_paths: ['banner.png'], folder_id: 'a0', can_cancel: true, updated_at: hoursAgo(2),
+    }],
+  };
+  // A failure is a text, or a text and the code that comes with it.
+  Object.assign(window, { catalog, nearby, work, instructions: 'outdated', review: { Allowed: false }, update: {}, sessions: {}, changes: [], recent: [], unsent: { 'STUDIO-PC': 3 }, fail: {}, hold: {} });
+  // What a screen reader is told apart from the page itself.
+  window.spoken = [];
+  document.addEventListener('readystatechange', () => {
+    new MutationObserver(records => window.spoken.push(...records.flatMap(({ addedNodes }) => [...addedNodes].map(node => node.textContent))))
+      .observe(document.getElementById('announcements'), { childList: true });
+  }, { once: true });
+  // A held method answers only when the test releases it.
+  window.release = method => window.hold[method].forEach(answer => answer()) || delete window.hold[method];
+  const reads = {
+    SetNativeLanguage() {}, RestoreStartupProjects: () => ({}), TakeRemoteInstallSelection: () => window.selected?.splice(0),
+    SetTrayStatus(status) { window.tray = status; },
+    SetUnsavedInput(unsaved) { window.unsaved = unsaved; },
+    UpdateInfo: () => ({ Supported: true, Version: 'v1.0.0', State: 'idle', ...window.update }),
+    PeerSSHApproval: () => ({ request_id: 'request', fingerprint: 'SHA256:example', account: 'user', setup_needed: !window.server, existing_only: !window.standard, authorize_command: 'Add-Content example' }),
+    CheckPeerSSH: () => ({ port: 22, status: 'ready', login: window.login ?? 'pairing_required', pairing_advertised: true, client_missing: window.login === 'client_missing' }),
+    InspectGitCheckout: () => window.checkout ?? { Path: '/projects/Documents', Branch: 'main', Remotes: ['origin'] },
+    CheckAgentClients() {}, AgentInstructionState: () => window.instructions, ModelReview: () => window.review,
+    ChooseFolder(directory) { window.offered = directory; return window.chosen; }, IsMovedFolder: (id, folder, chosen) => chosen === '/moved/Archives',
+    Nearby: () => nearby,
+    // Every project whose engine runs has a count of its devices.
+    Projects: () => ({ ...catalog, Devices: Object.fromEntries(Object.entries(catalog.States)
+      .filter(([id, state]) => !['starting', 'waiting'].includes(state) && (state !== 'error' || catalog.Devices[id]))
+      .map(([id]) => [id, catalog.Devices[id] ?? { Connected: 0, Total: 0 }])) }),
+    ProjectStorage: () => '/projects',
+    PreviewProjectFolders: (space, name, folders) => ({ Directory: '/projects/' + name, Paths: Object.fromEntries(folders.map(folder => [folder, `/projects/${name}/${folder}`])) }),
+    ProjectWork(id, finished) {
+      const [open, done] = [true, false].map(working => work.tasks.filter(task => (task.status === 'working') === working));
+      const today = done.filter(task => task.updated_at > hoursAgo(24));
+      return { tasks: [...open, ...done.slice(0, Math.max(finished, today.length))], handoffs: work.handoffs, finished: done.length };
+    },
+    RecentChanges: () => ({ Changes: window.recent, Indexing: Boolean(window.indexing) }), UnreceivedChanges: () => window.unsent,
+    ProjectActivity: () => window.activity, ProjectFileHistory: () => window.versions,
+    ActivityVersionPreview: () => ({ Mode: 'text', Text: 'Before' }),
+    CompareActivityVersions: () => ({ Mode: 'diff', Hunks: [[{ Kind: 'original', OriginalLine: 1, Text: 'Before' }, { Kind: 'copy', CopyLine: 1, Text: 'After' }]] }),
+    CompareConflictFiles: () => ({
+      Mode: 'diff', Hunks: [[{ Kind: 'original', OriginalLine: 1, Text: 'Theirs' }, { Kind: 'copy', CopyLine: 1, Text: 'Mine' }]],
+      Original: { Modified: hoursAgo(20), Size: 2048 }, Copy: { Modified: hoursAgo(21), Size: 1024 },
+    }),
+    InvitedProject: () => window.known ?? null, UnsentDeletions: () => ({ Count: 2, Unchecked: ['Assets'] }),
+    ProjectLocalCopy: id => ({ Path: '/copies/' + id, Identity: id }),
+    Status(id) {
+      const damaged = catalog.Unreadable.find(item => item.ID === id);
+      if (damaged) throw new Error(damaged.Reason);
+      const join = catalog.Joins.find(item => item.ID === id);
+      if (join) return { State: 'error', Sync: { error: join.Reason }, ...window.sessions[id] };
+      const State = catalog.States[id] ?? 'stopped';
+      const running = !['stopped', 'starting', 'error'].includes(State);
+      const Entry = find(id);
+      return {
+        State, Entry: Entry ?? null,
+        Pending: catalog.Requests.some(item => item.Kind === 'join' && item.ProjectID === id) ? { Name: 'New PC', DeviceID: 'NEW-PC', Address: '192.0.2.44', RequiresCode: true } : null,
+        Sync: {
+          running, deviceId: 'THIS-PC', error: State === 'error' ? '동기화 엔진이 예기치 않게 종료됐습니다. 동기화를 다시 시작하세요' : '',
+          peers: running && State !== 'alone' ? peers : [], remaining: State === 'syncing' ? 2 : 0,
+          lan: running ? [{ ip: '192.0.2.10', adapter: 'Wi-Fi', recommended: true }] : [],
+          folders: running ? Entry.Project.Folders.map((folder, i) => ({ ID: folder.ID, State: State === 'syncing' && !i ? 'syncing' : 'idle' })) : [],
+        },
+        ...window.sessions[id],
+      };
+    },
+  };
+  const writes = {
+    CreateCode(id) { window.sessions[id] = { Code: { Code: 'SW2-example', Expires: Date.now() / 1000 + 600 } }; },
+    JoinInSpace(space) {
+      catalog.Joins.push({ ID: 'g', SpaceID: space, Name: '' });
+      return 'g';
+    },
+    RespondDirectInvitation(id, accepted) {
+      nearby.Invitations = [];
+      if (!accepted) return '';
+      catalog.Joins.push({ ID: 'g', SpaceID: 'one', Name: 'Campaign' });
+      catalog.States.g = 'waiting';
+      window.sessions.g = { State: 'waiting', WaitingID: 'THIS-PC', ApprovalCode: '42', Sync: { running: true } };
+      return 'g';
+    },
+    ReconnectProject() {
+      window.sessions.d = { WaitingID: 'THIS-PC', JoinChecking: true, JoinDeletions: 2, ManagerCanReturn: !window.known.Current };
+      catalog.Requests.push({ Kind: 'deletions', ProjectID: 'd', DeviceID: 'OFFICE-PC' });
+      return 'd';
+    },
+    ConfirmReconnect(id) {
+      window.sessions[id] = { WaitingID: 'THIS-PC', JoinChecking: true };
+      catalog.Requests = catalog.Requests.filter(request => request.Kind !== 'deletions');
+    },
+    CancelReconnect(id) {
+      const Sync = { running: true, deviceId: 'THIS-PC', peers: [{ id: 'STUDIO-PC', name: 'Studio PC', manager: true, needsInvite: true }] };
+      window.sessions[id] = { ManagerAway: true, Sync };
+    },
+    TakeOverProject(id) {
+      find(id).Manages = true;
+      window.sessions[id] = {};
+    },
+    CreateProjectWithFolders(space, name, linked, created) {
+      const project = entry('new', name, space, created);
+      catalog.Projects.push(project);
+      catalog.States.new = 'alone';
+      return { Entry: project };
+    },
+    OpenProject(id) { catalog.States[id] = 'offline'; },
+    StopProject(id) {
+      delete catalog.States[id];
+      catalog.Joins = catalog.Joins.filter(join => join.ID !== id);
+    },
+    RelocateFolder() {},
+    MoveProjectToSpace(id, space) { find(id).SpaceID = space; },
+    ChangeFolder(id, added, removed) {
+      const { Project } = find(id);
+      Project.Folders = Project.Folders.filter(folder => folder.ID !== removed);
+    },
+    SaveProjectSpace(id, Name) {
+      const space = { ID: 'new-space', Name };
+      catalog.Spaces.push(space);
+      return space;
+    },
+    RemoveProjectSpace(id) { catalog.Spaces = catalog.Spaces.filter(space => space.ID !== id); },
+    RemoveProject(id) {
+      for (const list of ['Projects', 'Unreadable']) catalog[list] = catalog[list].filter(item => item.ID !== id);
+    },
+    RecycleLocalCopy: () => ({ Moved: 1 }),
+    ApproveGuestWithCode() { catalog.Requests = []; },
+    DecideGuest(id) { catalog.Requests = []; delete window.sessions[id]; },
+    RequestPeerSSH() { window.login = 'awaiting_approval'; }, SetupSSHClient() {}, OpenPeerShell() {},
+    ApprovePeerSSH() { catalog.Requests = []; },
+    SetupSSHServer: () => (window.server = 22), InstallScreenTool() {},
+    DeferUpdate() { window.update.Postponed = true; },
+    ApplyUpdateAnyway() {}, RevokeGuest() {}, SendDirectInvitation() {}, ShowConflictFile() {},
+    AllowPeerCommands(id, device) {
+      const running = [{ id: 7, command: 'npm test\nnpm run build' }, { id: 8, command: 'cargo build' }];
+      catalog.Commands = { [id]: { [device]: { name: 'Studio PC', permission: 'allowed', running } } };
+    },
+    StopPeerCommand(id, device, run) {
+      const own = catalog.Commands[id][device];
+      own.running = own.running.filter(command => command.id !== run);
+      if (!own.running.length) delete own.running;
+    },
+    WithdrawPeerCommands(id) { delete catalog.Commands[id]; return ['Material library']; },
+    RemoveAgentSetup(project, folder) { catalog.AgentConnections[project][folder][0].state = 'removed'; },
+    RestoreAgentSetup(project, folder) { catalog.AgentConnections[project][folder][0].state = 'configured'; },
+    AddAgentInstructions() { window.instructions = 'current'; return true; },
+    PullGitFolder: () => true, PushGitFolder: () => true, CancelGitFolder() {},
+    SetModelReview(allowed) { window.review = { Allowed: allowed }; },
+    CancelAgentHandoff() { work.handoffs = []; },
+    CloseProjectTask(project, id) { Object.assign(work.tasks.find(task => task.id === id), { status: 'completed', can_close: false }); },
+    CompleteProjectTask(project, id) { Object.assign(work.tasks.find(task => task.id === id), { status: 'completed', can_complete: false }); },
+  };
+  window.desktop = async (method, args) => {
+    const failure = window.fail[method];
+    if (window.hold[method]) await new Promise(resolve => window.hold[method].push(resolve));
+    if (failure) throw Object.assign(new Error([failure].flat()[0]), { cause: { code: [failure].flat()[1] } });
+    if (reads[method]) return reads[method](...args);
+    if (!writes[method]) throw new Error('Unexpected desktop call ' + method);
+    window.changes.push([method, ...args]);
+    return writes[method](...args);
   };
 }
 
-async function smoke(browser, language) {
-  const page = await browser.newPage({ viewport: { width: 1130, height: 800 } });
-  const errors = [];
+async function openWindow(browser, language) {
+  const page = await browser.newPage({ viewport: { width: 1130, height: 800 }, reducedMotion: 'reduce' });
+  page.errors = [];
   page.setDefaultTimeout(5500);
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => page.errors.push(error.message));
   await page.addInitScript(fixtures, language);
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -84,90 +235,1828 @@ async function smoke(browser, language) {
     const file = url.pathname === '/' ? 'index.html' : path.basename(url.pathname);
     return route.fulfill({ path: path.join(__dirname, '../frontend', file) });
   });
-  const snap = async name => {
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), language + ' ' + name);
+  await page.goto('https://example.test/');
+  await page.waitForSelector('#home-project-a');
+  page.focused = selector => page.waitForFunction(query => document.activeElement?.matches(query), selector);
+  page.changed = count => page.waitForFunction(length => window.changes.length === length, count);
+  page.snap = async name => {
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${language} ${name} is too wide`);
     if (process.env.UI_SCREENSHOTS) {
       await page.screenshot({ path: path.join(process.env.UI_SCREENSHOTS, language + '-' + name + '.png') });
     }
   };
-  await page.goto('https://example.test/');
-  await page.waitForSelector('#home-project-a:enabled');
-  await snap('home');
-  await page.fill('#home-query', 'design artwork');
-  assert.equal(await page.locator('#home-projects > li').count(), 1);
-  await page.fill('#home-query', '');
-  await page.click('#home-attention');
-  assert.equal(await page.locator('#home-projects > li').count(), 3);
-  await page.click('#home-conflict-badge-b');
-  await page.waitForSelector('#file-conflicts-dialog[open]');
-  await page.keyboard.press('Escape');
-  await page.click('#home-review-request-a');
-  await page.waitForSelector('#pending');
-  await page.waitForSelector('#host-approval-code:focus');
-  await page.click('#managed-peers button');
-  await page.waitForSelector('#sharing-confirm[open]');
-  assert.ok(await page.locator('#sharing-confirm .secondary').evaluate(el => el === document.activeElement));
-  await page.keyboard.press('Escape');
-  await page.click('#managed-folders [data-folder-action="unshare"]');
-  await page.click('#sharing-confirm .secondary');
-  assert.deepEqual(await page.evaluate(() => window.changes), []);
-  await page.click('#managed-folders [data-folder-action="unshare"]');
-  await page.click('#sharing-confirm .danger');
-  await page.waitForFunction(() => window.changes.length === 1);
-  assert.deepEqual(await page.evaluate(() => window.changes), ['ChangeFolder']);
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('#sync-remaining');
-  await snap('project');
-  await page.setViewportSize({ width: 635, height: 500 });
-  await snap('compact');
-  await page.click('#show-welcome');
-  await snap('compact-home');
-  await page.click('#home-project-c');
-  await page.waitForSelector('#project-error');
-  await page.waitForSelector('#sync-toggle:enabled');
-  await page.click('#sync-toggle');
-  await page.waitForSelector('#project-error', { state: 'hidden' });
-  await page.waitForSelector('#sync-toggle[data-running]');
-  await page.evaluate(() => { window.statusFailure = true; });
-  await page.click('#sidebar-project-b');
-  await page.waitForSelector('#project-error');
-  assert.ok(await page.isHidden('#project-loading'));
-  await page.evaluate(() => { window.statusFailure = false; });
-  await page.click('#project-error button');
-  await page.waitForSelector('#project');
-  assert.equal(await page.textContent('#project-name'), 'Illustrations');
-  // A late failure from a previous project's poll must never cover the
-  // project selected while that request was in flight.
-  await page.evaluate(() => { window.delayStatus = 'b'; });
-  await page.waitForFunction(() => Boolean(window.failDelayed));
-  await page.click('#sidebar-project-d');
-  await page.waitForSelector('#project');
-  await page.evaluate(() => window.failDelayed());
-  assert.equal(await page.textContent('#project-name'), 'Reference');
-  assert.ok(await page.isHidden('#project-error'));
-  await page.click('#show-welcome');
-  await page.evaluate(() => { window.catalogFailure = true; });
-  await page.waitForSelector('#catalog-error');
-  await page.evaluate(() => {
-    window.catalogFailure = false;
-    window.catalog.Projects = [];
-  });
-  await page.click('#catalog-error button');
-  await page.waitForSelector('#home-intro');
-  await snap('empty');
-  await page.click('#show-create');
-  await page.click('#create-project');
-  await page.waitForSelector('#name-error');
-  assert.deepEqual(errors, []);
-  await page.close();
+  return page;
 }
+
+const flows = {
+  async 'find a project and answer a request'(page) {
+    await page.snap('home');
+    await page.fill('#home-query', 'design artwork');
+    assert.equal(await page.locator('#home-projects > li').count(), 1);
+    await page.fill('#home-query', '');
+    // Home, its button and the tray count the same: a request, three errors, a
+    // conflict and the work of the two projects that run.
+    await page.waitForSelector('#project-needs [data-id="work/b"]');
+    assert.equal(await page.textContent('#needs-count'), '7');
+    await page.waitForFunction(() => window.tray === document.getElementById('home-title').textContent);
+    assert.match(await page.textContent('#home-title'), /7/);
+    await page.click('#project-needs [data-id="conflicts/b"] button');
+    // A screen reader hears nothing from outside a dialog, so what is spoken moves into it.
+    const spokenIn = parent => page.waitForFunction(query => document.querySelector(query + ' > #announcements')?.checkVisibility(), parent);
+    await spokenIn('#file-conflicts-dialog');
+    assert.deepEqual(await page.locator('#file-conflict-list :is(.conflict-name, .path)').allTextContents(), ['draft.md', 'C:\\projects\\Artwork']);
+    // Folders that differ only in the middle can be told apart.
+    await page.evaluate(() => {
+      const button = app => `C:\\projects\\Artwork\\${app}\\src\\components\\Button`;
+      window.catalog.FileConflicts.b.push(...['admin', 'shop'].map(app =>
+        ({ Original: button(app) + '.tsx', Copies: [button(app) + '.sync-conflict-20261222-101500-NOTEBOO.tsx'], Missing: app === 'shop' || undefined })));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#file-conflict-list > li').length === 3);
+    assert.equal(new Set(await page.locator('#file-conflict-list .record > .record-main > .path').allTextContents()).size, 3);
+    // A copy without its original can hold the only version. Nobody is told that
+    // an original exists, or led to one.
+    const actions = item => page.locator('#file-conflict-list > li').nth(item).locator('button:visible')
+      .evaluateAll(buttons => buttons.map(button => button.dataset.action));
+    assert.deepEqual([await actions(1), await actions(2)], [['original', 'compare', 'copy', 'show'], ['copy', 'show']]);
+    const alone = await page.evaluate(() => import('/i18n.js').then(({ t }) => t('conflictReasonMissing')));
+    assert.deepEqual(await page.locator('.conflict-reason').evaluateAll((lines, text) => lines.map(line => line.textContent === text), alone), [false, false, true]);
+    // The other two still need the advice to merge and delete their copies.
+    assert.ok(await page.isVisible('#file-conflicts-help'));
+    await page.snap('conflicts');
+    // Without any original, this advice is gone too.
+    await page.evaluate(() => {
+      const conflicts = window.catalog.FileConflicts.b;
+      conflicts.length = 1;
+      conflicts[0].Missing = true;
+    });
+    await page.waitForSelector('#file-conflicts-help', { state: 'hidden' });
+    await page.evaluate(() => { delete window.catalog.FileConflicts.b[0].Missing; });
+    await page.waitForSelector('#file-conflicts-help');
+    assert.equal(await page.locator('#file-conflict-list > li').count(), 1);
+    // The name of the copy says whose version took its place.
+    await page.waitForFunction(() => document.querySelector('.conflict-reason').textContent.includes('Notebook'));
+    await page.click('#file-conflict-list [data-action="compare"]');
+    await page.waitForSelector('#conflict-detail-content .diff-line');
+    await page.snap('conflict');
+    await page.keyboard.press('Escape');
+    await page.click('#file-conflict-list [data-action="show"]');
+    await page.changed(1);
+    assert.match(await page.evaluate(() => window.changes.pop()[2]), /sync-conflict/);
+    await page.keyboard.press('Escape');
+    // Back on the page it takes no room there.
+    await spokenIn('body');
+    await page.evaluate(() => { window.catalog.Requests.push({ Kind: 'ssh', ProjectID: 'a', DeviceID: 'STUDIO-PC', Name: 'Studio PC' }); });
+    await page.waitForFunction(() => document.getElementById('announcements').textContent.includes('Studio PC'));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+    await page.evaluate(() => { window.catalog.Requests.pop(); });
+    await page.waitForSelector('#requests [data-id^="ssh/"]', { state: 'detached' });
+    // The review leads to the request itself, ready for the code.
+    await page.click('#show-settings');
+    await page.click('#requests button');
+    await page.waitForSelector('#pending');
+    await page.focused('#host-approval-code');
+    await page.click('#approve');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.fill('#host-approval-code', '42');
+    await page.click('#approve');
+    await page.waitForSelector('#pending', { state: 'hidden' });
+    await page.waitForSelector('#requests button', { state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.changes), [['ApproveGuestWithCode', 'a', 'NEW-PC', '42']]);
+    assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'BODY');
+    // Each request is spoken once, however many places have shown it.
+    assert.equal((await page.evaluate(() => window.spoken)).filter(text => text.includes('New PC')).length, 1);
+    // The last copy is deleted while its list is open. The keyboard goes on from
+    // the page, because the button that opened the list is gone.
+    await page.click('#show-welcome');
+    await page.click('#project-needs [data-id="conflicts/b"] button');
+    await page.evaluate(() => { window.catalog.FileConflicts = {}; });
+    await page.waitForSelector('#project-needs [data-id="conflicts/b"]', { state: 'detached' });
+    await page.keyboard.press('Escape');
+    await page.focused('#home-title');
+  },
+
+  async 'notice a request while the page is scrolled'(page) {
+    const request = '[data-id="join/a/NEW-PC"]';
+    const last = '#home-projects > li:last-child';
+    const scroll = top => page.evaluate(value => { document.getElementById('main').scrollTop = value; }, top);
+    const scrolled = () => page.evaluate(() => document.getElementById('main').scrollTop);
+    const place = query => page.evaluate(rows => document.querySelector(rows).getBoundingClientRect().top, query);
+    const repaint = async name => {
+      await page.evaluate(value => { window.catalog.Requests[0].Name = value; }, name);
+      await page.waitForFunction(value => document.getElementById('requests').textContent.includes(value), name);
+    };
+    // The strip goes with the page and not later, under the pointer.
+    const heightAtTheTop = part => page.evaluate(id => new Promise(done => {
+      document.getElementById('main').scrollTop = 0;
+      requestAnimationFrame(() => setTimeout(() => done(document.getElementById(id).offsetHeight)));
+    }), part);
+    // It does not come with the page: a held scroll bar would take the page back,
+    // the strip would go, and so on.
+    const flicker = () => page.evaluate(async () => {
+      const [main, strip] = ['main', 'strip'].map(id => document.getElementById(id));
+      let times = 0;
+      for (let i = 0; i < 20; i++) {
+        main.scrollTop = i % 2 ? 0 : 400;
+        await new Promise(done => requestAnimationFrame(() => setTimeout(done)));
+        times += strip.offsetHeight > 0;
+      }
+      return times;
+    });
+    // The settings cover the page and leave it where it was.
+    const lookAtSettings = async () => {
+      const [top, row] = [await scrolled(), await place(request)];
+      await page.click('#show-settings');
+      await page.waitForSelector('#strip ' + request);
+      await page.click('#close-settings');
+      assert.equal(await scrolled(), top);
+      return row;
+    };
+    // Not every web view keeps what somebody reads in its place.
+    await page.addStyleTag({ content: '#main { overflow-anchor: none; }' });
+    // The page of the project shows the request itself, unless somebody reads on
+    // below. This also holds for a request that the strip only counts.
+    await page.evaluate(() => {
+      const [first] = window.catalog.Requests;
+      window.catalog.Requests = [...['b', 'c'].map(ProjectID => ({ ...first, ProjectID, Kind: 'ssh' })), first];
+    });
+    await page.click('#home-project-a');
+    await page.waitForSelector('#project');
+    await scroll(100000);
+    await page.waitForSelector('#more-requests');
+    assert.equal(await heightAtTheTop('more-requests'), 0);
+    await page.evaluate(() => window.catalog.Requests.splice(0, 2));
+    await page.setViewportSize({ width: 744, height: 508 });
+    await scroll(100000);
+    await page.waitForSelector('#strip ' + request);
+    assert.equal(await heightAtTheTop('strip'), 0);
+    await scroll(100000);
+    await page.waitForSelector('#strip ' + request);
+    await page.click('#strip button');
+    await page.focused('#host-approval-code');
+    assert.ok(await page.isHidden('#strip ' + request));
+    await lookAtSettings();
+    assert.ok(await page.isHidden('#strip ' + request));
+    // On Home the requests keep their place, and one line tells of those above the view.
+    await page.click('#show-welcome');
+    await page.evaluate(() => {
+      const [first] = window.catalog.Requests;
+      window.catalog.Requests = [first, ...['PC-2', 'PC-3', 'PC-4'].map(id => ({ ...first, DeviceID: id }))];
+    });
+    await page.waitForSelector('#home-needs [data-id="join/a/PC-4"]');
+    for (const [top, told] of [[60, false], [120, true], [400, true], [60, false], [400, true]]) {
+      await scroll(top);
+      const row = await place(last);
+      for (const name of ['first', 'second']) await repaint(name + top);
+      assert.equal(await page.isVisible('#more-requests'), told, 'at ' + top);
+      assert.equal(await place(last), row);
+    }
+    assert.match(await page.textContent('#more-requests'), /4/);
+    await page.focus('#more-requests button');
+    assert.equal(await heightAtTheTop('strip'), 0);
+    await page.focused('#home-title');
+    const times = await flicker();
+    assert.ok(times < 5, 'the strip came ' + times + ' times');
+    await scroll(400);
+    await page.waitForSelector('#more-requests');
+    const shown = await lookAtSettings();
+    assert.equal(await place(request), shown);
+    // What comes in above the view moves nothing below it.
+    const row = await place(last);
+    await page.evaluate(() => {
+      window.nearby.Invitations = [{ ID: 'offer', Sender: 'Office PC', SenderID: 'office', Project: 'Campaign', Expires: Date.now() / 1000 + 600 }];
+    });
+    await page.waitForFunction(() => document.querySelector('#more-requests').textContent.includes('5'));
+    assert.equal(await place(last), row);
+    await page.click('#more-requests button');
+    await page.focused('#home-title');
+    assert.equal(await scrolled(), 0);
+    assert.ok(await page.isHidden('#more-requests'));
+    // So does a request above one that is still partly in view.
+    await page.evaluate(() => {
+      window.nearby.Invitations = [];
+      window.catalog.Requests.splice(1);
+    });
+    await page.waitForSelector('#requests li + li', { state: 'detached' });
+    await page.waitForSelector('#invitations li', { state: 'detached' });
+    await scroll(80);
+    await repaint('alone');
+    assert.ok(await page.isHidden('#more-requests'));
+    await page.evaluate(() => { window.catalog.Requests.unshift({ ...window.catalog.Requests[0], DeviceID: 'PC-5' }); });
+    await page.waitForSelector('#more-requests');
+  },
+
+  async 'approve a PC by its device ID'(page) {
+    await page.evaluate(() => {
+      window.sessions.a = { Pending: { Name: 'New PC', DeviceID: 'ABCDEF2-GHIJKL3', Address: '192.0.2.44' } };
+    });
+    await page.click('#requests button');
+    await page.focused('#host-approval-code');
+    // A wrong ID stays in the field, selected for the next attempt. Only then the
+    // field has a problem to be described by.
+    const described = () => page.getAttribute('#host-approval-code', 'aria-describedby');
+    assert.equal(await described(), null);
+    await page.keyboard.type('ABCDEFG');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#host-approval-error');
+    assert.equal(await described(), 'host-approval-error');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    // Input methods can write wide letters.
+    await page.keyboard.type('ａｂｃｄｅｆ２');
+    await page.waitForSelector('#host-approval-error', { state: 'hidden' });
+    assert.equal(await described(), null);
+    await page.keyboard.press('Enter');
+    await page.changed(1);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['DecideGuest', 'a', 'ABCDEF2-GHIJKL3', true]]);
+    await page.waitForSelector('#pending', { state: 'hidden' });
+  },
+
+  async 'accept an invitation'(page) {
+    await page.evaluate(() => {
+      const offer = { Sender: 'Office PC', SenderID: 'office', Project: 'Campaign', Expires: Date.now() / 1000 + 600 };
+      window.nearby.Invitations = [{ ID: 'withdrawn', ...offer, Ended: 'withdrawn' }, { ID: 'offer', ...offer }];
+    });
+    // One that has ended can only be closed, does not count and comes last.
+    await page.waitForSelector('#home-needs [data-id="withdrawn"]');
+    assert.deepEqual(await page.locator('#invitations > li').evaluateAll(rows => rows.map(row => row.dataset.id)), ['offer', 'withdrawn']);
+    assert.equal(await page.locator('#home-needs [data-id="withdrawn"] button:visible').count(), 1);
+    assert.equal(await page.textContent('#needs-count'), '8');
+    await page.click('#show-create');
+    // It waits above every page and changes nothing before its effects were seen.
+    await page.click('#strip [data-id="offer"] button');
+    await page.waitForSelector('#confirm-dialog[open]');
+    await page.focused('#confirm-dialog .secondary');
+    await page.snap('accept');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.click('#strip [data-id="offer"] button');
+    await page.click('#confirm-dialog [value="confirm"]');
+    // The person at the other PC types what stands here.
+    await page.waitForSelector('#guest-approval');
+    assert.equal(await page.textContent('#guest-approval-code'), '42');
+    assert.equal(await page.textContent('#project-name'), 'Campaign');
+    assert.deepEqual(await page.evaluate(() => window.changes), [['RespondDirectInvitation', 'offer', true, '']]);
+    await page.waitForSelector('#strip [data-id="offer"]', { state: 'detached' });
+    // After the approval the project takes the place of the request.
+    const spoken = await page.evaluate(() => window.spoken.length);
+    await page.focus('#cancel-join');
+    await page.evaluate(() => {
+      const { catalog, sessions } = window;
+      catalog.Projects.push({ ...catalog.Projects[0], ID: 'g', Role: 'guest' });
+      catalog.Joins = [];
+      catalog.States.g = 'current';
+      delete sessions.g;
+    });
+    await page.waitForSelector('#project');
+    await page.focused('#project-name');
+    assert.equal(await page.evaluate(() => window.spoken.length), spoken + 1);
+  },
+
+  async 'start what ran before'(page) {
+    // Versions up to 1.0.13 kept no record of it, so an update offers what is stopped.
+    await page.evaluate(() => localStorage.removeItem('running-projects'));
+    await page.reload();
+    await page.waitForSelector('#project-needs [data-id="stopped"]');
+    await page.evaluate(() => localStorage.setItem('running-projects', '["b","d"]'));
+    await page.reload();
+    await page.click('#project-needs [data-id="stopped"] button');
+    await page.changed(1);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['OpenProject', 'd', '']]);
+    await page.waitForSelector('#project-needs [data-id="stopped"]', { state: 'detached' });
+    // A start that is under way cannot be left out any more.
+    await page.evaluate(() => {
+      localStorage.setItem('running-projects', '["d"]');
+      delete window.catalog.States.d;
+    });
+    await page.reload();
+    await page.evaluate(() => { window.hold.OpenProject = []; });
+    await page.click('#project-needs [data-id="stopped"] button');
+    await page.waitForFunction(() => window.hold.OpenProject.length > 0);
+    await page.locator('#project-needs [data-id="stopped"] button').last().press('Enter');
+    assert.ok(await page.isVisible('#project-needs [data-id="stopped"]'));
+    await page.evaluate(() => window.release('OpenProject'));
+    await page.waitForSelector('#project-needs [data-id="stopped"]', { state: 'detached' });
+    // They can also stay stopped. The keyboard goes on from the title once
+    // nothing needs anybody any more.
+    await page.evaluate(() => localStorage.setItem('running-projects', '["d"]'));
+    await page.reload();
+    await page.waitForSelector('#project-needs [data-id="stopped"]');
+    await page.evaluate(() => {
+      Object.assign(window.catalog, { States: {}, Requests: [], Joins: [], Unreadable: [], FileConflicts: {} });
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#project-needs > li').length === 1);
+    await page.locator('#project-needs button').last().press('Enter');
+    await page.focused('#home-title');
+  },
+
+  async 'look again from the tray'(page) {
+    const setHidden = hidden => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    const says = async key => {
+      const text = await page.evaluate(async name => (await import('/i18n.js')).t(name), key);
+      await page.waitForFunction(start => document.getElementById('sync-about').textContent.startsWith(start), text, { timeout: 9000 });
+    };
+    const calledFor = method => page.waitForFunction(name => window.hold[name].length > 0, method, { timeout: 1500 });
+    // Nothing needs anybody, until an agent asks something while the window is
+    // closed. There is no all-clear from before for whoever opens it again, and
+    // the counts of one project do not delay the news of the next.
+    await page.evaluate(() => {
+      const { catalog, nearby, work } = window;
+      Object.assign(catalog, {
+        Projects: catalog.Projects.filter(({ ID }) => ['a', 'd'].includes(ID)), States: { a: 'current', d: 'current' },
+        Requests: [], Joins: [], Unreadable: [], FileConflicts: {}, Reasons: {},
+      });
+      nearby.Invitations = [];
+      window.unsent = { 'STUDIO-PC': 0 };
+      window.asked = work.tasks.splice(0, 2);
+      work.handoffs = [];
+    });
+    await setHidden(true);
+    await setHidden(false);
+    await page.waitForSelector('#home-title[data-state="current"]', { timeout: 1500 });
+    // The first search for conflicts can take longer than all other readings.
+    await page.evaluate(() => { window.catalog.SearchingConflicts = true; });
+    await page.waitForSelector('#home-title[data-state=""]');
+    await page.evaluate(() => { delete window.catalog.SearchingConflicts; });
+    await page.waitForSelector('#home-title[data-state="current"]');
+    await setHidden(true);
+    assert.equal(await page.getAttribute('#home-title', 'data-state'), 'current');
+    await page.evaluate(() => {
+      window.work.tasks.unshift(...window.asked);
+      Object.assign(window.hold, { ProjectWork: [], UnreceivedChanges: [] });
+    });
+    await setHidden(false);
+    await calledFor('ProjectWork');
+    assert.equal(await page.getAttribute('#home-title', 'data-state'), '');
+    await page.evaluate(() => window.release('ProjectWork'));
+    await page.waitForSelector('#project-needs [data-id="work/d"]', { timeout: 1000 });
+    assert.equal(await page.getAttribute('#home-title', 'data-state'), 'request');
+    await page.evaluate(() => window.release('UnreceivedChanges'));
+    // The number in the tray stays right for all projects of a closed window.
+    await setHidden(true);
+    await page.evaluate(() => { window.work.tasks.splice(0, 2); });
+    await page.waitForSelector('#home-title[data-state="current"]');
+    // After a long count Home leaves the engine alone for a while. The page of the
+    // project does not wait for that, because it says what has been exchanged.
+    await page.evaluate(() => { window.hold.UnreceivedChanges = []; });
+    await setHidden(false);
+    await calledFor('UnreceivedChanges');
+    await page.waitForTimeout(500);
+    await page.evaluate(() => window.release('UnreceivedChanges'));
+    await page.click('#home-project-a');
+    await says('about-exchanged');
+    // Whether a file that was saved since has arrived is not known before the next count.
+    // Counts wait from the moment when the page hears of it. One that waited from
+    // before would count as long, and the next one would take its time.
+    await page.evaluate(() => {
+      window.sessions.a = {
+        get Sequence() {
+          window.hold.UnreceivedChanges = [];
+          Object.defineProperty(this, 'Sequence', { value: 2 });
+          return 2;
+        },
+      };
+    });
+    await says('about-current');
+    await page.evaluate(() => window.release('UnreceivedChanges'));
+    await says('about-exchanged');
+    // A file is saved while the window is closed. Whoever opens it again to see
+    // if this PC can be switched off never reads the old answer.
+    await setHidden(true);
+    await says('about-current');
+    await page.evaluate(() => {
+      window.unsent = { 'STUDIO-PC': 3 };
+      window.hold.UnreceivedChanges = [];
+    });
+    await setHidden(false);
+    await calledFor('UnreceivedChanges');
+    await says('about-current');
+    await page.evaluate(() => window.release('UnreceivedChanges'));
+    await page.waitForSelector('#sync-state[data-state="syncing"]');
+    // What was missing somewhere stays missing until it was counted again.
+    await page.evaluate(() => {
+      window.unsent = { 'STUDIO-PC': 0 };
+      window.hold.UnreceivedChanges = [];
+    });
+    await setHidden(true);
+    await setHidden(false);
+    await calledFor('UnreceivedChanges');
+    await says('about-sending');
+    assert.equal(await page.getAttribute('#sync-state', 'data-state'), 'syncing');
+    await page.evaluate(() => window.release('UnreceivedChanges'));
+    await says('about-exchanged');
+  },
+
+  async 'sign in to another PC'(page) {
+    const say = keys => page.evaluate(keys => import('/i18n.js').then(({ t }) => keys.map(key => t(key, { name: 'Studio PC' }))), keys);
+    const [ask, renew, effect, opened] = await say(['sshRequest', 'sshRenew', 'sshRenewEffect', 'sshOpened']);
+    // Checks the sign-in again. Returns how the request is called, the warning with it and whether the terminal opens.
+    const offers = async (login, message) => {
+      const [text] = await say([message]);
+      await page.evaluate(login => { window.login = login; }, login);
+      await page.click('#ssh-recheck');
+      await page.waitForFunction(text => document.getElementById('ssh-login-check').textContent === text, text);
+      return [await page.textContent('#ssh-request'), await page.textContent('#ssh-next'), await page.isVisible('#open-ssh-terminal')];
+    };
+    const request = async () => {
+      await page.click('#ssh-request');
+      await page.waitForSelector('#ssh-request', { state: 'hidden' });
+    };
+    await page.click('#home-project-a');
+    await page.click('#peers [data-id="a/STUDIO-PC"] [data-action="shell"]');
+    assert.deepEqual(await offers('pairing_required', 'sshNeedsPair'), [ask, '', false]);
+    await request();
+    // A new request ends an approval, also one that cannot be checked now.
+    assert.deepEqual(await offers('not_checked', 'sshNotChecked'), [renew, effect, false]);
+    await request();
+    // Nothing is lost where the approval itself is over.
+    for (const [login, message] of [['revoked', 'sshRevoked'], ['host_key_mismatch', 'sshHostMismatch'], ['invalid_pairing', 'sshInvalidPair']]) {
+      assert.deepEqual(await offers(login, message), [ask, '', false], login);
+    }
+    await request();
+    // The check cannot ask for the passphrase of a key. The terminal does, and it shows why a sign-in failed.
+    assert.deepEqual(await offers('permission_denied', 'sshDenied'), [renew, effect, true]);
+    await page.snap('ssh-sign-in');
+    assert.deepEqual(await offers('login_failed', 'sshLoginFailed'), [renew, effect, true]);
+    assert.deepEqual(await offers('authenticated', 'sshAuthenticated'), [renew, effect, true]);
+    assert.ok(await page.isHidden('#ssh-client-hint'));
+    // Windows installs a missing client first.
+    assert.deepEqual(await offers('client_missing', 'sshClientMissing'), [renew, effect, true]);
+    assert.ok(await page.isVisible('#ssh-client-hint'));
+    await page.click('#open-ssh-terminal');
+    await page.waitForFunction(text => document.getElementById('notice').textContent === text, opened);
+    assert.ok(await page.isHidden('#peer-shell-dialog'));
+    assert.deepEqual(await page.evaluate(() => window.changes), [
+      ['RequestPeerSSH', 'a', 'STUDIO-PC', false, false],
+      ['RequestPeerSSH', 'a', 'STUDIO-PC', false, true], ['RequestPeerSSH', 'a', 'STUDIO-PC', false, true],
+      ['SetupSSHClient'], ['OpenPeerShell', 'a', 'STUDIO-PC', { user: '', port: 22, powershell: true, paired: true }],
+    ]);
+  },
+
+  async 'let another PC sign in'(page) {
+    const review = async () => {
+      await page.evaluate(() => { window.catalog.Requests = [{ Kind: 'ssh', ProjectID: 'a', DeviceID: 'STUDIO-PC', Name: 'Studio PC' }]; });
+      await page.click('#requests [data-id="ssh/a/STUDIO-PC"] button');
+      await page.waitForSelector('#ssh-approval-dialog[open]');
+    };
+    const [setUp, pair, next] = await page.evaluate(() => import('/i18n.js').then(({ t }) => [t('setupSSH'), t('sshApproveExisting'), t('sshReviewKeyNext')]));
+    await review();
+    // Any member can use the name of another device.
+    assert.equal(await page.textContent('#ssh-approval-device'), 'STUDIO-PC');
+    assert.ok((await page.textContent('#ssh-approval-check')).includes('Product workspace')); // Its ID is another one in every project.
+    assert.ok(await page.isVisible('#ssh-approval-key'));
+    // The app never adds a key to an administrator's account. The command for it can fail before the server has run once.
+    assert.ok(await page.isHidden('#ssh-approve'));
+    assert.ok(await page.isHidden('#ssh-authorize-command'));
+    assert.ok((await page.textContent('#ssh-approval-setup')).includes(next));
+    assert.equal(await page.textContent('#ssh-approve-existing'), setUp);
+    await page.snap('ssh-server-first');
+    await page.click('#ssh-approve-existing');
+    await page.click('#copy-ssh-authorize');
+    await page.waitForFunction(() => window.clipboard === 'Add-Content example');
+    assert.ok(await page.isHidden('#ssh-approval-setup'));
+    assert.equal(await page.textContent('#ssh-approve-existing'), pair);
+    await page.snap('ssh-approval');
+    await page.click('#ssh-approve-existing');
+    await page.waitForSelector('#ssh-approval-dialog', { state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.changes.splice(0)), [['SetupSSHServer'], ['ApprovePeerSSH', 'a', 'STUDIO-PC', 'request', true]]);
+    // Another account needs one approval. Windows can take minutes to install the server, and nothing else waits for it.
+    await page.evaluate(() => { Object.assign(window, { server: 0, standard: true }).hold.SetupSSHServer = []; });
+    await review();
+    assert.ok(await page.isHidden('#ssh-approve-existing'));
+    assert.ok(!(await page.textContent('#ssh-approval-setup')).includes(next));
+    await page.click('#ssh-approve');
+    await page.waitForSelector('#ssh-approval-dialog .notice');
+    await page.keyboard.press('Escape');
+    await page.click('#home-project-b');
+    await page.waitForSelector('#project');
+    await page.waitForFunction(() => window.hold.SetupSSHServer.length > 0);
+    await page.evaluate(() => window.release('SetupSSHServer'));
+    await page.changed(2);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['SetupSSHServer'], ['ApprovePeerSSH', 'a', 'STUDIO-PC', 'request', false]]);
+    await page.waitForSelector('#requests button', { state: 'detached' });
+  },
+
+  async 'set up what was selected in the installer'(page) {
+    // Any program on this PC can pass a selection, so nothing starts without an answer.
+    const [viewer, server, ready] = await page.evaluate(() => import('/i18n.js').then(({ t }) => [t('installMoonlight'), t('setupSSH'), t('sshServerReady', { port: 22 })]));
+    const asks = title => page.waitForFunction(text => document.querySelector('#confirm-dialog[open] #confirm-title')?.textContent === text, title);
+    await page.evaluate(() => {
+      window.selected = ['Moonlight', 'OpenSSH'];
+      window.emit('remote-setup');
+    });
+    await asks(viewer);
+    await page.keyboard.press('Escape');
+    await asks(server);
+    await page.snap('installer-selection');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.waitForFunction(text => document.getElementById('ssh-server-status').textContent === text, ready);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['SetupSSHServer']]);
+  },
+
+  async 'restart into an update'(page) {
+    const announce = update => page.evaluate(changes => { Object.assign(window.update, changes); window.emit('update-changed'); }, update);
+    await announce({ State: 'ready', Latest: 'v1.1.0', Waiting: 'work', Notes: 'https://example.test/notes' });
+    await page.waitForSelector('#update-strip');
+    await page.click('#update-strip [data-update-notes]');
+    await page.waitForFunction(() => window.opened === 'https://example.test/notes');
+    await page.snap('update');
+    await page.click('#defer-update');
+    await page.waitForSelector('#update-strip', { state: 'hidden' });
+    // A new announcement returns.
+    await announce({ Postponed: false, Waiting: '', RestartAt: 1798000000 });
+    await page.waitForSelector('#update-strip');
+    // Typed text holds back a restart until it is cleared.
+    await page.click('#show-join');
+    await page.fill('#code', 'SW2-example');
+    await page.waitForFunction(() => window.unsaved === true);
+    await page.fill('#code', '');
+    await page.waitForFunction(() => window.unsaved === false);
+    await page.evaluate(() => {
+      window.fail.ApplyUpdate = ['다른 PC가 맡긴 작업을 이 PC에서 실행하고 있습니다. 지금 재시작하면 작업이 중단됩니다', 'work-running'];
+      window.hold.ApplyUpdate = [];
+    });
+    // A restart asks before it stops running work, but never in the middle of
+    // another question.
+    await page.click('#restart-update');
+    await page.waitForFunction(() => window.hold.ApplyUpdate.length > 0);
+    await page.click('#show-welcome');
+    await page.click('#home-project-f');
+    await page.click('#project-error button');
+    await page.waitForSelector('#confirm-dialog[open]');
+    await page.evaluate(() => window.release('ApplyUpdate'));
+    await page.click('#confirm-dialog .danger');
+    await page.changed(2);
+    await page.waitForFunction(() => document.getElementById('confirm-name').textContent === 'v1.1.0');
+    await page.click('#confirm-dialog .danger');
+    await page.changed(3);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['DeferUpdate', 'v1.1.0'], ['RemoveProject', 'f'], ['ApplyUpdateAnyway', 'v1.1.0']]);
+  },
+
+  async 'change folders and devices'(page) {
+    // Home counts the tasks that the project page lists.
+    const unfinished = await page.evaluate(() => import('/i18n.js').then(({ t }) => t('workOpen', { count: '3' })));
+    await page.waitForFunction(text => document.querySelector('#home-project-a .home-facts').textContent.includes(text), unfinished);
+    await page.click('#home-project-a');
+    await page.waitForSelector('#sync-remaining');
+    assert.equal(await page.locator('#peers .peer-tasks > li').count(), 3);
+    await page.snap('project');
+    // What is wrong with a folder is said at the top and solved at the folder.
+    await page.evaluate(async () => {
+      const state = await window.desktop('Status', ['a']);
+      state.State = 'error';
+      Object.assign(state.Sync.folders[1], { State: 'missing', Error: '폴더를 찾을 수 없습니다. 드라이브 연결과 경로를 확인하세요' });
+      window.sessions.a = state;
+    });
+    await page.click('#project-error button');
+    await page.focused('#folders [data-id="a/a1"] [data-action="relocate"]');
+    await page.evaluate(() => { window.sessions = {}; });
+    await page.waitForSelector('#project-error', { state: 'hidden' });
+    // What "Manage" opens belongs to its device, so it opens above the tasks.
+    const studio = '#peers [data-id="a/STUDIO-PC"] ';
+    await page.click(studio + '[data-action="manage"]');
+    const top = async selector => (await page.locator(studio + selector).first().boundingBox()).y;
+    assert.ok(await top('.record-details') < await top('.peer-tasks button'));
+    await page.click(studio + '[data-action="revoke"]');
+    await page.waitForSelector('#confirm-dialog[open]');
+    // Enter must not confirm by accident.
+    await page.focused('#confirm-dialog .secondary');
+    await page.keyboard.press('Escape');
+    const folder = '#folders [data-id="a/a0"]';
+    await page.click(folder + ' [data-action="manage"]');
+    await page.click(folder + ' [data-action="unshare"]');
+    await page.click('#confirm-dialog .secondary');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.click(folder + ' [data-action="unshare"]');
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector(folder, { state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.changes), [['ChangeFolder', 'a', '', 'a0']]);
+    // The keyboard continues beside the row that is gone.
+    await page.focused('#folders button');
+    // An error appears where the person is working.
+    await page.evaluate(() => { window.fail.RevokeGuest = '동기화 중인 폴더를 확인할 수 없습니다'; });
+    await page.click('#peers [data-id="a/STUDIO-PC"] [data-action="revoke"]');
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector('#notice[data-error="true"]');
+    await page.setViewportSize({ width: 620, height: 460 });
+    await page.snap('compact');
+    await page.click('#show-welcome');
+    await page.snap('compact-home');
+  },
+
+  async 'let another PC run commands here'(page) {
+    const row = '#peers [data-id="a/STUDIO-PC"]';
+    const button = action => `${row} [data-action="${action}"]`;
+    await page.click('#home-project-a');
+    await page.click(button('manage'));
+    assert.ok(await page.isHidden(button('withdraw-commands')));
+    // Windows shows the question. The page stays usable until it is answered.
+    await page.evaluate(() => { window.hold.AllowPeerCommands = []; });
+    await page.click(button('allow-commands'));
+    await page.waitForFunction(() => window.hold.AllowPeerCommands.length === 1);
+    await page.click(button('revoke'));
+    await page.click('#confirm-dialog .secondary');
+    await page.evaluate(() => window.release('AllowPeerCommands'));
+    await page.waitForSelector(button('stop-command'));
+    assert.ok(await page.isHidden(button('allow-commands')));
+    const commands = row + ' .commands-running li';
+    const stop = run => `${commands}[data-id="${run}"] [data-action="stop-command"]`;
+    assert.match(await page.getAttribute(stop(7), 'aria-label'), /npm test$/); // Not the name of the PC.
+    assert.deepEqual(await page.locator(commands + ' code').allTextContents(), ['npm test ⏎ npm run build', 'cargo build']);
+    await page.snap('commands');
+    // A refresh must not take the button away from under a click.
+    assert.ok(await page.$eval(stop(7), control => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return control.isConnected;
+    }));
+    // The next command moves up to where the stopped one was. A second press leaves it alone.
+    await page.focus(stop(7));
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#confirm-dialog[open]');
+    assert.equal(await page.textContent('#confirm-name'), 'Studio PC · Product workspace');
+    assert.equal(await page.textContent('#confirm-id'), 'npm test ⏎ npm run build');
+    const here = await page.evaluate(() => import('/i18n.js').then(({ t }) => t('commandHere')));
+    assert.ok((await page.textContent('#confirm-effect')).includes(here)); // The name is that of the other PC.
+    await page.snap('stop-command');
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector(stop(7), { state: 'detached' });
+    await page.focused(stop(8));
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#confirm-dialog', { state: 'hidden' });
+    // The person learns what else ends the commands.
+    const [ends, others] = await page.evaluate(() => import('/i18n.js').then(({ t }) => [t('commandsLeave'), t('stopManagerHint')]));
+    await page.click('#sync-toggle');
+    const effect = await page.textContent('#confirm-effect');
+    assert.ok(effect.includes(ends) && effect.includes(others));
+    await page.click('#confirm-dialog [value="cancel"].secondary');
+    await page.evaluate(() => { window.hold.RevokeGuest = []; });
+    await page.click(button('revoke'));
+    assert.ok((await page.textContent('#confirm-effect')).includes(ends));
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.waitForSelector(button('revoke') + '[aria-busy="true"]');
+    // They can be stopped while the project is busy with another change.
+    await page.click(stop(8));
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector(row + ' .commands-running', { state: 'hidden' });
+    // The other PC can still sign in over SSH.
+    const signsIn = await page.evaluate(async () => {
+      const state = await window.desktop('Status', ['a']);
+      state.Sync.peers = state.Sync.peers.map(peer => ({ ...peer, sshApproved: peer.id === 'STUDIO-PC' }));
+      window.sessions.a = state;
+      return (await import('/i18n.js')).t('commandsSSHStays', { name: 'Studio PC' });
+    });
+    await page.waitForSelector(button('revoke-ssh'));
+    await page.click(button('withdraw-commands'));
+    const withdrawn = await page.textContent('#confirm-effect');
+    assert.ok(withdrawn.includes('Product workspace') && withdrawn.includes(signsIn)); // Another project can still allow them.
+    await page.evaluate(() => { delete window.sessions.a; });
+    await page.snap('withdraw-commands');
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector(button('allow-commands'));
+    // The same PC can still use this one through another project.
+    assert.ok((await page.textContent('#notice')).includes('Material library'));
+    await page.evaluate(() => window.release('RevokeGuest'));
+    await page.waitForSelector(button('revoke') + ':not([aria-busy])');
+    assert.deepEqual(await page.evaluate(() => window.changes), [
+      ['AllowPeerCommands', 'a', 'STUDIO-PC'], ['StopPeerCommand', 'a', 'STUDIO-PC', 7], ['StopPeerCommand', 'a', 'STUDIO-PC', 8],
+      ['WithdrawPeerCommands', 'a', 'STUDIO-PC'], ['RevokeGuest', 'a', 'STUDIO-PC'],
+    ]);
+    // The person can answer the question while the window shows another project.
+    await page.evaluate(() => {
+      window.fail.AllowPeerCommands = '열려 있는 명령 실행 확인 창에 먼저 답하세요';
+      window.hold.AllowPeerCommands = [];
+    });
+    await page.click(button('allow-commands'));
+    await page.waitForFunction(() => window.hold.AllowPeerCommands.length === 1);
+    await page.click('#show-welcome');
+    await page.click('#home-project-b');
+    await page.evaluate(() => window.release('AllowPeerCommands'));
+    await page.waitForSelector('#notice[data-error="true"]');
+    assert.ok((await page.textContent('#notice')).includes('Product workspace'));
+    // An error about one device of a project also tells which project it is.
+    await page.evaluate(() => {
+      window.fail = { WithdrawPeerCommands: 'permission file in use' };
+      window.hold.WithdrawPeerCommands = [];
+      return window.desktop('AllowPeerCommands', ['a', 'STUDIO-PC']);
+    });
+    await page.click('#sidebar-project-a');
+    await page.click(button('manage'));
+    await page.click(button('withdraw-commands'));
+    await page.click('#confirm-dialog .danger');
+    await page.waitForFunction(() => window.hold.WithdrawPeerCommands.length === 1);
+    await page.evaluate(() => { window.hold.Status = []; });
+    await page.click('#sidebar-project-b');
+    await page.waitForSelector('#notice[data-error="true"]', { state: 'hidden' });
+    await page.evaluate(() => window.release('WithdrawPeerCommands'));
+    await page.waitForSelector('#notice[data-error="true"]');
+    assert.ok((await page.textContent('#notice')).includes('Product workspace'));
+    // To try again, nobody has to wait for the state of the other project.
+    await page.click('#sidebar-project-a');
+    await page.waitForSelector(button('withdraw-commands') + ':not([aria-disabled])', { state: 'attached' });
+  },
+
+  // The commands of another PC go on while the engine is too busy to answer.
+  async 'end commands without the sync engine'(page) {
+    const row = '#peers [data-id="a/STUDIO-PC"]';
+    const button = action => `${row} [data-action="${action}"]`;
+    const end = async action => {
+      await page.click(button(action));
+      await page.click('#confirm-dialog .danger');
+    };
+    await page.evaluate(() => {
+      window.fail.Status = '동기화 엔진이 응답하지 않습니다. 잠시 후 다시 시도하세요';
+      return window.desktop('AllowPeerCommands', ['a', 'STUDIO-PC']);
+    });
+    await page.click('#home-project-a');
+    await page.waitForSelector('#project-error:not([hidden])');
+    assert.equal(await page.textContent(row + ' .record-title strong'), 'Studio PC');
+    await page.snap('commands-without-engine');
+    await end('stop-command');
+    await page.waitForFunction(query => document.querySelectorAll(query).length === 1, row + ' .commands-running li');
+    await end('stop-command');
+    await page.waitForSelector(row + ' .commands-running', { state: 'hidden' });
+    await page.click(button('manage'));
+    assert.ok(await page.isHidden(button('revoke'))); // Whether it is still a member is open.
+    // So is whether it can sign in over SSH.
+    const signIn = await page.evaluate(() => import('/i18n.js').then(({ t }) => t('commandsSSHMayStay', { name: 'Studio PC' })));
+    await page.click(button('withdraw-commands'));
+    assert.ok((await page.textContent('#confirm-effect')).includes(signIn));
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector(row, { state: 'detached' });
+    // The last state stays on the page when the engine falls silent later.
+    await page.evaluate(() => { window.fail = {}; });
+    await page.waitForSelector(button('allow-commands'), { state: 'attached' });
+    await page.click(button('manage'));
+    await page.click(button('allow-commands'));
+    await page.waitForSelector(button('stop-command'));
+    await page.evaluate(() => { window.fail.Status = 'status unavailable'; });
+    await page.waitForSelector('#project-error:not([hidden])');
+    await end('withdraw-commands');
+    await page.waitForSelector(button('withdraw-commands'), { state: 'hidden' });
+    // The permission outlives the sync, and so does the way to withdraw it.
+    await page.evaluate(() => {
+      window.fail = {};
+      Object.assign(window.catalog.Projects.find(({ ID }) => ID === 'd'), { Role: 'guest', HostID: 'STUDIO-PC' });
+      window.catalog.Commands = { d: { 'STUDIO-PC': { name: 'Studio PC', permission: 'allowed' }, 'NOTEBOOK': { name: 'Notebook', permission: 'denied' } } };
+    });
+    await page.click('#sidebar-project-d');
+    const stopped = '#peers [data-id="d/STUDIO-PC"]';
+    await page.click(stopped + ' [data-action="manage"]');
+    assert.ok(await page.isVisible(stopped + ' [data-action="withdraw-commands"]'));
+    assert.equal(await page.locator('#peers [data-id="d/NOTEBOOK"]').count(), 0);
+    await page.click('#show-project-settings');
+    await page.click('#remove-project');
+    await page.waitForSelector('#remove-project-commands:not([hidden])');
+    await page.click('#cancel-remove-project');
+    // Another change can hold a project for minutes, and its state waits with it.
+    await page.click('#show-welcome');
+    await page.evaluate(() => {
+      window.hold.Status = [];
+      return window.desktop('AllowPeerCommands', ['a', 'STUDIO-PC']);
+    });
+    // Somebody who comes back waits as long as the first time.
+    assert.ok(await page.evaluate(async () => {
+      for (const pause of [1500, 700]) {
+        document.getElementById('show-welcome').click();
+        document.getElementById('sidebar-project-a').click();
+        await new Promise(resolve => setTimeout(resolve, pause));
+      }
+      return document.getElementById('project-loading').checkVisibility();
+    }));
+    await end('stop-command');
+    await page.waitForFunction(query => document.querySelectorAll(query).length === 1, row + ' .commands-running li');
+    assert.ok(await page.isHidden('#project-error')); // Nothing has failed.
+    assert.ok(await page.isVisible('#sync-about'));
+    await page.waitForSelector('#peers [data-id="a/name/Old PC"]');
+    assert.ok(await page.isHidden('#peers [data-id="a/name/Old PC"] .record-title .state')); // Nor is it known who takes part.
+    await page.snap('commands-while-busy');
+    // What fails can be tried again at once.
+    await page.evaluate(() => { window.fail.WithdrawPeerCommands = 'permission file in use'; });
+    await page.click(button('manage'));
+    await end('withdraw-commands');
+    await page.waitForFunction(() => document.getElementById('notice').textContent.includes('permission file in use'));
+    await page.evaluate(() => { window.fail = {}; });
+    await end('withdraw-commands');
+    await page.waitForSelector(row + ' .commands-running', { state: 'hidden' });
+    await page.evaluate(() => window.desktop('AllowPeerCommands', ['a', 'STUDIO-PC']));
+    // The page follows the list until the state arrives.
+    await page.evaluate(() => { window.catalog.Projects[0].Project.Name = 'Product studio'; });
+    await page.waitForFunction(() => document.getElementById('project-name').textContent === 'Product studio');
+    await page.evaluate(() => window.release('Status'));
+    await page.waitForSelector('#sync-state[data-state="syncing"]');
+    // The command ends by itself while the question about it is open. The keyboard stays with the devices.
+    await page.focus(button('stop-command'));
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#confirm-dialog[open]');
+    await page.evaluate(() => { window.catalog.Commands.a['STUDIO-PC'].running = []; });
+    await page.waitForSelector(row + ' .commands-running', { state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await page.focused('#members-title');
+  },
+
+  async 'use a project whose state is late'(page) {
+    const hold = () => page.evaluate(() => { window.hold.Status = []; });
+    const arrive = async () => {
+      await page.evaluate(() => window.release('Status'));
+      await page.waitForSelector('#sync-state[data-state="syncing"]');
+    };
+    // The tasks do not need it. They open at once and not later, over something else.
+    await hold();
+    await page.click('#project-needs [data-id="work/a"] button');
+    await page.waitForSelector('#project-task-list > li');
+    assert.equal(await page.textContent('#project-tasks-project'), 'Product workspace');
+    // After one task, the next one can be completed.
+    await page.check('#project-task-filters [value="working"]', { force: true });
+    await page.click('#project-task-list [data-id="t1"] [data-action="complete"]');
+    await page.fill('#task-completion-note', 'Checked');
+    await page.click('#task-completion-submit');
+    await page.waitForSelector('#task-completion-dialog:not([open])', { state: 'attached' });
+    await page.waitForSelector('#task-completion-submit:not([aria-disabled])', { state: 'attached' });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#sync-state[data-state="unknown"]');
+    // The list has the marks of a folder change that is being made now.
+    await page.evaluate(() => {
+      Object.assign(window.catalog.Projects[0], { PendingFolderAdds: ['a1'], PendingFolderRemoves: ['a2'] });
+      window.catalog.Projects[0].Project.Name = 'Product studio';
+    });
+    await page.waitForFunction(() => document.getElementById('project-name').textContent === 'Product studio');
+    assert.ok(await page.isHidden('#folders-removed'));
+    assert.ok(await page.isHidden('#folders [data-id="a/a1"] .state'));
+    // The state brings the ID of a device and with it another row. The keyboard stays on the task.
+    await page.focus('#peers [data-id="a/name/Studio PC"] [data-id="h1"] button');
+    await arrive();
+    await page.waitForSelector('#peers [data-id="a/name/Studio PC"]', { state: 'detached' });
+    await page.focused('#peers [data-id="a/STUDIO-PC"] [data-id="h1"] button');
+    assert.ok(await page.isHidden('#project-tasks-dialog'));
+    // Whoever has gone on to the settings meanwhile stays there.
+    await page.click('#show-welcome');
+    await hold();
+    await page.click('#home-project-a');
+    await page.click('#show-settings');
+    await page.evaluate(() => window.release('Status'));
+    await page.waitForSelector('#sync-state[data-state="syncing"]', { state: 'attached' });
+    assert.ok(await page.isVisible('#settings-query'));
+    // A request that the page does not show yet is reviewed once it does, also
+    // when the window has been to the tray and asks for the state again.
+    await page.click('#show-welcome');
+    await hold();
+    await page.click('#home-needs [data-id="join/a/NEW-PC"] button');
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.hold.Status.shift()();
+    });
+    await arrive();
+    await page.focused('#host-approval-code');
+    // The list can tell of it before the state of an open page does.
+    await page.evaluate(() => { window.requests = window.catalog.Requests.splice(0); });
+    await page.waitForSelector('#pending', { state: 'hidden' });
+    await hold();
+    await page.evaluate(() => { window.catalog.Requests = window.requests; });
+    for (let press = 0; press < 2; press++) await page.click('#strip [data-id="join/a/NEW-PC"] button');
+    assert.equal(await page.evaluate(() => window.hold.Status.length), 1); // Pressing it puts nothing off.
+    await arrive();
+    await page.focused('#host-approval-code');
+    // Another project waits neither for a change to this one nor with its page. The
+    // state of b never comes.
+    await page.evaluate(() => { window.hold.StopProject = []; });
+    await page.click('#sync-toggle');
+    await hold();
+    await page.click('#sidebar-project-b');
+    await page.evaluate(() => window.release('StopProject'));
+    await page.click('#sidebar-project-a');
+    await page.waitForSelector('#sync-state[data-state="unknown"]');
+    await page.waitForSelector('#sync-toggle:not([aria-disabled])');
+    await page.click('#sidebar-project-b');
+    await page.waitForSelector('#sync-state[data-state="unknown"]');
+    await page.evaluate(() => { delete window.hold.Status; });
+    await page.click('#sidebar-project-a');
+    await page.waitForSelector('#sync-state[data-state="stopped"]');
+    await page.evaluate(() => { window.catalog.States.a = 'syncing'; });
+    await page.waitForSelector('#sync-state[data-state="syncing"]');
+    // The same holds when the change is over, and only its reading is still under way.
+    await hold();
+    await page.click('#sync-toggle');
+    await page.changed(3);
+    await page.evaluate(() => {
+      window.earlier = window.hold.Status;
+      window.hold.Status = [];
+    });
+    await page.click('#sidebar-project-b');
+    await page.evaluate(() => {
+      window.earlier.forEach(answer => answer());
+      delete window.hold.Status;
+    });
+    await page.click('#sidebar-project-a');
+    await page.waitForSelector('#sync-state[data-state="stopped"]');
+    await page.waitForSelector('#sync-toggle:not([aria-disabled])');
+    await page.evaluate(() => { window.catalog.States.a = 'syncing'; });
+    // Nothing waits for the state only because somebody has looked at the question.
+    await page.click('#show-welcome');
+    await hold();
+    await page.click('#home-project-a');
+    await page.waitForSelector('#sync-state[data-state="unknown"]');
+    await page.click('#show-project-settings');
+    await page.click('#remove-project');
+    await page.waitForSelector('#remove-project-dialog[open]');
+    const mayReturn = await page.evaluate(async () => (await import('/i18n.js')).t('removalMayReturn'));
+    assert.ok((await page.textContent('#remove-project-effect')).includes(mayReturn));
+    await page.click('#cancel-remove-project');
+    await page.waitForTimeout(2000); // The list is read meanwhile, and the controls are painted.
+    assert.ok(await page.isVisible('#project'));
+    assert.equal(await page.locator('#project [data-changes="project"][aria-disabled]').count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['CompleteProjectTask', 'a', 't1', 2, 'Checked'], ['StopProject', 'a'], ['StopProject', 'a']]);
+  },
+
+  // Another change can hold up the end of a project for minutes.
+  async 'go on while projects are disconnected'(page) {
+    const hold = () => page.evaluate(() => { window.hold.RemoveProject = []; });
+    const release = () => page.evaluate(() => window.release('RemoveProject'));
+    const disconnect = async id => {
+      await page.click('#sidebar-project-' + id);
+      await page.click('#show-project-settings');
+      await page.click('#remove-project');
+      await page.click('#confirm-project-removal');
+    };
+    const failure = '다른 Syncworking 창에서 이 프로젝트의 동기화를 먼저 중지하세요';
+    const [goesOn, done, failed] = await page.evaluate(async message => {
+      const { t, translateError } = await import('/i18n.js');
+      return [t('stillRemoving'), t('removed'), translateError(message)].map(text => ': ' + text);
+    }, failure);
+    const told = (place, ...lines) => page.waitForFunction(([selector, text]) => document.querySelector(selector).textContent === text, [place, lines.join('\n')]);
+    // Nobody has to wait in the dialog, or on a page that has no use any more.
+    await hold();
+    await page.evaluate(message => { window.fail.RemoveProject = message; }, failure);
+    await disconnect('a');
+    await page.keyboard.press('Escape');
+    await told('#notice', 'Product workspace' + goesOn);
+    await page.focused('#home-title');
+    // The result of another one does not hide that this one has failed.
+    await page.evaluate(() => { delete window.fail.RemoveProject; });
+    await disconnect('b');
+    await page.evaluate(() => window.hold.RemoveProject.shift()());
+    await told('#remove-project-dialog .notice', 'Product workspace' + failed);
+    await release();
+    await page.waitForSelector('#sidebar-project-b', { state: 'detached' });
+    await told('#notice', 'Product workspace' + failed, 'Illustrations' + done);
+    assert.ok(await page.isVisible('#welcome'));
+    // Whoever has gone on to another project stays there.
+    await hold();
+    await disconnect('a');
+    await page.click('#cancel-remove-project');
+    await page.click('#sidebar-project-d');
+    await page.waitForSelector('#notice', { state: 'hidden' });
+    await release();
+    await page.waitForSelector('#sidebar-project-a', { state: 'detached' });
+    await told('#notice', 'Product workspace' + done);
+    assert.equal(await page.textContent('#project-name'), 'Reference');
+    // The settings of a project go with its page.
+    await hold();
+    await disconnect('d');
+    await page.click('#cancel-remove-project');
+    await page.click('#sidebar-project-d');
+    await page.click('#show-project-settings');
+    await release();
+    await page.waitForSelector('#project-settings-dialog', { state: 'hidden' });
+    await told('#notice', 'Reference' + done);
+    assert.ok(await page.isVisible('#welcome'));
+    // Those of the app stay open, with Home behind them.
+    await page.evaluate(() => { window.hold.StopProject = []; });
+    await page.click('#sidebar-project-e');
+    await page.click('#project-error button');
+    await page.click('#show-settings');
+    await page.evaluate(() => window.release('StopProject'));
+    await page.waitForSelector('#sidebar-project-e', { state: 'detached' });
+    assert.ok(await page.isVisible('#settings-query'));
+    await page.click('#close-settings');
+    assert.ok(await page.isVisible('#welcome'));
+    assert.deepEqual(await page.evaluate(() => window.changes),
+      [['RemoveProject', 'b'], ['RemoveProject', 'a'], ['RemoveProject', 'd'], ['StopProject', 'e']]);
+  },
+
+  async 'show where a folder is now'(page) {
+    await page.evaluate(() => {
+      const missing = { ID: 'd0', State: 'missing', Error: '폴더를 찾을 수 없습니다. 드라이브 연결과 경로를 확인하세요' };
+      window.sessions.d = { State: 'error', Sync: { running: true, deviceId: 'THIS-PC', folders: [missing] } };
+    });
+    await page.click('#home-project-d');
+    const locate = '#folders [data-id="d/d0"] [data-action="relocate"]';
+    const choose = async path => {
+      await page.evaluate(chosen => { window.chosen = chosen; }, path);
+      await page.click(locate);
+    };
+    await choose('/moved/Archives');
+    await page.changed(1);
+    // The files of any other folder go to every device.
+    await choose('/copies/Archives');
+    await page.waitForSelector('#confirm-dialog[open]');
+    await page.snap('relocate');
+    await page.click('#confirm-dialog .secondary');
+    await choose('');
+    await page.waitForSelector(locate + ':not([aria-busy])');
+    assert.ok(await page.isHidden('#confirm-dialog'));
+    await choose('/copies/Archives');
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.changed(2);
+    assert.deepEqual(await page.evaluate(() => window.changes),
+      ['/moved/Archives', '/copies/Archives'].map(path => ['RelocateFolder', 'd', 'd0', path]));
+    assert.equal(await page.evaluate(() => window.offered), '');
+    // Another folder can be there. A person looks at it and can go on with it.
+    const place = await page.evaluate(() => {
+      const [folder] = window.sessions.d.Sync.folders;
+      folder.State = 'unrecognized';
+      folder.Error = '이 경로에 다른 폴더가 있어 동기화를 멈췄습니다. 원래 폴더를 되돌려 놓거나, 이 폴더를 쓰려면 ‘폴더 위치 지정’에서 선택하세요';
+      return window.catalog.Projects.find(project => project.ID === 'd').Project.Folders[0].Path;
+    });
+    await page.waitForSelector('#folders [data-id="d/d0"] [data-action="open"]');
+    await page.snap('replaced');
+    await choose(place);
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.changed(3);
+    assert.equal(await page.evaluate(() => window.offered), place);
+  },
+
+  async 'connect the agents of this PC'(page) {
+    await page.click('#home-project-a');
+    const folder = '#folders [data-id="a/a0"]';
+    await page.click(folder + ' [data-action="manage"]');
+    const connection = `${folder} .agent-connections [data-id="codex"]`;
+    await page.click(connection + ' button');
+    await page.changed(1);
+    // The same button connects the agent again and keeps the focus.
+    await page.waitForFunction(() => window.catalog.AgentConnections.a.a0[0].state === 'removed');
+    await page.focused(connection + ' button:not([aria-disabled])');
+    await page.snap('agents');
+    await page.keyboard.press('Enter');
+    await page.changed(2);
+    // There is nothing to disconnect for a client that is not installed.
+    assert.ok(await page.isHidden(folder + ' .agent-connections [data-id="claude"] button'));
+    // The offer to renew instructions ends once they are current.
+    await page.click(folder + ' [data-action="instructions"]');
+    await page.waitForSelector(folder + ' [data-action="instructions"]', { state: 'hidden' });
+    await page.waitForSelector('#notice');
+    await page.click('#show-settings');
+    await page.click('[aria-controls="settings-device"]');
+    await page.check('#model-review');
+    await page.changed(4);
+    assert.deepEqual(await page.evaluate(() => window.changes), [
+      ['RemoveAgentSetup', 'a', 'a0', 'codex'], ['RestoreAgentSetup', 'a', 'a0', 'codex'], ['AddAgentInstructions', 'a', 'a0'], ['SetModelReview', true],
+    ]);
+    // A failed change shows the setting as it is.
+    await page.evaluate(() => { window.fail.SetModelReview = '이 설정은 데스크톱 앱에서 바꿀 수 있습니다'; });
+    await page.click('#model-review');
+    await page.waitForSelector('#settings-notice[data-error="true"]');
+    assert.ok(await page.isChecked('#model-review'));
+  },
+
+  async 'transfer Git commits'(page) {
+    await page.click('#home-project-a');
+    const folder = '#folders [data-id="a/a1"]';
+    await page.click(folder + ' [data-action="manage"]');
+    await page.click(folder + ' [data-action="git"]');
+    // A transfer can take long, so it can be cancelled. That is no error.
+    await page.evaluate(() => {
+      window.hold.PullGitFolder = [];
+      window.fail.PullGitFolder = ['Git 작업을 취소했습니다', 'git-cancelled'];
+    });
+    await page.click('#git-pull');
+    await page.click('#cancel-git-transfer');
+    await page.changed(1);
+    await page.evaluate(() => window.release('PullGitFolder'));
+    await page.waitForSelector('#git-folder-dialog .notice[data-error="false"]');
+    assert.ok(await page.isHidden('#cancel-git-transfer'));
+    // The drive of a checkout can be away. The dialog still names the place.
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { window.checkout = { Path: '' }; });
+    await page.click(folder + ' [data-action="git"]');
+    await page.waitForSelector('#git-folder-dialog .notice[data-error="true"]');
+    assert.equal(await page.inputValue('#git-checkout-path'), '/projects/Documents');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { delete window.checkout; });
+    await page.click(folder + ' [data-action="git"]');
+    await page.waitForSelector('#git-push');
+    // It also goes on without the dialog. The result then names the folder.
+    await page.evaluate(() => { window.hold.PushGitFolder = []; });
+    await page.click('#git-push:not([aria-disabled])');
+    await page.waitForSelector('#cancel-git-transfer');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.release('PushGitFolder'));
+    await page.waitForFunction(() => document.getElementById('notice').textContent.startsWith('Documents: '));
+    assert.deepEqual(await page.evaluate(() => window.changes), [['CancelGitFolder', 'a', 'a1'], ['PushGitFolder', 'a', 'a1']]);
+  },
+
+  async 'look after the work of agents'(page) {
+    // Devices without any task look idle, so the page says if it cannot tell.
+    await page.evaluate(() => { window.fail.ProjectWork = 'task store unavailable'; });
+    await page.click('#home-project-a');
+    await page.waitForSelector('#members-failed');
+    await page.evaluate(() => { window.fail = {}; });
+    await page.waitForSelector('#members-failed', { state: 'hidden' });
+    // Its last reports stay when a device has left or was renamed.
+    await page.waitForSelector('#peers [data-id="a/name/Old PC"] .record-title .state');
+    // The keyboard goes on at the next task when one ends, and not at a button of its device.
+    await page.evaluate(() => {
+      const [task] = window.work.tasks;
+      window.work.tasks.unshift(...['n1', 'n2'].map(id => ({ ...task, id, title: 'Task ' + id })));
+    });
+    await page.focus('#peers [data-id="n1"] button');
+    await page.evaluate(() => { window.work.tasks.shift(); });
+    await page.waitForSelector('#peers [data-id="n1"]', { state: 'detached' });
+    assert.ok(await page.evaluate(() => document.activeElement.closest('.peer-tasks')));
+    await page.evaluate(() => { window.work.tasks.shift(); });
+    const rows = count => page.waitForFunction(expected => document.querySelectorAll('#project-task-list > li').length === expected, count);
+    const act = async (row, action, confirm) => {
+      await page.click(`#project-task-list [data-id="${row}"] [data-action="${action}"]`);
+      if (confirm) await page.click('#confirm-dialog [value="confirm"]');
+    };
+    await page.click('#show-project-tasks');
+    await rows(33);
+    await page.snap('tasks');
+    // Only the newest finished work is loaded at first.
+    await page.click('#older-project-tasks');
+    await rows(35);
+    assert.ok(await page.isHidden('#older-project-tasks'));
+    // All that ended today is there, and the next click still adds as many as usual.
+    await page.evaluate(() => {
+      const { work } = window;
+      const done = work.tasks.find(({ id }) => id === 'done0');
+      work.tasks.unshift(...Array.from({ length: 70 }, (_, i) => ({ ...done, id: 'today' + i, updated_at: new Date().toISOString() })));
+    });
+    await rows(73);
+    await page.click('#older-project-tasks');
+    await rows(103);
+    await page.evaluate(() => { window.work.tasks.splice(0, 70); });
+    await rows(35);
+    await page.check('#project-task-filters [value="issue"]', { force: true });
+    await rows(2);
+    // Whatever needs attention says what to do.
+    assert.equal(await page.locator('#project-task-list .task-help:visible').count(), 2);
+    // A report of another version can have a code that is unknown here. The rows after it stay as they are.
+    await page.evaluate(() => {
+      const [request] = window.work.handoffs;
+      window.work.handoffs.unshift({ ...request, id: 'h0', state: 'issue', code: 'issue.later', inputs_changed: false, local_requester: false, local_worker: true, updated_at: new Date().toISOString() });
+    });
+    await rows(3);
+    assert.ok((await page.locator('#project-task-list h3').allTextContents()).every(Boolean));
+    await page.evaluate(() => { window.work.handoffs.shift(); });
+    await rows(2);
+    // Paths belong to a folder, and texts with a code are shown in the person's language.
+    const fields = await page.textContent('#project-task-list [data-id="t2"] .task-fields');
+    assert.ok(fields.includes('Documents') && !fields.includes('Stored text'), fields);
+    await act('h1', 'cancel', true);
+    await rows(1);
+    await act('t2', 'close', true);
+    await rows(0);
+    // What somebody has to answer can be read without opening anything.
+    const ask = answer => page.evaluate(reply => {
+      const task = window.work.tasks.find(({ id }) => id === 't1');
+      task.questions = [{ kind: 'scope', question: 'Do the menus belong to it?', device: 'Studio PC', ...reply }];
+    }, answer);
+    await ask({});
+    await rows(1);
+    const question = await page.locator('#project-task-list [data-id="t1"] .task-question').innerText();
+    assert.ok(question.includes('Do the menus belong to it?') && question.includes('Studio PC'), question);
+    await ask({ answer: { outcome: 'working', text: 'Yes' } });
+    await rows(0);
+    await page.waitForSelector('#project-tasks-message');
+    assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'BODY');
+    await page.check('#project-task-filters [value="working"]', { force: true });
+    await act('t1', 'complete');
+    await page.focused('#task-completion-note');
+    await page.fill('#task-completion-note', 'Checked every text');
+    await page.click('#task-completion-submit');
+    await page.waitForSelector('#task-completion-dialog:not([open])', { state: 'attached' });
+    assert.deepEqual(await page.evaluate(() => window.changes), [
+      ['CancelAgentHandoff', 'a', 'a0', 'h1'], ['CloseProjectTask', 'a', 't2', 1], ['CompleteProjectTask', 'a', 't1', 2, 'Checked every text'],
+    ]);
+  },
+
+  async 'follow the changes of a file'(page) {
+    const file = { FolderID: 'b0', Folder: 'Artwork', Path: 'notes/draft.md', AuthorVerified: true };
+    const first = { ...file, Time: '2026-12-22T09:00:00Z', Comparison: 'baseline', After: 'first' };
+    const second = { ...file, Time: '2026-12-22T10:00:00Z', Comparison: 'text', Before: 'first', After: 'second' };
+    const contributors = files => [{ DeviceID: 'THIS-PC', Name: 'My PC', Files: files }];
+    const recent = [{ ...second, DeviceID: 'NOTEBOOK', Device: 'Notebook' }];
+    const answer = answers => page.evaluate(changes => Object.assign(window, changes), answers);
+    await page.addInitScript(() => { window.indexing = true; });
+    await page.reload();
+    await answer({ activity: { Contributors: [], Indexing: true }, versions: { Versions: [first], Indexing: true } });
+    await page.click('#home-project-b');
+    // The last changes stand on the project page. A long history is taken in bit
+    // by bit, and no answer without changes takes away what is already there.
+    const nextAnswer = async answers => {
+      await page.evaluate(() => { window.hold.RecentChanges = []; });
+      await page.waitForFunction(() => window.hold.RecentChanges.length > 0);
+      await page.evaluate(changes => { Object.assign(window, changes); window.release('RecentChanges'); }, answers);
+    };
+    await nextAnswer({ recent });
+    await page.waitForSelector('#recent-changes button');
+    await nextAnswer({ recent: [] });
+    await nextAnswer({ recent: [] });
+    assert.equal(await page.locator('#recent-changes button').count(), 1);
+    assert.ok(await page.isVisible('#recent-status'));
+    await nextAnswer({ recent, indexing: false });
+    await page.waitForSelector('#recent-status', { state: 'hidden' });
+    // They lead to their history.
+    await page.click('#recent-changes button');
+    await page.waitForSelector('#activity-history-dialog[open]');
+    await page.keyboard.press('Escape');
+    await page.click('#show-project-activity');
+    // A long history shows what is ready while the rest is indexed.
+    await page.waitForSelector('#project-activity-status');
+    await answer({ activity: { Contributors: contributors([first]), Indexing: true } });
+    await page.click('#activity-devices .activity-files button');
+    await page.waitForSelector('#activity-history-diff');
+    await page.waitForFunction(() => document.getElementById('activity-history-version').length === 1);
+    // The newest version stays selected until the person picks another one.
+    await answer({ activity: { Contributors: contributors([second]), Indexing: false }, versions: { Versions: [second, first], Indexing: false } });
+    await page.waitForSelector('#activity-history-diff .diff-line');
+    assert.equal(await page.inputValue('#activity-history-version'), second.Time);
+    await page.selectOption('#activity-history-version', first.Time);
+    await page.waitForSelector('#activity-history-diff .diff-line', { state: 'detached' });
+    await page.click('#refresh-activity-history');
+    await page.waitForFunction(() => document.getElementById('activity-history-diff').textContent.includes('Before'));
+    assert.equal(await page.inputValue('#activity-history-version'), first.Time);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#project-activity-status', { state: 'hidden' });
+    assert.equal(await page.locator('#activity-devices time').getAttribute('datetime'), second.Time);
+    // Nothing repaints this report while it is open, so its times are fixed.
+    assert.match(await page.textContent('#activity-devices time'), /\d:\d\d/);
+    // A message appears in front of the page behind the dialog.
+    await page.click('#copy-project-activity');
+    await page.waitForSelector('#project-activity-dialog .notice');
+    await page.snap('activity');
+  },
+
+  async 'invite a PC'(page) {
+    await page.evaluate(() => { window.catalog.Requests = []; });
+    await page.click('#home-project-a');
+    await page.click('#toggle-invite');
+    // A member that is connected needs no invitation.
+    assert.equal(await page.locator('#direct-targets > li').count(), 1);
+    await page.click('#issue-button');
+    await page.waitForSelector('#issued-code');
+    await page.click('#copy');
+    await page.waitForFunction(() => window.clipboard === 'SW2-example');
+    await page.click('#direct-targets button');
+    await page.changed(2);
+    await page.snap('invite');
+    // Another PC has used the code. Its request takes the place of the options.
+    await page.focus('#copy');
+    await page.evaluate(() => {
+      window.sessions = {};
+      window.catalog.Requests = [{ Kind: 'join', ProjectID: 'a', DeviceID: 'NEW-PC', Name: 'New PC' }];
+    });
+    await page.focused('#pending-title');
+    assert.ok(await page.isHidden('#invitation'));
+    await page.waitForFunction(() => window.spoken.some(text => text.includes('New PC')));
+    // A PC that left can return. One that is back as another device cannot.
+    await page.evaluate(() => {
+      window.catalog.Requests = [];
+      const peers = [
+        { id: 'OLD-OFFICE', name: 'Office PC', connected: false, nearbyId: 'office' },
+        { id: 'OLD-STUDIO', name: 'Studio PC', connected: false, nearbyId: 'studio', replaced: true },
+        { id: 'NEW-STUDIO', name: 'Studio PC', connected: true, nearbyId: 'studio' },
+      ];
+      window.sessions.a = { Sync: { running: true, deviceId: 'THIS-PC', peers } };
+    });
+    await page.waitForSelector('#peers [data-id="a/OLD-OFFICE"] [data-action="invite"]');
+    const state = id => page.textContent(`#peers [data-id="a/${id}"] .record-title .state`);
+    assert.ok(await page.isHidden('#peers [data-id="a/OLD-STUDIO"] [data-action="invite"]'));
+    assert.notEqual(await state('OLD-STUDIO'), await state('OLD-OFFICE'));
+    // The invitation waits above the devices. Whoever sent it from a row far
+    // below sees that, and cannot send a second one.
+    const again = '#peers [data-id="a/OLD-OFFICE"] [data-action="invite"]';
+    await page.setViewportSize({ width: 620, height: 460 });
+    await page.evaluate(selector => {
+      document.querySelector(selector).scrollIntoView({ block: 'start' });
+      window.hold.SendDirectInvitation = [];
+    }, again);
+    await page.click(again);
+    await page.evaluate(() => {
+      window.sessions.a.Sent = { Name: 'Office PC', Expires: Date.now() / 1000 + 300 };
+      window.release('SendDirectInvitation');
+    });
+    await page.waitForSelector(again, { state: 'hidden' });
+    await page.waitForFunction(() => {
+      const [card, main] = ['sent-invitation', 'main'].map(id => document.getElementById(id).getBoundingClientRect());
+      return card.top >= main.top && card.bottom <= main.bottom;
+    });
+    assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'BODY');
+  },
+
+  async 'follow another Manager'(page) {
+    await page.evaluate(() => {
+      Object.assign(window.catalog.Projects.find(project => project.ID === 'd'), { Role: 'guest', HostID: 'STUDIO-PC' });
+      window.catalog.States.d = 'offline';
+      window.sessions.d = { ManagerAway: true };
+      window.known = { Name: 'Reference', Inviter: 'Office PC', DeviceID: 'OFFICE-PC', Recorded: true, SignsIn: true };
+    });
+    const keys = await page.evaluate(async () => (await import('/i18n.js')).t('removalSSH'));
+    await page.click('#home-project-d');
+    await page.waitForSelector('#take-over-project');
+    const switchedOff = await page.textContent('#members-hint');
+    await page.click('#show-join');
+    await page.fill('#code', 'SW2-example');
+    // The invitation is for a project that is already here. Nothing is shared
+    // before a person has seen who sent it.
+    await page.click('[form="join"]');
+    await page.waitForSelector('#confirm-dialog[open]');
+    // The previous Manager can keep a key that the app did not add.
+    assert.ok((await page.textContent('#confirm-dialog')).includes(keys));
+    await page.snap('reconnect');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    assert.equal(await page.inputValue('#code'), 'SW2-example');
+    await page.click('[form="join"]');
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.waitForSelector('#confirm-reconnect');
+    assert.equal(await page.inputValue('#code'), '');
+    assert.ok(await page.isVisible('#project'));
+    assert.ok(await page.isHidden('#take-over-project'));
+    // The current Manager does not wait for the answer.
+    assert.ok(await page.isVisible('#reconnect-manager-first'));
+    assert.ok(await page.isVisible('#cancel-join-effect'));
+    // The question stays on every page until it is answered.
+    await page.click('#show-welcome');
+    await page.click('#requests [data-id^="deletions/"] button');
+    await page.focused('#waiting-state');
+    // To disconnect instead also ends what other PCs run here.
+    const ends = await page.evaluate(async () => {
+      window.catalog.Commands = { d: { 'STUDIO-PC': { name: 'Studio PC', permission: 'allowed' } } };
+      return (await import('/i18n.js')).t('removalCommands');
+    });
+    await page.waitForFunction(text => document.getElementById('keep-deleted-effect').textContent.includes(text), ends);
+    await page.snap('deletions');
+    // One click is not enough to delete files on every other PC.
+    await page.click('#confirm-reconnect');
+    await page.focused('#confirm-dialog .secondary');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#confirm-dialog', { state: 'hidden' });
+    await page.click('#confirm-reconnect');
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector('#confirm-reconnect', { state: 'hidden' });
+    assert.ok(await page.isHidden('#cancel-join-effect'));
+    await page.waitForSelector('#requests [data-id^="deletions/"]', { state: 'detached' });
+    await page.click('#cancel-join');
+    // A Manager that got the request cannot come back without an invitation.
+    await page.waitForSelector('#take-over-project');
+    assert.notEqual(await page.textContent('#members-hint'), switchedOff);
+    await page.evaluate(() => { window.catalog.Devices.d = { Connected: 0, Total: 1, NeedsInvite: true }; });
+    await page.click('#show-welcome');
+    await page.click('#project-needs [data-id="invite/d"] button');
+    // This PC can also become the Manager. The others then need an invitation.
+    await page.click('#take-over-project');
+    await page.waitForSelector('#confirm-dialog[open]');
+    assert.match(await page.textContent('#confirm-dialog'), /Assets/); // This folder could not be checked.
+    await page.snap('take-over');
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector('#invite');
+    await page.waitForSelector('#take-over-project', { state: 'hidden' });
+    await page.snap('new-manager');
+    assert.deepEqual(await page.evaluate(() => window.changes), [
+      ['ReconnectProject', 'SW2-example', ''], ['ConfirmReconnect', 'd', 2], ['CancelReconnect', 'd'], ['TakeOverProject', 'd'],
+    ]);
+    // Why a request ended stays on the page until it is closed.
+    await page.evaluate(() => { window.sessions.d = { JoinError: 'Manager PC가 다시 연결되어 참여 요청을 취소했습니다' }; });
+    await page.waitForSelector('#project-error');
+    await page.click('#project-error button');
+    await page.waitForSelector('#project-error', { state: 'hidden' });
+  },
+
+  async 'return to the Manager'(page) {
+    const effect = await page.evaluate(async () => {
+      window.known = { Name: 'Reference', Inviter: 'Studio PC', DeviceID: 'STUDIO-PC', Current: true };
+      return (await import('/i18n.js')).t('reconnectCurrent', { project: 'Reference' });
+    });
+    await page.click('#show-join');
+    await page.fill('#code', 'SW2-example');
+    // The two PCs were apart. Each can still have what the other one deleted.
+    await page.click('[form="join"]');
+    await page.waitForSelector('#confirm-dialog[open]');
+    assert.ok((await page.textContent('#confirm-dialog')).includes(effect));
+    await page.snap('return');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    // Nothing is left to agree to while they are connected.
+    await page.evaluate(() => { window.known.Connected = true; });
+    await page.click('[form="join"]');
+    await page.waitForSelector('#confirm-reconnect');
+    // The Manager that sent the invitation waits for the answer.
+    assert.ok(await page.isHidden('#reconnect-manager-first'));
+    assert.deepEqual(await page.evaluate(() => window.changes), [['ReconnectProject', 'SW2-example', '']]);
+    // This PC is a Manager as well, but nobody has to take over if it leaves.
+    const [invites, takesOver, next] = await page.evaluate(async () => {
+      const { t } = await import('/i18n.js');
+      return [t('keepDeletedManager'), t('removalEffectManager'), t('askForInvite')];
+    });
+    const effects = await page.textContent('#keep-deleted-effect');
+    assert.ok(effects.includes(invites) && !effects.includes(takesOver));
+    // The question stays open until sync has ended, so that nothing is sent in between.
+    await page.click('#keep-deleted');
+    await page.waitForSelector('#sidebar-project-d', { state: 'detached' });
+    assert.ok((await page.textContent('#notice')).includes(next));
+    assert.deepEqual(await page.evaluate(() => window.changes.slice(1)), [['RemoveProject', 'd']]);
+  },
+
+  async 'recover from errors'(page) {
+    const ends = await page.evaluate(async () => {
+      window.unsent = {};
+      window.catalog.Commands = { f: { 'STUDIO-PC': { name: 'Studio PC', permission: 'allowed' } } };
+      return (await import('/i18n.js')).t('removalCommands');
+    });
+    await page.click('#home-project-c');
+    await page.waitForSelector('#project-error');
+    await page.click('#sync-toggle');
+    await page.waitForSelector('#project-error', { state: 'hidden' });
+    await page.waitForSelector('#sync-state[data-state="offline"]');
+    // The app learns a state when the page reads it. The sidebar shows it as soon
+    // as the page does, not after the next regular reading of the list.
+    await page.evaluate(() => Object.assign(window.hold, { Status: [], Projects: [] }));
+    await page.waitForFunction(() => window.hold.Status.length && window.hold.Projects.length);
+    await page.evaluate(async () => {
+      window.release('Projects');
+      await new Promise(resolve => setTimeout(resolve));
+      Object.defineProperty(window.sessions, 'c', { configurable: true, get: () => ({ State: window.catalog.States.c = 'current' }) });
+      window.release('Status');
+    });
+    await page.waitForSelector('#sync-state[data-state="current"]');
+    assert.equal(await page.getAttribute('#sidebar-project-c .state', 'data-state'), 'current');
+    // It is not up to date while a connected device lacks something.
+    await page.evaluate(() => { window.unsent = { 'STUDIO-PC': 3 }; });
+    await page.click('#show-welcome');
+    await page.waitForSelector('#home-project-c .state[data-state="syncing"]');
+    assert.equal(await page.getAttribute('#sidebar-project-c .state', 'data-state'), 'syncing');
+    // One folder with a problem does not hide what else happens in a project.
+    await page.evaluate(() => { window.catalog.States.a = 'error'; });
+    await page.waitForSelector('#sidebar-project-a .state[data-state="error"]');
+    await page.waitForSelector('#project-needs [data-id="error/a"]');
+    assert.ok(await page.isVisible('#project-needs [data-id="work/a"]'));
+    await page.evaluate(() => { window.catalog.States.a = 'syncing'; });
+    // What was connected and missing before is not known any more.
+    const claims = page.locator('#sync-remaining:visible, #sync-peers:visible, #peers .record-title .state:visible, #folders .state:visible');
+    await page.click('#home-project-a');
+    await page.waitForSelector('#sync-peers');
+    assert.ok(await claims.count() > 3);
+    await page.evaluate(() => {
+      window.fail.Status = 'status unavailable';
+      const change = (DeviceID, Device) => ({ FolderID: 'b0', Folder: 'Artwork', Path: 'draft.md', Time: new Date().toISOString(), DeviceID, Device, AuthorVerified: true });
+      window.recent = [change('THIS-PC', 'My PC'), change('STUDIO-PC', 'Studio PC')];
+      localStorage.setItem('seen-changes/b', '["an earlier one"]');
+    });
+    await page.waitForSelector('#sync-state[data-state="unknown"]');
+    assert.equal(await claims.count(), 0);
+    await page.click('#sidebar-project-b');
+    await page.waitForSelector('#project-error');
+    assert.ok(await page.isHidden('#project-loading'));
+    // The list still knows the project, and that its engine runs without an answer.
+    const stop = await page.evaluate(async () => (await import('/i18n.js')).t('stopSync'));
+    const toggle = page.locator('#sync-toggle:enabled', { hasText: stop });
+    await toggle.waitFor();
+    assert.equal(await page.locator('#folders > li').count(), 1);
+    assert.equal(await claims.count(), 0);
+    assert.ok(await page.isHidden('#toggle-invite'));
+    // Which changes come from this PC is open, so none of them stands out. Home may
+    // have read them a moment ago, and then the next reading takes ten seconds.
+    await page.waitForSelector('#recent-changes button', { timeout: 20000 });
+    assert.equal(await page.locator('.new-change').count(), 0);
+    // The page follows what changes in the list.
+    await page.click('#show-project-settings');
+    await page.selectOption('#project-settings-space', 'two');
+    await page.changed(2);
+    await page.waitForSelector('#project-settings-space[aria-busy]', { state: 'detached' });
+    await page.evaluate(() => { window.hold.Status = []; });
+    await page.waitForFunction(() => window.hold.Status.length);
+    await page.evaluate(() => window.release('Status'));
+    assert.equal(await page.inputValue('#project-settings-space'), 'two');
+    await page.keyboard.press('Escape');
+    // This also holds for one that was starting when it was read last.
+    await page.evaluate(() => {
+      window.fail = {};
+      delete window.sessions.c;
+      window.catalog.States.c = 'starting';
+    });
+    await page.click('#sidebar-project-c');
+    await page.waitForSelector('#sync-toggle:disabled');
+    assert.ok(await page.isHidden('#members-hint')); // It would tell to start sync.
+    await page.evaluate(() => { window.fail.Status = 'status unavailable'; window.catalog.States.c = 'unknown'; });
+    await toggle.waitFor();
+    assert.ok(await page.isHidden('#members-hint'));
+    await toggle.click();
+    await page.changed(3);
+    assert.deepEqual(await page.evaluate(() => window.changes[2]), ['StopProject', 'c']);
+    // A request that was approved in the meantime does not wait any more.
+    await page.evaluate(() => {
+      window.fail = {};
+      window.catalog.Joins.push({ ID: 'g', SpaceID: 'one', Name: 'Campaign' });
+      window.sessions.g = { State: 'waiting', WaitingID: 'THIS-PC', ApprovalCode: '42', Sync: { running: true } };
+    });
+    await page.click('#sidebar-project-g');
+    await page.waitForSelector('#waiting');
+    await page.evaluate(() => {
+      window.catalog.Joins.pop();
+      window.catalog.Projects.push({ ...window.catalog.Projects[3], ID: 'g', Role: 'guest' });
+      window.catalog.States.g = 'unknown';
+      window.fail.Status = 'status unavailable';
+    });
+    await toggle.waitFor();
+    assert.ok(await page.isHidden('#waiting'));
+    await page.click('#sidebar-project-b');
+    await page.waitForSelector('#project-error');
+    await page.evaluate(() => { window.fail = {}; });
+    await page.click('#project-error button');
+    await page.waitForSelector('#project-error', { state: 'hidden' });
+    assert.equal(await page.textContent('#project-name'), 'Illustrations');
+    await page.waitForFunction(() => document.querySelectorAll('.new-change').length === 1);
+    // A join that ended says why until it is dismissed.
+    await page.click('#sidebar-project-e');
+    await page.waitForSelector('#project-error');
+    await page.click('#project-error button');
+    await page.waitForSelector('#welcome');
+    await page.waitForSelector('#sidebar-project-e', { state: 'detached' });
+    // A damaged registration can only be removed.
+    await page.click('#home-project-f');
+    await page.click('#project-error button');
+    assert.ok((await page.textContent('#confirm-effect')).includes(ends));
+    await page.click('#confirm-dialog .danger');
+    await page.waitForSelector('#welcome');
+    await page.waitForSelector('#home-project-f', { state: 'detached' });
+    await page.evaluate(() => { window.fail.Projects = 'catalog unavailable'; });
+    await page.waitForSelector('#catalog-error');
+    await page.evaluate(() => {
+      window.fail = {};
+      Object.assign(window.catalog, { Projects: [], States: {}, Requests: [] });
+    });
+    await page.click('#catalog-error button');
+    await page.waitForSelector('#home-start');
+    await page.snap('empty');
+  },
+
+  async 'keep working while something runs'(page) {
+    // A late failure from a previous project's poll must never cover the
+    // project selected while that request was in flight.
+    await page.click('#sidebar-project-b');
+    await page.waitForSelector('#project');
+    await page.evaluate(() => {
+      window.hold.Status = [];
+      window.fail.Status = 'late response';
+    });
+    await page.waitForFunction(() => window.hold.Status.length > 0);
+    await page.evaluate(() => { window.held = window.hold.Status; window.fail = {}; delete window.hold.Status; });
+    await page.click('#sidebar-project-d');
+    await page.waitForSelector('#project');
+    await page.evaluate(() => window.held.forEach(answer => answer()));
+    assert.equal(await page.textContent('#project-name'), 'Reference');
+    assert.ok(await page.isHidden('#project-error'));
+    // A start that takes a while blocks only its own project.
+    await page.evaluate(() => { window.hold.OpenProject = []; });
+    await page.click('#sync-toggle');
+    await page.waitForSelector('#sync-toggle[aria-busy="true"][aria-disabled="true"]');
+    await page.focused('#sync-toggle');
+    await page.click('#show-project-settings');
+    await page.focus('#project-settings-space');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.inputValue('#project-settings-space'), 'two');
+    await page.keyboard.press('Escape');
+    await page.click('#sidebar-project-a');
+    await page.click('#sync-toggle:not([aria-disabled])');
+    await page.changed(1);
+    await page.evaluate(() => window.release('OpenProject'));
+    await page.changed(2);
+    assert.deepEqual(await page.evaluate(() => window.changes.map(([method, id]) => [method, id])), [['StopProject', 'a'], ['OpenProject', 'd']]);
+    assert.equal(await page.textContent('#project-name'), 'Product workspace');
+    // What ends later leaves the page alone that someone has opened since.
+    await page.evaluate(() => { window.hold.StopProject = []; });
+    await page.click('#sidebar-project-e');
+    await page.click('#project-error button');
+    await page.click('#show-create');
+    await page.evaluate(() => window.release('StopProject'));
+    await page.waitForSelector('#sidebar-project-e', { state: 'detached' });
+    assert.ok(await page.isVisible('#create-panel'));
+  },
+
+  async 'disconnect a project'(page) {
+    // An answer that comes late never leads on in the settings of another project.
+    await page.evaluate(() => { window.hold.ProjectLocalCopy = []; });
+    await page.click('#sidebar-project-a');
+    await page.click('#show-project-settings');
+    await page.click('#remove-project');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { window.sessions.b = { SSHApproved: true }; });
+    await page.click('#sidebar-project-b');
+    await page.click('#show-project-settings');
+    await page.evaluate(() => window.release('ProjectLocalCopy'));
+    await page.click('#remove-project:not([aria-busy])');
+    await page.waitForSelector('#remove-project-dialog[open]');
+    assert.match(await page.textContent('#remove-project-description'), /Illustrations/);
+    // Another PC could still sign in to this one with a key that the app did not add.
+    assert.match(await page.textContent('#remove-project-ssh'), /SSH/);
+    await page.locator('#recycle-after-disconnect').check({ force: true });
+    await page.snap('disconnect');
+    await page.evaluate(() => { window.hold.RemoveProject = []; });
+    await page.click('#confirm-project-removal');
+    // The dialog knows what it is working on. It stays however often someone
+    // presses Escape, and offers no "Cancel" that would not cancel anything.
+    for (let i = 0; i < 6; i++) await page.keyboard.press('Escape');
+    assert.ok(await page.isVisible('#remove-project-dialog'));
+    assert.equal(await page.locator('#remove-project-dialog button:visible').count(), 1);
+    await page.evaluate(() => window.release('RemoveProject'));
+    await page.waitForSelector('#remove-project-dialog', { state: 'hidden' });
+    await page.waitForSelector('#sidebar-project-b', { state: 'detached' });
+    assert.ok(await page.isVisible('#welcome'));
+    assert.deepEqual(await page.evaluate(() => window.changes), [['RemoveProject', 'b'], ['RecycleLocalCopy', { Path: '/copies/b', Identity: 'b' }]]);
+    // Nobody receives what changes on a Manager that is stopped.
+    await page.click('#sidebar-project-d');
+    await page.click('#show-project-settings');
+    await page.click('#remove-project');
+    await page.waitForSelector('#remove-project-manager:not([hidden])');
+    const [unknown, unsent, uncounted, more, sending] = await page.evaluate(() => import('/i18n.js').then(({ t }) => {
+      window.catalog.States.a = 'current';
+      return [t('removalUnknown'), t('removalUnsent', { count: '3' }), t('removalUncounted'), t('removalMore'), t('about-sending')];
+    }));
+    assert.ok((await page.textContent('#remove-project-effect')).includes(unknown));
+    await page.click('#cancel-remove-project');
+    // The device that is connected to this Manager still lacks something.
+    await page.click('#sidebar-project-a');
+    await page.waitForFunction(text => document.getElementById('sync-about').textContent.includes(text), sending);
+    await page.click('#show-project-settings');
+    await page.click('#remove-project');
+    await page.waitForSelector('#remove-project-manager:not([hidden])');
+    assert.ok((await page.textContent('#remove-project-effect')).includes(unsent));
+    await page.click('#cancel-remove-project');
+    // It has everything that was counted. What is in a folder is not counted before it was read.
+    for (const [count, State, warnings] of [[0, 'idle', []], [0, 'scanning', [uncounted]], [3, 'scanning', [unsent, more]]]) {
+      await page.evaluate(async ([count, State]) => {
+        window.unsent = { 'STUDIO-PC': count };
+        delete window.sessions.a;
+        const state = await window.desktop('Status', ['a']);
+        state.Sync.folders[1].State = State;
+        window.sessions.a = state;
+        document.dispatchEvent(new Event('visibilitychange')); // Counts again at once.
+      }, [count, State]);
+      await page.waitForFunction(([text, sends]) => document.getElementById('sync-about').textContent.includes(text) === sends, [sending, count > 0]);
+      if (State !== 'idle') await page.waitForSelector('#folders [data-id="a/a1"] [data-state="scanning"]');
+      await page.click('#show-project-settings');
+      await page.click('#remove-project');
+      await page.waitForSelector('#remove-project-manager:not([hidden])');
+      const effect = await page.textContent('#remove-project-effect');
+      assert.deepEqual([unknown, unsent, uncounted, more].filter(text => effect.includes(text)), warnings);
+      await page.click('#cancel-remove-project');
+    }
+  },
+
+  async 'create a project'(page) {
+    await page.click('#show-create');
+    await page.focused('#name');
+    await page.click('#create-project');
+    await page.waitForSelector('#name-error');
+    await page.waitForSelector('#choose-folder-error');
+    await page.fill('#name', 'Brand refresh');
+    await page.waitForSelector('#name-error', { state: 'hidden' });
+    // The new space is chosen, also if the next regular reading of the list
+    // overtakes the one after the change.
+    await page.click('#add-space');
+    await page.fill('#space-name', 'Campaigns');
+    await page.evaluate(() => { window.hold.Projects = []; });
+    await page.click('#space-dialog .dialog-footer [type="submit"]');
+    await page.waitForFunction(() => window.hold.Projects.length > 1);
+    await page.evaluate(() => window.hold.Projects.shift()());
+    await page.evaluate(() => window.release('Projects'));
+    await page.waitForSelector('#space-dialog', { state: 'hidden' });
+    assert.equal(await page.inputValue('#create-space'), 'new-space');
+    await page.click('#choose-folder');
+    await page.click('#add-folder-form [type="submit"]');
+    assert.notEqual(await page.evaluate(() => document.getElementById('new-folder-name').validationMessage), '');
+    await page.fill('#new-folder-name', 'Drafts');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#selected-folders .path')?.textContent === '/projects/Brand refresh/Drafts');
+    await page.snap('create');
+    await page.click('#create-project');
+    await page.waitForSelector('#project');
+    assert.equal(await page.textContent('#project-name'), 'Brand refresh');
+    // Nobody shares the new project yet, so inviting a PC comes next.
+    await page.waitForSelector('#invite');
+    await page.snap('created');
+    // A code in there may be on its way already, whatever happens to a folder.
+    await page.evaluate(() => {
+      const folders = [{ ID: 'new0', State: 'missing', Error: '폴더를 찾을 수 없습니다' }];
+      window.sessions.new = { State: 'error', Sync: { running: true, deviceId: 'THIS-PC', lan: [], folders } };
+    });
+    await page.waitForSelector('#project-error');
+    assert.ok(await page.isVisible('#invite'));
+    assert.deepEqual(await page.evaluate(() => window.changes),
+      [['SaveProjectSpace', '', 'Campaigns'], ['CreateProjectWithFolders', 'new-space', 'Brand refresh', [], ['Drafts'], '']]);
+  },
+
+  async 'arrange spaces and change settings'(page) {
+    const names = () => page.locator('#projects > li h3 span').allTextContents();
+    await page.locator('#projects > li:nth-child(2) .space-heading button').press('Alt+ArrowUp');
+    assert.deepEqual(await names(), ['Studio', 'Design', 'Archive']);
+    // Only an empty space can be removed.
+    await page.click('#projects > li:nth-child(1) .space-heading button');
+    assert.ok(await page.isHidden('#remove-space'));
+    await page.keyboard.press('Escape');
+    await page.click('#projects > li:nth-child(3) .space-heading button');
+    await page.click('#remove-space');
+    await page.waitForSelector('#space-dialog:not([open])', { state: 'attached' });
+    assert.deepEqual(await names(), ['Studio', 'Design']);
+    assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'BODY');
+    await page.click('#show-settings');
+    await page.waitForSelector('#update-current-version');
+    await page.fill('#settings-query', 'moonlight');
+    assert.equal(await page.locator('.settings-row:visible').count(), 1);
+    await page.snap('settings');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.inputValue('#settings-query'), '');
+    await page.keyboard.press('Escape');
+    await page.focused('#show-settings');
+    await page.keyboard.press('Control+b');
+    assert.ok(await page.locator('#workspace-sidebar').evaluate(node => node.inert));
+  },
+
+  async 'work without a mouse'(page) {
+    // One key leads past all the projects in the sidebar, and back to the open one.
+    await page.click('#sidebar-project-b');
+    await page.waitForSelector('#project');
+    await page.keyboard.press('F6');
+    await page.focused('#show-project-settings');
+    await page.keyboard.press('F6');
+    await page.focused('#sidebar-project-b');
+    await page.click('#show-settings');
+    await page.keyboard.press('F6');
+    await page.focused('#settings-query');
+    await page.keyboard.press('F6');
+    await page.focused('#settings-sidebar [aria-current]');
+    await page.keyboard.press('Escape');
+    // A folded sidebar still has the way to Home.
+    await page.keyboard.press('Control+b');
+    await page.locator('#show-project-settings').focus();
+    await page.keyboard.press('F6');
+    await page.focused('#show-welcome');
+    await page.keyboard.press('Control+b');
+    // A larger size stays for the next start.
+    await page.keyboard.press('Control+=');
+    await page.keyboard.press('Control++');
+    assert.equal(await page.evaluate(() => window.zoom), 1.25);
+    await page.keyboard.press('Control+-');
+    await page.reload();
+    await page.waitForFunction(() => window.zoom === 1.1);
+    await page.keyboard.press('Control+0');
+    assert.equal(await page.evaluate(() => window.zoom), 1);
+    // A larger size can fold the sidebar in which somebody is.
+    await page.focus('#sidebar-project-a');
+    await page.setViewportSize({ width: 645, height: 457 });
+    await page.focused('#toggle-sidebar');
+    // The largest size leaves this much of a small window, and nothing is out of
+    // reach for a wheel, which cannot scroll everything that a script can.
+    const reach = async (part, x, y) => {
+      const isInView = () => page.evaluate(query => {
+        const { left, top, right, bottom } = document.querySelector(query).getBoundingClientRect();
+        return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
+      }, part);
+      await page.mouse.move(100, 128);
+      for (let turn = 0; turn < 10 && !await isInView(); turn++) {
+        await page.mouse.wheel(x, y); // It scrolls the list of projects first.
+        await page.waitForTimeout(100);
+      }
+      assert.ok(await isInView(), part);
+    };
+    await page.setViewportSize({ width: 320, height: 256 });
+    await page.waitForSelector('.sidebar-collapsed');
+    await page.keyboard.press('Control+b');
+    await page.click('#add-space');
+    await page.waitForSelector('#space-dialog[open]');
+    await page.keyboard.press('Escape');
+    await reach('#show-settings', 0, 1000);
+    await reach('#main', 1000, 0);
+    await page.click('#show-settings');
+    await page.waitForSelector('#settings-query');
+  },
+};
 
 (async () => {
   const browser = await chromium.launch({ channel: process.env.UI_BROWSER || 'chrome' });
+  const jobs = ['ko', 'en', 'ja', 'zh-Hans'].flatMap(language => Object.entries(flows).map(([name, flow]) => ({ language, name, flow })));
+  const failures = [];
+  const run = async () => {
+    for (let job; (job = jobs.shift());) {
+      const page = await openWindow(browser, job.language);
+      try {
+        await job.flow(page);
+        assert.deepEqual(page.errors, []);
+      } catch (error) {
+        failures.push(`${job.language}, ${job.name}: ${error.message}\n${page.errors.join('\n')}`);
+      }
+      await page.close();
+    }
+  };
   try {
-    await Promise.all(['ko', 'en', 'ja', 'zh-Hans'].map(language => smoke(browser, language)));
-    console.log('Desktop UI passed in all four languages.');
+    await Promise.all(Array.from({ length: 6 }, run));
   } finally {
     await browser.close();
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+  if (failures.length) throw new Error(failures.join('\n'));
+  console.log('The window passed in all four languages.');
+})().catch(error => { console.error(error.message); process.exitCode = 1; });

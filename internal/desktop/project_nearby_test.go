@@ -17,10 +17,10 @@ func TestDirectInviteChecksCurrentProjectMembership(t *testing.T) {
 	otherID := strings.TrimSuffix(strings.Repeat("BBBBBBB-", 8), "-")
 	nearbyID := strings.Repeat("a", 64)
 	expires := time.Now().Add(time.Hour)
-	presence := nearbyPresence{name: "Studio PC", address: "127.0.0.1", expires: expires, directAddress: "127.0.0.1", directExpires: expires}
-	discovery := &nearbyDiscovery{online: map[string]nearbyPresence{nearbyID: presence}, direct: &directInbox{}}
+	presence := nearbyPresence{name: "Studio PC", address: "127.0.0.1", expires: expires, directExpires: expires}
+	discovery := &nearbyDiscovery{online: map[string]nearbyPresence{nearbyID: presence}}
 	type deviceConfig struct{ DeviceID, Name string }
-	var revoked atomic.Bool
+	var connected, revoked atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/rest/config/devices":
@@ -30,7 +30,7 @@ func TestDirectInviteChecksCurrentProjectMembership(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(members)
 		case "/rest/system/connections":
-			_, _ = w.Write([]byte(`{}`)) // The project peer is offline, but its app is discoverable.
+			_ = json.NewEncoder(w).Encode(map[string]any{"connections": map[string]any{memberID: map[string]any{"connected": connected.Load()}}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -41,17 +41,20 @@ func TestDirectInviteChecksCurrentProjectMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := &invitation{expires: time.Now().Add(time.Hour), direct: &SentInvitation{DeviceID: "already-sent"}}
-	host := &App{active: &projects.Entry{Role: "host"}, engine: &syncEngine{active: session}, invite: sent}
+	host := &App{active: &projects.Entry{Role: "host"}, engine: &syncEngine{active: session}}
+	host.invite.current = sent
 	desktop := &Desktop{nearby: discovery, sessions: map[string]*App{"first": host}}
 	send := func(want string) {
 		t.Helper()
 		if err := desktop.SendDirectInvitation("first", nearbyID); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected %q, got %v", want, err)
 		}
-		if host.invite != sent || sent.sent() == nil {
+		if host.invite.current != sent || host.invite.sent() == nil {
 			t.Fatal("membership check disturbed the outstanding invitation")
 		}
 	}
+	send("보낸 초대를 취소") // Its app is discoverable, but it could have disconnected the project.
+	connected.Store(true)
 	send("이미 이 프로젝트")
 	session.projectID = "other"
 	send("보낸 초대를 취소") // Even a copied record cannot identify this device in another project.
@@ -89,4 +92,11 @@ func TestLegacyNearbyMembershipUsesOnlyAnUnambiguousLiveAddress(t *testing.T) {
 	check("first", peer)
 	delete(discovery.online, "first")
 	check("", peer)
+	// A Linux agent has no discovery and can share the address of a PC that has.
+	agent := Peer{ID: otherID, connectedIP: address}
+	engine := &syncEngine{active: &syncSession{projectID: "project", project: projects.Project{ID: "project"}, deviceID: otherID, manifestDir: session.manifestDir}}
+	if err := engine.publishDeviceMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	check("", agent)
 }

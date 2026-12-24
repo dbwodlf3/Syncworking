@@ -25,7 +25,12 @@ func TestReleaseUnregisteredProjectPorts(t *testing.T) {
 	if err := os.Chtimes(orphan, past, past); err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.CreateProjectWithFolders("default", "Draft", []string{t.TempDir()}, nil, filepath.Join(t.TempDir(), "missing"))
+	broken := filepath.Join(t.TempDir(), "syncthing.exe")
+	putFixture(t, broken, "")
+	if err := os.Chmod(broken, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.CreateProjectWithFolders("default", "Draft", []string{t.TempDir()}, nil, broken)
 	if err == nil {
 		t.Fatal("expected startup error")
 	}
@@ -77,8 +82,10 @@ func TestActivityIndexBudgetAndLegacyTrust(t *testing.T) {
 	folder := entry.Project.Folders[0]
 	device := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
 	now := time.Now().UTC()
-	const batches = indexBatchBudget*2 + 1
-	for i := 0; i < batches; i++ {
+	defer func(limit time.Duration) { activityIndexTime = limit }(activityIndexTime)
+	activityIndexTime = 0 // Every request indexes one batch.
+	const batches = 3
+	for i := range batches {
 		f := ActivityFile{FolderID: folder.ID, Folder: folder.Name, Path: "readme", Time: now.Add(time.Duration(i) * time.Second), AuthorVerified: true}
 		b := ProjectContributor{DeviceID: device, Name: "Local", Files: []ActivityFile{f}}
 		if err := manifest.Write(filepath.Join(dir, fmt.Sprintf("activity-%s-%020d.json", device, i)), b); err != nil {
@@ -86,8 +93,10 @@ func TestActivityIndexBudgetAndLegacyTrust(t *testing.T) {
 		}
 	}
 	path := "/api/v1/projects/" + entry.ID + "/activity"
-	credentialRequest(t, d, "manage-token", "GET", path, nil, 202, nil)
-	credentialRequest(t, d, "manage-token", "GET", path, nil, 202, nil)
+	for range batches {
+		credentialRequest(t, d, "manage-token", "GET", path, nil, 202, nil)
+	}
+	activityIndexTime = time.Second
 	var page struct {
 		Total   int
 		Changes []agentDeviceChange
@@ -106,7 +115,6 @@ func TestActivityIndexBudgetAndLegacyTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	credentialRequest(t, d, "manage-token", "GET", path, nil, 429, nil)
-	idx.checkedAt = time.Time{}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := idx.advance(ctx, dir, entry.Project.ID); !errors.Is(err, context.Canceled) {

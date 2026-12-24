@@ -39,9 +39,9 @@ func matchesPlannedPath(planned []string, claim string) bool {
 func (d *Desktop) checkScope(ctx context.Context, ws *taskWorkspace, scope, exclude string, conflictOffset int) (agentapi.ScopeResult, error) {
 	planned := strings.Split(scope, "\n")
 	matches := []agentapi.ScopeMatch{}
-	add := func(id, kind, title, device string, claimed []string) {
-		if paths := intersectPaths(planned, claimed); len(paths) > 0 {
-			matches = append(matches, agentapi.ScopeMatch{ID: id, Kind: kind, Title: title, Device: device, Paths: paths})
+	add := func(match agentapi.ScopeMatch, claimed []string) {
+		if match.Paths = intersectPaths(planned, claimed); len(match.Paths) > 0 {
+			matches = append(matches, match)
 		}
 	}
 	tasks, err := d.readProjectTasks(ws.entry, "working", ws.folder.ID)
@@ -49,8 +49,8 @@ func (d *Desktop) checkScope(ctx context.Context, ws *taskWorkspace, scope, excl
 		return agentapi.ScopeResult{}, err
 	}
 	for _, t := range tasks {
-		if t.ID != exclude && t.PrivateEdit && !t.Provisional {
-			add(t.ID, "task", t.Title, t.Device, strings.Split(t.Scope, "\n"))
+		if t.ID != exclude && t.PrivateEdit {
+			add(agentapi.ScopeMatch{ID: t.ID, Kind: "task", Title: t.Title, Device: t.Device, InUnsharedWorktree: t.InUnsharedWorktree}, t.claims())
 		}
 	}
 	jobs, err := d.handoffSession(ws).List(ctx, handoff.Filter{})
@@ -59,7 +59,7 @@ func (d *Desktop) checkScope(ctx context.Context, ws *taskWorkspace, scope, excl
 	}
 	for _, j := range jobs.Handoffs {
 		if j.Status == "requested" || j.Status == "working" || j.Status == "issue" {
-			add(j.ID, "handoff", j.Title, j.WorkerDevice, j.OutputPaths)
+			add(agentapi.ScopeMatch{ID: j.ID, Kind: "handoff", Title: j.Title, Device: j.WorkerDevice}, j.OutputPaths)
 		}
 	}
 	known := d.conflictsForWorkspace(ws)
@@ -76,9 +76,9 @@ func (d *Desktop) agentCheckScope(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_task_scope")
 		return
 	}
-	scope, ok := ws.taskScope(in.Paths)
+	scope, _, ok := ws.taskScope(in.Paths)
 	if !ok {
-		writeAgentError(w, http.StatusBadRequest, "invalid_task_scope")
+		writeAgentError(w, http.StatusBadRequest, "invalid_workspace_paths")
 		return
 	}
 	result, err := d.checkScope(r.Context(), ws, scope, in.TaskID, in.ConflictOffset)
@@ -110,7 +110,7 @@ func normalizeCheckpoint(ws *taskWorkspace, c *agentapi.Checkpoint) bool {
 		return false
 	}
 	if len(c.ChangedPaths) > 0 {
-		paths, ok := ws.taskScope(c.ChangedPaths)
+		paths, _, ok := ws.taskScope(c.ChangedPaths)
 		if !ok {
 			return false
 		}

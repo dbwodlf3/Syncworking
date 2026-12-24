@@ -2,9 +2,13 @@ package projects
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
 
 var ErrFolderOwned = errors.New("다른 프로젝트가 사용하는 폴더 또는 그 상위·하위 폴더는 공유할 수 없습니다")
@@ -36,50 +40,75 @@ func (s Store) lockFile(name string) (func(), error) {
 func (s Store) CheckFolderOwnership(id string, folders []Folder) error {
 	libraryMu.Lock()
 	defer libraryMu.Unlock()
-	entries, err := s.readProjectsLocked()
+	catalog, err := s.readProjectsLocked()
 	if err != nil {
 		return err
 	}
-	return s.checkFolderOwnership(entries, id, folders)
+	return s.checkFolderOwnership(catalog, id, folders)
 }
 
 // FolderOwnership lets readers with a catalog snapshot reject ambiguous
 // legacy registrations without reading the catalog again for each project.
-func (s Store) FolderOwnership(entries []Entry, entry Entry) error {
-	if err := s.checkFolderOwnership(entries, entry.ID, entry.Project.Folders); err != nil {
+func (s Store) FolderOwnership(catalog Catalog, entry Entry) error {
+	if err := s.checkFolderOwnership(catalog, entry.ID, entry.Project.Folders); err != nil {
 		return err
 	}
-	if entry.StorageDirectory != "" && s.FolderRoot != "" {
-		if err := s.checkFolderOwnership(entries, entry.ID, []Folder{{Path: filepath.Join(s.FolderRoot, entry.StorageDirectory)}}); err != nil {
-			return err
-		}
-	}
-	for _, binding := range entry.GitFolders {
-		if err := s.checkFolderOwnership(entries, entry.ID, []Folder{{Path: binding.Path}}); err != nil {
+	for _, path := range s.privatePaths(entry) {
+		if err := s.checkFolderOwnership(catalog, entry.ID, []Folder{{Path: path}}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ResolveFolderPath resolves the nearest existing ancestor so directory aliases
-// also work for offline shares and planned folders that do not yet exist.
+// privatePaths lists the directories that a project uses besides its folders.
+func (s Store) privatePaths(entry Entry) []string {
+	var paths []string
+	if entry.StorageDirectory != "" && s.FolderRoot != "" {
+		paths = append(paths, filepath.Join(s.FolderRoot, entry.StorageDirectory))
+	}
+	for _, binding := range entry.GitFolders {
+		if binding.Path != "" {
+			paths = append(paths, binding.Path)
+		}
+	}
+	return paths
+}
+
+// ResolvingOnce returns a store for one pass over the catalog. It looks up the
+// physical path of each folder once, although every project is compared with
+// every other. It is not safe for concurrent use.
+func (s Store) ResolvingOnce() Store {
+	s.resolved = map[string]string{}
+	return s
+}
+
+func (s Store) resolveFolderPath(path string) (string, error) {
+	if resolved, ok := s.resolved[path]; ok {
+		return resolved, nil
+	}
+	resolved, err := ResolveFolderPath(path)
+	if err == nil && s.resolved != nil {
+		s.resolved[path] = resolved
+	}
+	return resolved, err
+}
+
+// ResolveFolderPath resolves the nearest ancestor that can be opened, so
+// directory aliases also work for offline shares, for folders without access
+// and for planned folders that do not yet exist.
 func ResolveFolderPath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("공유 폴더에는 절대 경로가 필요합니다")
 	}
 	path = filepath.Clean(path)
 	for parent := path; ; parent = filepath.Dir(parent) {
-		resolved, err := filepath.EvalSymlinks(parent)
-		if err == nil {
+		if resolved, err := realpath.Resolve(parent); err == nil {
 			tail, err := filepath.Rel(parent, path)
 			if err != nil {
 				return "", err
 			}
 			return filepath.Join(resolved, tail), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
 		}
 		if parent == filepath.Dir(parent) {
 			return path, nil
@@ -88,7 +117,7 @@ func ResolveFolderPath(path string) (string, error) {
 }
 
 // ContainsPath compares path components and includes the parent itself.
-// Callers resolve symlinks first when comparing physical locations.
+// Callers resolve both paths first when comparing physical locations.
 func ContainsPath(parent, child string) bool {
 	rel, err := filepath.Rel(parent, child)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
@@ -98,13 +127,13 @@ func FoldersOverlap(a, b string) bool {
 	return ContainsPath(a, b) || ContainsPath(b, a)
 }
 
-func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder) error {
+func (s Store) checkFolderOwnership(catalog Catalog, id string, folders []Folder) error {
 	var paths []string
 	for _, f := range folders {
 		if f.Path == "" {
 			continue
 		}
-		path, err := ResolveFolderPath(f.Path)
+		path, err := s.resolveFolderPath(f.Path)
 		if err != nil {
 			return err
 		}
@@ -118,54 +147,68 @@ func (s Store) checkFolderOwnership(entries []Entry, id string, folders []Folder
 	if len(paths) == 0 {
 		return nil
 	}
-	check := func(path string) error {
-		root, err := ResolveFolderPath(path)
-		if err != nil {
-			return err
-		}
-		for _, candidate := range paths {
-			if FoldersOverlap(root, candidate) {
-				return ErrFolderOwned
+	check := func(owner string, owned []string) error {
+		for _, path := range owned {
+			root, err := s.resolveFolderPath(path)
+			if err != nil {
+				return err
+			}
+			for _, candidate := range paths {
+				if FoldersOverlap(root, candidate) {
+					return fmt.Errorf("%w: %s", ErrFolderOwned, owner)
+				}
 			}
 		}
 		return nil
 	}
-	for _, other := range entries {
+	var current []string
+	for _, other := range catalog.Projects {
+		owned := append(other.Project.paths(), s.privatePaths(other)...)
+		if other.ID == id {
+			current = owned
+		} else if err := check(other.Label(), owned); err != nil {
+			return err
+		}
+	}
+	for _, other := range catalog.Unreadable {
 		if other.ID == id {
 			continue
 		}
-		if other.StorageDirectory != "" && s.FolderRoot != "" {
-			if err := check(filepath.Join(s.FolderRoot, other.StorageDirectory)); err != nil {
+		if other.located {
+			if err := check(other.File, other.folders); err != nil {
 				return err
 			}
+			continue
 		}
-		for _, f := range other.Project.Folders {
-			if f.Path != "" {
-				if err := check(f.Path); err != nil {
-					return err
-				}
-			}
-		}
-		for _, binding := range other.GitFolders {
-			if binding.Path != "" {
-				if err := check(binding.Path); err != nil {
-					return err
-				}
+		// The project can own any other folder. Those already in use were
+		// checked earlier, and storage creates a new directory for a project.
+		for _, folder := range folders {
+			if folder.Path != "" && !slices.Contains(current, folder.Path) && (id == "" || !ContainsPath(s.FolderRoot, folder.Path)) {
+				return fmt.Errorf("프로젝트 정보를 읽을 수 없어 폴더가 겹치는지 확인할 수 없습니다. 파일을 복구하거나 그 프로젝트의 연결을 해제하세요: %s", other.File)
 			}
 		}
 	}
 	return nil
 }
 
-// SharedPaths returns the local data folders from registered projects.
-func SharedPaths(entries []Entry) []string {
+func (p Project) paths() []string {
 	var paths []string
-	for _, entry := range entries {
-		for _, folder := range entry.Project.Folders {
-			if folder.Path != "" {
-				paths = append(paths, folder.Path)
-			}
+	for _, folder := range p.Folders {
+		if folder.Path != "" {
+			paths = append(paths, folder.Path)
 		}
+	}
+	return paths
+}
+
+// SharedPaths returns the local folders that peers can write to.
+func (c Catalog) SharedPaths() []string {
+	var paths []string
+	for _, entry := range c.Projects {
+		paths = append(paths, entry.Project.paths()...)
+	}
+	for _, project := range c.Unreadable {
+		paths = append(paths, project.folders...)
 	}
 	return paths
 }

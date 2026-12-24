@@ -2,20 +2,69 @@ package recycle
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 	"golang.org/x/sys/windows"
 )
+
+func TestReplacedDirectory(t *testing.T) {
+	path, former := filepath.Join(t.TempDir(), "Project"), filepath.Join(t.TempDir(), "former")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := Identity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when, identity string, want bool) {
+		t.Helper()
+		if got := Replaced(path, identity); got != want {
+			t.Errorf("%s: replaced = %t", when, got)
+		}
+	}
+	check("the same directory", identity, false)
+	check("nothing on record", "", false)
+	volume, number := volumeAndNumber(identity)
+	check("another time of creation", volume+"-"+number+"-0000000000000000", false)
+	check("another disk", strings.Repeat("f", len(volume))+strings.TrimPrefix(identity, volume), true)
+	if err := os.Rename(path, former); err != nil {
+		t.Fatal(err)
+	}
+	check("no directory", identity, false)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check("a new directory", identity, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	testlink.Directory(t, path, other)
+	check("a link to another directory", identity, true)
+	if target, err := TargetIdentity(path); err != nil || Replaced(other, target) || !Replaced(former, target) {
+		t.Errorf("a link has the identity %q, %v", target, err)
+	}
+	if id, err := Identity(path); err == nil {
+		t.Errorf("a link itself has the identity %q", id)
+	}
+	if err := errors.Join(os.Remove(path), os.Rename(former, path)); err != nil {
+		t.Fatal(err)
+	}
+	check("the original is back", identity, false)
+}
 
 // Opt in on a Windows desktop to exercise the real Recycle Bin with test data.
 func TestWindowsRecycleBin(t *testing.T) {
 	if os.Getenv("SYNCWORKING_TEST_RECYCLEBIN") != "1" {
-		t.Skip("requires an interactive Windows Recycle Bin")
+		t.Skip("set SYNCWORKING_TEST_RECYCLEBIN=1 on an interactive Windows desktop")
 	}
 	dir := filepath.Join(t.TempDir(), "Syncworking-recycle-test")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -36,7 +85,7 @@ func TestWindowsRecycleBin(t *testing.T) {
 func TestRecycleHandleHelper(t *testing.T) {
 	path := os.Getenv("SYNCWORKING_RECYCLE_TEST_HANDLE")
 	if path == "" {
-		t.Skip("child process for the Recycle Bin tests")
+		t.Skip("child process of the tests behind SYNCWORKING_TEST_RECYCLEBIN")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -90,7 +139,7 @@ func holdTestPath(t *testing.T, path string) func() {
 
 func TestWindowsRecycleWithDirectoryWatcher(t *testing.T) {
 	if os.Getenv("SYNCWORKING_TEST_RECYCLEBIN") != "1" {
-		t.Skip("requires an interactive Windows Recycle Bin")
+		t.Skip("set SYNCWORKING_TEST_RECYCLEBIN=1 on an interactive Windows desktop")
 	}
 	root := filepath.Join(t.TempDir(), "Syncworking-watched-recycle-test")
 	folder := filepath.Join(root, ".git", "refs")
@@ -116,7 +165,7 @@ func TestWindowsRecycleWithDirectoryWatcher(t *testing.T) {
 
 func TestWindowsRecycleReportsLockedFileAndRetries(t *testing.T) {
 	if os.Getenv("SYNCWORKING_TEST_RECYCLEBIN") != "1" {
-		t.Skip("requires an interactive Windows Recycle Bin")
+		t.Skip("set SYNCWORKING_TEST_RECYCLEBIN=1 on an interactive Windows desktop")
 	}
 	root := filepath.Join(t.TempDir(), "Syncworking-locked-file-test")
 	if err := os.Mkdir(root, 0700); err != nil {

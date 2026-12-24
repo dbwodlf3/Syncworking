@@ -1,182 +1,162 @@
-import { paintMaximise } from './desktop.js';
 import { locale, t } from './i18n.js';
-import { el } from './ui.js';
-import { createAppUpdates } from './updates.js';
+import { searchTerms, searchText } from './project.js';
+import { el, openDialog, setCurrent, setLabel, setText, topDialog } from './ui.js';
 
-export function createWorkspace({ getView, canOpenPeerDesktop, canOpenPeerShell, navigate, onSettingsChange, refreshControls, showError }) {
-  const workspaceShell = el('workspace-shell');
-  const settingsDockButton = el('show-settings');
-  const settingsPage = el('settings-page');
-  const settingsMain = settingsPage.querySelector('.settings-main');
-  const settingsQuery = el('settings-query');
-  const settingsNav = [...settingsPage.querySelectorAll('.settings-nav button')];
-  const settingsSections = settingsNav.map((button) => ({
-    button,
-    section: el(button.getAttribute('aria-controls')),
+// The frame around the pages: the sidebar and the settings.
+export function createWorkspace({ getView, navigate, onSettingsChange, isSupported }) {
+  const shell = document.querySelector('.app-shell');
+  const page = el('settings-page');
+  const projects = el('workspace-sidebar');
+  const query = el('settings-query');
+  const sections = [...document.querySelectorAll('.settings-nav button')].map((control) => ({
+    control, section: el(control.getAttribute('aria-controls')),
   }));
-  let settingsCategory = settingsSections[0].section.id;
-  let workspaceScroll = 0;
-  let workspaceFocus;
-  const updateSettings = el('app-update-settings');
-  const updates = createAppUpdates({ onSupportChange: paintSettings, refreshControls, showError });
+  let category = sections[0].section.id;
+  let previousFocus;
+  let scrolled = 0;
 
-  function paintDock() {
-    const view = getView();
-    const settingsOpen = !settingsPage.hidden;
-    if (settingsOpen) settingsDockButton.setAttribute('aria-current', 'page');
-    else settingsDockButton.removeAttribute('aria-current');
-    for (const control of document.querySelectorAll('.dock-button[data-panel]')) {
-      if (!settingsOpen && control.dataset.panel === view) control.setAttribute('aria-current', 'page');
-      else control.removeAttribute('aria-current');
-    }
-  }
-
-  function normalizeSettingText(text) {
-    return text.normalize('NFKC').toLocaleLowerCase(locale());
-  }
-
-  function paintSettings() {
-    const query = normalizeSettingText(settingsQuery.value).trim();
-    const terms = query ? query.split(/\s+/) : [];
-    let hasMatches = false;
-    for (const { button, section } of settingsSections) {
-      const selected = !query && section.id === settingsCategory;
-      if (selected) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-      let sectionMatches = false;
+  function renderSettings() {
+    const terms = searchTerms(query.value, locale());
+    let found = false;
+    for (const { control, section } of sections) {
+      const open = !terms.length && section.id === category;
+      setCurrent(control, open);
+      let matching = false;
       for (const row of section.querySelectorAll('.settings-row')) {
         const labels = [...row.querySelectorAll('[data-i18n], option')].map((node) => node.textContent);
-        const text = normalizeSettingText([button.textContent.trim(), ...labels].join(' '));
-        const supported = (!row.dataset.screenTool || canOpenPeerDesktop()) && (!row.hasAttribute('data-ssh-server') || canOpenPeerShell()) && (row !== updateSettings || updates.supported);
-        const matches = supported && terms.every((term) => text.includes(term));
-        row.hidden = !matches;
-        sectionMatches ||= matches;
+        const text = searchText([control.textContent, ...labels].join(' '), locale());
+        row.hidden = !isSupported(row) || !terms.every((term) => text.includes(term));
+        matching ||= !row.hidden;
       }
-      section.hidden = query ? !sectionMatches : !selected;
-      hasMatches ||= sectionMatches;
+      section.hidden = terms.length ? !matching : !open;
+      found ||= !section.hidden;
     }
-    el('clear-settings-query').hidden = !settingsQuery.value;
-    const empty = el('settings-empty');
-    empty.hidden = hasMatches;
-    empty.textContent = hasMatches ? '' : t('noSettingsResults');
+    setText(el('settings-empty'), found ? '' : t('noSettingsResults'));
   }
 
-  function openSettings(category = settingsCategory) {
-    if (!settingsPage.hidden) return;
-    settingsCategory = category;
-    settingsQuery.value = '';
-    workspaceScroll = window.scrollY;
-    workspaceFocus = workspaceShell.contains(document.activeElement) ? document.activeElement : settingsDockButton;
-    workspaceShell.hidden = true;
-    settingsPage.hidden = false;
-    paintDock();
-    paintSettings();
+  function show(settings) {
+    const main = el('main');
+    if (settings) scrolled = main.scrollTop;
+    main.hidden = projects.hidden = settings;
+    page.hidden = el('settings-sidebar').hidden = !settings;
     onSettingsChange();
-    settingsMain.scrollTop = 0;
+    if (!settings) main.scrollTop = scrolled;
+  }
+
+  function openSettings(next = category) {
+    category = next;
+    query.value = '';
+    if (page.hidden) {
+      previousFocus = document.activeElement;
+      show(true);
+    }
+    render();
+    page.scrollTop = 0;
     el('close-settings').focus();
   }
 
-  function closeSettings(restoreWorkspace = true) {
-    if (settingsPage.hidden) return;
-    settingsPage.hidden = true;
-    workspaceShell.hidden = false;
-    paintDock();
-    onSettingsChange();
-    if (!restoreWorkspace) return;
-    workspaceFocus.focus({ preventScroll: true });
-    window.scrollTo(0, workspaceScroll);
+  function closeSettings(restoreFocus = true) {
+    if (page.hidden) return;
+    show(false);
+    render();
+    if (!restoreFocus) return;
+    if (previousFocus?.isConnected && previousFocus !== document.body) previousFocus.focus({ preventScroll: true });
+    else el('show-settings').focus();
   }
 
-  el('show-help').addEventListener('click', () => el('help-dialog').showModal());
-  settingsDockButton.addEventListener('click', () => openSettings());
+  el('show-settings').addEventListener('click', () => openSettings());
   el('close-settings').addEventListener('click', () => closeSettings());
-  settingsQuery.addEventListener('input', () => {
-    paintSettings();
-    settingsMain.scrollTop = 0;
+  el('show-help').addEventListener('click', () => openDialog(el('help-dialog')));
+  query.addEventListener('input', () => {
+    renderSettings();
+    page.scrollTop = 0;
   });
-  el('clear-settings-query').addEventListener('click', () => {
-    settingsQuery.value = '';
-    paintSettings();
-    settingsQuery.focus();
-  });
-  for (const { button, section } of settingsSections) {
-    button.addEventListener('click', () => {
-      settingsCategory = section.id;
-      settingsQuery.value = '';
-      paintSettings();
-      settingsMain.scrollTop = 0;
-    });
-  }
-
-  for (const control of document.querySelectorAll('[data-panel]')) {
+  for (const { control, section } of sections) {
     control.addEventListener('click', () => {
-      const panel = control.dataset.panel;
-      closeSettings(false);
-      navigate(panel);
-      if (panel === 'create') el('name').focus();
-      if (panel === 'join') el('code').focus();
+      category = section.id;
+      query.value = '';
+      renderSettings();
+      page.scrollTop = 0;
     });
   }
-
-  const workspaceSidebar = el('workspace-sidebar');
-  const sidebarToggle = el('toggle-sidebar');
-  let sidebarCollapsed = false;
-  try { sidebarCollapsed = localStorage.getItem('sidebar-collapsed') === 'true'; } catch { /* Use the default. */ }
-
-  function paintSidebar() {
-    workspaceShell.classList.toggle('sidebar-collapsed', sidebarCollapsed);
-    workspaceSidebar.inert = sidebarCollapsed;
-    sidebarToggle.setAttribute('aria-expanded', String(!sidebarCollapsed));
-    const label = t(sidebarCollapsed ? 'expandSidebar' : 'collapseSidebar');
-    sidebarToggle.setAttribute('aria-label', label);
-    sidebarToggle.title = label + ' (Ctrl+B)';
+  for (const control of document.querySelectorAll('[data-panel]')) {
+    control.addEventListener('click', () => navigate(control.dataset.panel));
   }
+
+  const toggle = el('toggle-sidebar');
+  // A small window folds the sidebar until somebody unfolds it there.
+  const small = matchMedia('(max-width: 700px)');
+  let unfolded = false;
+  let collapsed = false;
+  try { collapsed = localStorage.getItem('sidebar-collapsed') === 'true'; } catch { /* Use the default. */ }
+
+  const isFolded = () => small.matches ? !unfolded : collapsed;
 
   function toggleSidebar() {
-    if (!settingsPage.hidden) {
-      closeSettings(false);
-      sidebarToggle.focus({ preventScroll: true });
-    }
-    workspaceShell.classList.add('sidebar-animated');
-    sidebarCollapsed = !sidebarCollapsed;
-    if (sidebarCollapsed && workspaceSidebar.contains(document.activeElement)) sidebarToggle.focus();
-    paintSidebar();
-    try { localStorage.setItem('sidebar-collapsed', String(sidebarCollapsed)); } catch { /* Keep this session's choice. */ }
+    if (small.matches) unfolded = !unfolded;
+    else collapsed = !collapsed;
+    shell.classList.add('sidebar-animated');
+    renderSidebar();
+    try { localStorage.setItem('sidebar-collapsed', String(collapsed)); } catch { /* Keep it for this session. */ }
   }
 
-  sidebarToggle.addEventListener('click', toggleSidebar);
+  function renderSidebar() {
+    const folded = isFolded();
+    if (folded && projects.contains(document.activeElement)) toggle.focus();
+    shell.classList.toggle('sidebar-collapsed', folded);
+    projects.inert = folded;
+    toggle.setAttribute('aria-expanded', String(!folded));
+    setLabel(toggle, `${t(folded ? 'expandSidebar' : 'collapseSidebar')} (Ctrl+B)`);
+  }
+
+  // From the sidebar to the page and back, past everything that lies between.
+  function switchArea() {
+    const sidebar = shell.querySelector('.sidebar');
+    const area = !sidebar.contains(document.activeElement) ? sidebar : page.hidden ? el('main') : page;
+    const controls = [...area.querySelectorAll('button, input, select, summary')]
+      .filter((control) => control.checkVisibility() && !control.disabled && !control.closest('[inert]'));
+    (controls.find((control) => control.ariaCurrent) ?? controls[0])?.focus();
+  }
+
+  toggle.addEventListener('click', toggleSidebar);
+  small.addEventListener('change', () => {
+    unfolded = false;
+    renderSidebar();
+  });
   document.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented || event.isComposing) return;
-    if (!settingsPage.hidden) {
-      if (document.querySelector('dialog[open]')) return;
-      if (event.key === 'Escape' && !event.repeat) {
-        event.preventDefault();
-        if (settingsQuery.value && document.activeElement === settingsQuery) {
-          el('clear-settings-query').click();
-        } else {
-          closeSettings();
-        }
-        return;
-      }
+    if (event.defaultPrevented || event.isComposing || event.repeat || topDialog()) return;
+    if (!page.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      // The first Escape clears a search, as in the search field itself.
+      if (query.value) {
+        query.value = '';
+        renderSettings();
+      } else closeSettings();
+    } else if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      toggleSidebar();
+    } else if (event.key === 'F6') {
+      event.preventDefault();
+      switchArea();
     }
-    if (!event.ctrlKey || event.altKey ||
-        event.metaKey || event.shiftKey || event.key.toLowerCase() !== 'b') return;
-    event.preventDefault();
-    if (!event.repeat) toggleSidebar();
   });
 
+  function render() {
+    for (const control of document.querySelectorAll('.nav-item[data-panel]')) {
+      setCurrent(control, page.hidden && control.dataset.panel === getView());
+    }
+    setCurrent(el('show-settings'), !page.hidden);
+    renderSidebar();
+    renderSettings();
+  }
+
   return {
-    openSettings,
-    closeSettings,
-    paintDock,
-    paintSettings,
-    get settingsOpen() { return !settingsPage.hidden; },
-    updateControls: updates.updateControls,
-    render() {
-      updates.render();
-      paintSettings();
-      paintMaximise();
-      paintSidebar();
+    openSettings, closeSettings, render,
+    // Another page has taken the place of the one behind the settings.
+    resetPage() {
+      previousFocus = null;
+      scrolled = 0;
     },
+    get settingsOpen() { return !page.hidden; },
   };
 }

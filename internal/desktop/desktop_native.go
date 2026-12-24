@@ -3,65 +3,40 @@
 package desktop
 
 import (
+	"cmp"
 	"errors"
 	"os"
-	"os/exec"
-	"runtime"
+	"strings"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
-
-type nativeLabels struct {
-	chooseFolder, chooseBinary, openApp, quit, chooseCopy string
-}
-
-var nativeTranslations = map[string]nativeLabels{
-	"ko":      {"프로젝트에 넣을 폴더 선택", "Syncthing 실행 파일 선택", "SyncWorking 열기", "종료", "연결 해제한 프로젝트의 폴더 선택"},
-	"en":      {"Choose a project folder", "Choose the Syncthing executable", "Open SyncWorking", "Quit", "Choose a disconnected project folder"},
-	"ja":      {"プロジェクトフォルダーを選択", "Syncthing の実行ファイルを選択", "SyncWorking を開く", "終了", "接続を解除したプロジェクトフォルダーを選択"},
-	"zh-Hans": {"选择项目文件夹", "选择 Syncthing 可执行文件", "打开 SyncWorking", "退出", "选择已断开连接的项目文件夹"},
-}
-
-func labelsForLanguage(language string) nativeLabels {
-	if labels, ok := nativeTranslations[language]; ok {
-		return labels
-	}
-	return nativeTranslations["ko"]
-}
-
-func (d *WindowService) ChooseFolder(language string) (string, error) {
-	return d.ChooseProjectFolder(language, "")
-}
 
 func (d *WindowService) OpenFolder(path string, allowParent bool) (string, error) {
 	directory, err := folderToOpen(path, allowParent)
 	if err != nil {
 		return "", err
 	}
-	// Pass the literal directory as one argument, including spaces and dollar signs.
-	var command *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		command = exec.Command("explorer.exe", directory)
-	case "darwin":
-		command = exec.Command("open", "-a", "Finder", directory)
-	default:
-		command = exec.Command("xdg-open", directory)
-	}
-	if err := command.Start(); err != nil {
+	if err := d.launcher.OpenFile(directory); err != nil {
 		return "", errors.New("파일 탐색기를 열 수 없습니다")
 	}
-	go command.Wait()
 	return directory, nil
 }
 
-func (d *WindowService) ChooseProjectFolder(language, directory string) (string, error) {
-	return d.pickDirectory(labelsForLanguage(language).chooseFolder, directory)
+// OpenGuide shows the guides of the installed version, or the latest ones for a
+// build from source.
+func (d *WindowService) OpenGuide() error {
+	version := strings.TrimSuffix(d.releaseVersion, "+preview") // A preview has no tag.
+	return d.launcher.OpenURL("https://github.com/dbwodlf3/Syncworking/blob/" + cmp.Or(version, "main") + "/docs/README.md")
 }
 
-func (d *WindowService) ChooseLocalCopy(language string) (LocalCopy, error) {
-	path, err := d.pickDirectory(labelsForLanguage(language).chooseCopy, d.joinRoot)
+// ChooseFolder starts in the given directory if it exists.
+func (d *WindowService) ChooseFolder(directory string) (string, error) {
+	return d.pickDirectory(d.labels().chooseFolder, directory)
+}
+
+func (d *WindowService) ChooseLocalCopy() (LocalCopy, error) {
+	path, err := d.pickDirectory(d.labels().chooseCopy, d.joinRoot)
 	if err != nil || path == "" {
 		return LocalCopy{}, err
 	}
@@ -69,11 +44,21 @@ func (d *WindowService) ChooseLocalCopy(language string) (LocalCopy, error) {
 }
 
 func (d *WindowService) pickDirectory(title, directory string) (string, error) {
-	dialog := d.native.Dialog.OpenFile().SetTitle(title).
-		CanChooseDirectories(true).CanChooseFiles(false)
+	dialog := d.picker().SetTitle(title).CanChooseDirectories(true).CanChooseFiles(false)
 	if info, err := os.Stat(directory); err == nil && info.IsDir() {
 		dialog.SetDirectory(directory)
 	}
+	return pickPath(dialog)
+}
+
+// picker belongs to the window. A dialog of its own could get behind the window
+// and answer for a project that is no longer on show.
+func (d *WindowService) picker() *application.OpenFileDialogStruct {
+	return d.native.Dialog.OpenFile().AttachToWindow(d.window)
+}
+
+// pickPath returns an empty path when the user cancels.
+func pickPath(dialog interface{ PromptForSingleSelection() (string, error) }) (string, error) {
 	path, err := dialog.PromptForSingleSelection()
 	// Wails' Windows file picker reports cancellation as an error with no public sentinel.
 	if err != nil && err.Error() == "cancelled by user" {
@@ -82,32 +67,39 @@ func (d *WindowService) pickDirectory(title, directory string) (string, error) {
 	return path, err
 }
 
-func (d *WindowService) ChooseBinary(language string) (string, error) {
-	return d.native.Dialog.OpenFile().SetTitle(labelsForLanguage(language).chooseBinary).
-		CanChooseDirectories(false).CanChooseFiles(true).PromptForSingleSelection()
+func (d *WindowService) ChooseBinary() (string, error) {
+	return pickPath(d.picker().SetTitle(d.labels().chooseBinary).CanChooseDirectories(false).CanChooseFiles(true))
 }
 
-func (d *WindowService) SetTrayLanguage(language string) {
+// SetNativeLanguage applies the page's language to the tray, file pickers and
+// consent dialogs.
+func (d *WindowService) SetNativeLanguage(language string) {
+	d.setLanguage(language)
 	if d.updateTrayLanguage != nil {
-		labels := labelsForLanguage(language)
+		labels := d.labels()
 		application.InvokeSync(func() { d.updateTrayLanguage(labels) })
+	}
+}
+
+// SetTrayStatus shows what waits for the person without opening the window.
+func (d *WindowService) SetTrayStatus(status string) {
+	if d.showTrayStatus != nil {
+		d.showTrayStatus(status)
 	}
 }
 
 func (d *WindowService) attachWindowsTray(window *application.WebviewWindow, icon []byte) {
 	app := d.native
-	showWindow := func() {
-		if window.IsMinimised() {
-			window.UnMinimise()
-		}
-		window.Show()
-		window.Focus()
-	}
+	showWindow := func() { bringForward(window) }
 	menu := app.NewMenu()
-	labels := labelsForLanguage("ko")
+	labels := d.labels()
 	openItem := menu.Add(labels.openApp).OnClick(func(_ *application.Context) { showWindow() })
 	menu.AddSeparator()
-	quitItem := menu.Add(labels.quit).OnClick(func(_ *application.Context) { app.Quit() })
+	quitItem := menu.Add(labels.quit).OnClick(func(_ *application.Context) {
+		// Stopping the engines takes seconds, in which the window cannot respond.
+		window.Hide()
+		app.Quit()
+	})
 	d.updateTrayLanguage = func(labels nativeLabels) {
 		openItem.SetLabel(labels.openApp)
 		quitItem.SetLabel(labels.quit)
@@ -115,7 +107,10 @@ func (d *WindowService) attachWindowsTray(window *application.WebviewWindow, ico
 
 	tray := app.SystemTray.New()
 	tray.SetIcon(icon).SetMenu(menu).OnClick(showWindow)
-	tray.SetTooltip("SyncWorking")
+	d.showTrayStatus = func(status string) { tray.SetTooltip(strings.TrimSpace("Syncworking\n" + status)) }
+	tray.SetTooltip("Syncworking")
+	// Wails leaves the page blank in a window that callAttention minimised.
+	window.OnWindowEvent(events.Windows.WindowUnMinimise, func(*application.WindowEvent) { window.Show() })
 	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 		event.Cancel()
 		window.Hide()

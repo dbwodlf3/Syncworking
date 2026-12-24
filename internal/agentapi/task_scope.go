@@ -3,8 +3,8 @@ package agentapi
 import "github.com/dbwodlf3/Syncworking/internal/conflicts"
 
 type Checkpoint struct {
-	ChangedPaths []string `json:"changed_paths,omitempty" jsonschema:"Files changed so far, relative to the current working directory."`
-	NextStep     string   `json:"next_step,omitempty" jsonschema:"First concrete step when resuming work."`
+	ChangedPaths []string `json:"changed_paths,omitempty" jsonschema:"Files changed so far, relative to the current working directory. Up to 32 paths and 1024 UTF-8 bytes in total. Name a parent directory for more files."`
+	NextStep     string   `json:"next_step,omitempty" jsonschema:"First concrete step when resuming work, up to 1024 UTF-8 bytes."`
 }
 
 type CheckScope struct {
@@ -19,6 +19,8 @@ type ScopeMatch struct {
 	Title  string   `json:"title"`
 	Device string   `json:"device"`
 	Paths  []string `json:"paths"`
+
+	InUnsharedWorktree bool `json:"in_unshared_worktree,omitempty" jsonschema:"The other agent changes these files in a Git worktree of its own. They reach this folder once they are merged there."`
 }
 
 type ScopeResult struct {

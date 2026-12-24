@@ -3,7 +3,6 @@ package handoff
 import (
 	"context"
 	"crypto/ed25519"
-	"errors"
 	"os"
 	"path/filepath"
 
@@ -84,5 +83,3 @@ func (s *Session) StopApp(ctx context.Context, in AppStop) (AppState, error) {
 	}
 	return s.GetApp(ctx, AppLookup{ID: id})
 }
-
-var errAppStopped = errors.New("A participant stopped the app session.")

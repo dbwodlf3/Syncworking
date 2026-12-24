@@ -3,9 +3,11 @@ package desktop
 import (
 	"bytes"
 	"crypto/x509"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +22,7 @@ func TestSecretMCP(t *testing.T) {
 	d := testDesktop(t)
 	entry := registerAgentProject(t, d, "Workspace")
 	folder := entry.Project.Folders[0]
-	d.nearby = &nearbyDiscovery{direct: &directInbox{}}
+	d.nearby = &nearbyDiscovery{}
 	t.Cleanup(func() { d.nearby = nil })
 	for _, client := range []*mcp.ClientSession{mcpSession(t, d, t.TempDir(), "-manage"), mcpSession(t, d, folder.Path, "-folder-id", folder.ID)} {
 		list, err := client.ListTools(t.Context(), nil)
@@ -41,7 +43,8 @@ func TestSecretMCP(t *testing.T) {
 
 func TestSecretAPIRejectsRawValues(t *testing.T) {
 	d := testDesktop(t)
-	d.nearby = &nearbyDiscovery{direct: &directInbox{}}
+	d.nearby = &nearbyDiscovery{}
+	d.nearby.direct.Store(&directInbox{})
 	t.Cleanup(func() { d.nearby = nil })
 	entry := registerAgentProject(t, d, "Workspace")
 	route := "/api/v1/projects/" + entry.ID + "/secrets/send"
@@ -55,8 +58,38 @@ func TestSecretAPIRejectsRawValues(t *testing.T) {
 	credentialRequest(t, d, "manage-token", "POST", route, input, http.StatusBadRequest, nil)
 }
 
+// Only a transfer that waits for an answer can be finished.
+func TestSecretAPINamesWhatBlocksATransfer(t *testing.T) {
+	d := testDesktop(t)
+	d.nearby = &nearbyDiscovery{} // Another program uses the port.
+	t.Cleanup(func() { d.nearby = nil })
+	entry := registerAgentProject(t, d, "Workspace")
+	input := map[string]string{"device_id": testSSHPair(t).self, "folder_id": entry.Project.Folders[0].ID, "name": "EXAMPLE_TOKEN"}
+	refusal := func() string {
+		t.Helper()
+		var answer struct{ Error string }
+		credentialRequest(t, d, "manage-token", "POST", "/api/v1/projects/"+entry.ID+"/secrets/send", input, http.StatusConflict, &answer)
+		return answer.Error
+	}
+	if got := refusal(); got != "secret_inbox_unavailable" {
+		t.Fatal(got)
+	}
+	d.nearby.direct.Store(&directInbox{})
+	d.secretMu.Lock()
+	defer d.secretMu.Unlock()
+	if got := refusal(); got != "secret_transfer_unavailable" {
+		t.Fatal(got)
+	}
+}
+
 func TestSecretTransfer(t *testing.T) {
-	for _, mode := range []string{"accepted", "denied", "wrong-device", "disconnected", "wrong-sender", "sender-left", "oversized"} {
+	for mode, want := range map[string]error{
+		"accepted": nil, "denied": refusedSecret(http.StatusForbidden), "busy": refusedSecret(http.StatusServiceUnavailable),
+		"stored-before": refusedSecret(http.StatusConflict), "stored-meanwhile": refusedSecret(http.StatusConflict),
+		"disk-full": secretFailure("secret_not_stored"), "receipt-lost": errSecretUnconfirmed,
+		"wrong-device": secretFailure("secret_not_stored"), "disconnected": errSecretPeer, "wrong-sender": errSecretPeer,
+		"sender-left": errSecretPeerChanged, "oversized": errSecretValue,
+	} {
 		t.Run(mode, func(t *testing.T) {
 			a, b := testSSHPair(t), testSSHPair(t)
 			sender, err := newNearbyDiscovery(t.TempDir())
@@ -79,19 +112,41 @@ func TestSecretTransfer(t *testing.T) {
 			received := make(chan string, 1)
 			resolutions := 0
 			box := secretInbox{
-				resolve: func(got secretOffer, nearby, ip string) (secretPeer, bool) {
+				resolve: func(got secretOffer, nearby string) (secretPeer, bool) {
 					resolutions++
-					return secretPeer{profile: filepath.Dir(b.manifest)}, got == o && nearby == sender.self.ID && ip == "127.0.0.1" && (mode != "disconnected" || resolutions == 1)
+					return secretPeer{profile: filepath.Dir(b.manifest)}, got == o && nearby == sender.self.ID && (mode != "disconnected" || resolutions == 1)
 				},
-				approve: func(secretOffer, secretPeer) bool { return mode != "denied" },
-				store:   func(_ secretOffer, v []byte) error { received <- string(v); return nil },
+				approve: func(secretOffer, secretPeer) int {
+					switch mode {
+					case "denied":
+						return http.StatusForbidden
+					case "busy":
+						return http.StatusServiceUnavailable
+					case "stored-before":
+						return http.StatusConflict
+					}
+					return http.StatusOK
+				},
+				store: func(_ secretOffer, v []byte) error {
+					switch mode {
+					case "stored-meanwhile":
+						return &os.PathError{Op: "link", Err: os.ErrExist}
+					case "disk-full":
+						return errors.New("no space left")
+					}
+					received <- string(v)
+					if mode == "receipt-lost" {
+						panic(http.ErrAbortHandler)
+					}
+					return nil
+				},
 			}
 			inbox, err := listenDirectInbox(receiver, "127.0.0.1:0", box.register)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer inbox.server.Close()
-			cert, _, err := issueCertificate(sender.key, now.Add(time.Hour), x509.ExtKeyUsageClientAuth)
+			cert, _, err := issueCertificate(sender.key, x509.ExtKeyUsageClientAuth)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,34 +157,54 @@ func TestSecretTransfer(t *testing.T) {
 			defer conn.Close()
 			const sample = "example 한글\nsecond line"
 			loaded := false
-			ok := deliverSecret(t.Context(), conn, filepath.Dir(a.manifest), o, func() []byte {
+			result := deliverSecret(t.Context(), conn, filepath.Dir(a.manifest), o, func() ([]byte, error) {
 				loaded = true
 				switch mode {
 				case "sender-left":
-					return nil
+					return nil, errSecretPeerChanged
 				case "oversized":
-					return bytes.Repeat([]byte("x"), secretLimit+1)
+					return bytes.Repeat([]byte("x"), secretLimit+1), nil
 				default:
-					return []byte(sample)
+					return []byte(sample), nil
 				}
 			})
-			if loaded && (mode == "denied" || mode == "wrong-device" || mode == "wrong-sender") {
+			if loaded && slices.Contains([]string{"denied", "busy", "stored-before", "wrong-device", "wrong-sender"}, mode) {
 				t.Fatal("read secret without verified acceptance")
 			}
-			if ok != (mode == "accepted") {
-				t.Fatalf("unexpected delivery result %v", ok)
+			if result != want {
+				t.Fatalf("delivery result %v, want %v", result, want)
 			}
+			stored := mode == "accepted" || mode == "receipt-lost"
 			select {
 			case got := <-received:
-				if !ok || got != sample {
+				if !stored || got != sample {
 					t.Fatal("unexpected secret stored")
 				}
 			default:
-				if ok {
+				if stored {
 					t.Fatal("missing delivery")
 				}
 			}
 		})
+	}
+}
+
+func TestSecretDialogNamesTheTransfer(t *testing.T) {
+	offer := secretOffer{Folder: "0123-01", From: "SENDER", To: "RECIPIENT", Name: "EXAMPLE_TOKEN"}
+	peer := secretPeer{name: "Studio", project: "Design", folder: "Shared assets"}
+	closes := time.Date(2026, time.January, 2, 13, 14, 15, 0, time.Local)
+	for language, labels := range nativeTranslations {
+		for sending, device := range map[bool]string{true: offer.To, false: offer.From} {
+			message := labels.secret.message(offer, peer, sending, closes)
+			for _, want := range []string{offer.Name, `"Design"`, `"Shared assets"`, `"Studio"`, device, offer.Folder, "13:14:15"} {
+				if !strings.Contains(message, want) {
+					t.Errorf("%s dialog lacks %s:\n%s", language, want, message)
+				}
+			}
+			if strings.Contains(message, "%!") {
+				t.Errorf("%s dialog is not formatted:\n%s", language, message)
+			}
+		}
 	}
 }
 
@@ -143,8 +218,8 @@ func TestSecretStorage(t *testing.T) {
 	if err := d.storeSecret(o, sample); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.storeSecret(o, []byte("replace")); err == nil {
-		t.Fatal("replaced existing value")
+	if err := d.storeSecret(o, []byte("replace")); !errors.Is(err, os.ErrExist) {
+		t.Fatal("replaced existing value", err)
 	}
 	data, err := os.ReadFile(filepath.Join(local, "Syncworking", "secrets", o.Folder, "env-EXAMPLE_TOKEN.dpapi"))
 	if err != nil || bytes.Contains(data, sample) {

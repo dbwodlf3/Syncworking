@@ -125,12 +125,22 @@ func mcpCall(t *testing.T, cs *mcp.ClientSession, tool string, in, out any) {
 		}
 	}
 }
-func rejectedTool(t *testing.T, cs *mcp.ClientSession, name string, args any) {
+func rejectedTool(t *testing.T, cs *mcp.ClientSession, name string, args any) string {
 	t.Helper()
 	r, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
-	if err == nil && !r.IsError {
+	if err != nil {
+		return err.Error()
+	}
+	if !r.IsError {
 		t.Fatalf("%s unexpectedly accepted the request", name)
 	}
+	var message strings.Builder
+	for _, content := range r.Content {
+		if text, ok := content.(*mcp.TextContent); ok {
+			message.WriteString(text.Text)
+		}
+	}
+	return message.String()
 }
 func putFixture(t *testing.T, path, data string) {
 	t.Helper()
@@ -185,12 +195,19 @@ func TestMCPFolderScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
+	var names, loaded []string
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
+		if tool.Meta["anthropic/alwaysLoad"] == true {
+			loaded = append(loaded, tool.Name)
+		}
 	}
 	slices.Sort(names)
-	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,check_work_scope,compare_workspace_conflict,complete_task,get_app_session,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,open_app_session,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
+	slices.Sort(loaded)
+	if strings.Join(loaded, ",") != "complete_task,list_tasks,start_task,update_task" {
+		t.Fatal("Claude Code has to look up another set of tools", loaded)
+	}
+	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,cancel_handoff,check_sync,check_work_scope,compare_workspace_conflict,complete_task,get_app_session,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,open_app_session,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
 		t.Fatal(names)
 	}
 	key := strings.Repeat("3", 32)

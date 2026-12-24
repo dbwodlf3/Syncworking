@@ -1,9 +1,12 @@
 package desktop
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
@@ -29,20 +32,23 @@ func completionCheckDue(task AgentTask, now time.Time) bool {
 
 type taskCompletionReview struct {
 	agentapi.TaskAnswer
-	// A first-hand negative answer covers the file versions available then.
+	// A first-hand negative answer covers these file versions. An empty hash
+	// stands for a missing file. Files that could not be read are left out.
 	ObservedFiles map[string]string `json:"observed_file_hashes,omitempty"`
 }
+
+const unverifiedCompletion = "The available evidence does not verify completion of the whole assignment."
 
 // All questions about one revision share its owner's decision. Store it in
 // the task itself so a crash cannot separate confirmation from completion.
 func completionAnswer(task AgentTask, revision uint64) *agentapi.TaskAnswer {
-	if answer := task.CompletionReview; answer != nil && answer.TaskRevision == revision &&
-		(answer.Outcome == "completed" || (task.Status == "working" && task.Revision == revision)) {
-		return &answer.TaskAnswer
+	review := task.CompletionReview
+	if review != nil && review.TaskRevision == revision && (task.Status == "completed" || task.standingReview(time.Now()) != nil) {
+		return &review.TaskAnswer
 	}
 	answer := agentapi.TaskAnswer{AnsweredAt: task.UpdatedAt, TaskRevision: task.Revision, Source: "Syncworking"}
 	switch {
-	case task.Status == "completed" && (revision == task.Revision-1 || revision == task.Revision):
+	case task.Status == "completed" && review == nil && (revision == task.Revision-1 || revision == task.Revision):
 		answer.Outcome, answer.Text = "completed", task.Note
 	case task.Revision > revision:
 		answer.Outcome, answer.Text = "superseded", "A newer task report superseded this check."
@@ -58,7 +64,7 @@ func sameCompletionAnswer(a, b *agentapi.TaskAnswer) bool {
 
 // The caller holds agentMu and has verified the local writer. A normal Q&A
 // reply never reaches this path. Peers only receive the resulting task.
-func (d *Desktop) recordCompletionReview(entry projects.Entry, q storedQuestion, task AgentTask, in agentapi.AnswerTask, source string) (agentapi.TaskQuestion, error) {
+func (d *Desktop) recordCompletionReview(entry projects.Entry, q storedQuestion, task AgentTask, in agentapi.AnswerTask, origin answerOrigin) (agentapi.TaskQuestion, error) {
 	dir := d.projectManifestDir(entry)
 	view, err := questionWithAnswer(dir, q, task)
 	if err != nil {
@@ -67,12 +73,8 @@ func (d *Desktop) recordCompletionReview(entry projects.Entry, q storedQuestion,
 	if in.TaskRevision != q.TaskRevision || (in.Outcome != "completed" && in.Outcome != "working" && in.Outcome != "unknown") {
 		return view, errCompletionAnswer
 	}
-	if source == "" {
-		source = "interactive"
-	}
-	answer := task.CompletionReview
-	if answer != nil && answer.TaskRevision == in.TaskRevision && answer.Outcome == in.Outcome && answer.Text == in.Answer && answer.Source == source &&
-		(task.Revision == in.TaskRevision || (task.Status == "completed" && answer.Outcome == "completed")) {
+	source := cmp.Or(origin.name, "interactive")
+	if answer := view.Answer; answer != nil && answer.TaskRevision == in.TaskRevision && answer.Outcome == in.Outcome && answer.Text == in.Answer && answer.Source == source {
 		return view, nil
 	}
 	if task.Status != "working" || task.Revision != in.TaskRevision {
@@ -83,11 +85,9 @@ func (d *Desktop) recordCompletionReview(entry projects.Entry, q storedQuestion,
 			return view, err
 		}
 	}
-	review := &taskCompletionReview{TaskAnswer: agentapi.TaskAnswer{Text: in.Answer, AnsweredAt: time.Now().UTC(), TaskRevision: in.TaskRevision, Outcome: in.Outcome, Source: source}}
-	if source == "interactive" && in.Outcome != "completed" {
-		if target, ok := d.completionTarget(entry.ID, task); ok {
-			review.ObservedFiles = d.completionPacket(target, task).fileHashes()
-		}
+	review := &taskCompletionReview{ObservedFiles: origin.observed, TaskAnswer: agentapi.TaskAnswer{Text: in.Answer, AnsweredAt: time.Now().UTC(), TaskRevision: in.TaskRevision, Outcome: in.Outcome, Source: source}}
+	if in.Answer == unverifiedCompletion {
+		review.Code = "completion_unverified"
 	}
 	task.CompletionReview = review
 	if err = manifest.Write(filepath.Join(dir, "task-"+task.ID+".json"), task); err != nil {
@@ -95,6 +95,16 @@ func (d *Desktop) recordCompletionReview(entry projects.Entry, q storedQuestion,
 	}
 	view.Answer = &review.TaskAnswer
 	return view, nil
+}
+
+func (d *Desktop) dropPlaceholder(entry projects.Entry, task AgentTask) error {
+	d.agentMu.Lock()
+	defer d.agentMu.Unlock()
+	current, err := d.scopedTask(entry, task.FolderID, task.ID)
+	if err != nil || !current.placeholderExpired(time.Now()) {
+		return err
+	}
+	return os.Remove(filepath.Join(d.projectManifestDir(entry), "task-"+task.ID+".json"))
 }
 
 type completionTarget struct {
@@ -129,18 +139,26 @@ func (d *Desktop) completionTarget(entryID string, task AgentTask) (completionTa
 
 func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entry) ([]incomingWork, error) {
 	d := r.desktop
-	tasks, err := d.readProjectTasks(entry, "working", "")
-	if err != nil || len(tasks) == 0 {
-		return nil, err
-	}
 	dir := d.projectManifestDir(entry)
-	questions, err := readTaskQuestions(dir, tasks, "")
-	if err != nil {
-		return nil, err
-	}
 	writer, err := manifest.LocalWriterID(dir)
 	if err != nil {
 		return nil, err
+	}
+	tasks, err := d.readProjectTasks(entry, "working", "")
+	if err != nil {
+		return nil, err
+	}
+	// Every PC checks its own reports. No other PC can answer for them.
+	tasks = slices.DeleteFunc(tasks, func(t AgentTask) bool { return t.Writer != writer })
+	questions, err := d.taskQuestions(dir, tasks)
+	if err != nil {
+		return nil, err
+	}
+	checks := make(map[string]agentapi.TaskQuestion)
+	for _, q := range slices.Backward(questions) { // The oldest one of a revision wins.
+		if q.Kind == "completion" && q.TaskRevision == q.task.Revision {
+			checks[q.TaskID] = q.TaskQuestion
+		}
 	}
 	now := time.Now()
 	var work []incomingWork
@@ -148,15 +166,15 @@ func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var check agentapi.TaskQuestion
-		for _, q := range questions[task.ID] {
-			if q.Kind == "completion" && q.TaskRevision == task.Revision {
-				check = q
-				break
-			}
-		}
 		id := entry.ID + "/completion/" + task.ID
-		if check.ID == "" {
+		if task.placeholder() {
+			if task.placeholderExpired(now) {
+				work = append(work, incomingWork{id: id, run: func(context.Context) error { return d.dropPlaceholder(entry, task) }})
+			}
+			continue
+		}
+		check, asked := checks[task.ID]
+		if !asked {
 			if completionCheckDue(task, now) {
 				work = append(work, incomingWork{id: id, run: func(context.Context) error {
 					target, ok := d.completionTarget(entry.ID, task)
@@ -172,10 +190,8 @@ func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entr
 			}
 			continue
 		}
-		if task.Writer != writer || len(r.agents) == 0 {
-			continue
-		}
-		if check.Answer != nil && now.Sub(check.Answer.AnsweredAt) < completionProbeInterval {
+		if len(r.agents) == 0 || (task.AwaitingReport && !completionCheckDue(task, now)) ||
+			(check.Answer != nil && now.Sub(check.Answer.AnsweredAt) < completionProbeInterval) {
 			continue
 		}
 		work = append(work, incomingWork{id: id, lane: modelLane, run: func(ctx context.Context) error {

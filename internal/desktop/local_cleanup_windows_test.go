@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 )
 
 func TestLocalDisconnectAndCleanupScope(t *testing.T) {
@@ -76,6 +77,35 @@ func TestLocalDisconnectAndCleanupScope(t *testing.T) {
 	}
 	if _, err := os.Stat(source); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLocalCopyBelowLinkedHome(t *testing.T) {
+	target, home := linkedDirectory(t)
+	d := &Desktop{library: t.TempDir(), joinRoot: filepath.Join(home, "Syncworking"), root: t.TempDir()}
+	entry, err := d.registry().PrepareHostProject(projects.DefaultSpaceID, "Managed", nil, []string{"Files"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.registry().Save(entry); err != nil {
+		t.Fatal(err)
+	}
+	stored := filepath.Join(target, "Syncworking", "Default", "Managed")
+	copy, err := d.ProjectLocalCopy(entry.ID)
+	if err != nil || copy.Path != stored {
+		t.Fatal(copy, err)
+	}
+	if err = d.RemoveProject(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{stored, filepath.Join(d.joinRoot, "Default", "Managed")} {
+		if got, err := d.previewDetachedCopy(path); got != copy || err != nil {
+			t.Fatal(got, err)
+		}
+	}
+	testlink.Directory(t, filepath.Join(d.joinRoot, "Default", "Alias"), stored)
+	if _, err := d.previewDetachedCopy(filepath.Join(d.joinRoot, "Default", "Alias")); err == nil {
+		t.Fatal("offered a link")
 	}
 }
 

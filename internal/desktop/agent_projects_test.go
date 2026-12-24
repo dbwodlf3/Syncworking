@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,8 +55,6 @@ func TestMCPProjectInspection(t *testing.T) {
 	device := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
 	now := time.Now().UTC()
 	before, after := activityHash([]byte("one"), activityBlockSize), activityHash([]byte("two"), activityBlockSize)
-	putFixture(t, filepath.Join(data, activityVersionName(before)), "one")
-	putFixture(t, filepath.Join(data, activityVersionName(after)), "two")
 	batch := ProjectContributor{DeviceID: device, Name: "Editor workstation", Files: []ActivityFile{
 		{FolderID: folder.ID, Folder: folder.Name, Path: "a & b.txt", Time: now.AddDate(0, 0, -45), Comparison: "baseline", After: before},
 		{FolderID: folder.ID, Folder: folder.Name, Path: "a & b.txt", Time: now, Comparison: "text", Before: before, After: after},
@@ -65,17 +62,14 @@ func TestMCPProjectInspection(t *testing.T) {
 	if err := manifest.Write(filepath.Join(data, "activity-"+device+"-00000000000000000000.json"), batch); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= indexBatchBudget; i++ {
-		name := fmt.Sprintf("activity-%s-%020d.json", device, i)
-		if err := manifest.Write(filepath.Join(data, name), ProjectContributor{DeviceID: device, Files: []ActivityFile{}}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	var files struct {
 		Changes []agentDeviceChange
 		Total   int
 	}
+	indexTime := activityIndexTime
+	activityIndexTime = 0 // The tool asks again while the first index is built.
 	mcpCall(t, client, "list_project_activity", target, &files)
+	activityIndexTime = indexTime
 	if files.Total != 1 || len(files.Changes) != 1 || files.Changes[0].DeviceID != device || files.Changes[0].Before != before {
 		t.Fatal(files)
 	}
@@ -84,6 +78,8 @@ func TestMCPProjectInspection(t *testing.T) {
 	if files.Total != 2 || len(files.Changes) != 1 || files.Changes[0].Comparison != "baseline" {
 		t.Fatal(files)
 	}
+	putFixture(t, filepath.Join(data, activityVersionName(before)), "one")
+	putFixture(t, filepath.Join(data, activityVersionName(after)), "two")
 	var version struct{ Mode, Text string }
 	mcpCall(t, client, "get_file_version", map[string]string{"project_id": entry.ID, "hash": after}, &version)
 	if version.Mode != "text" || version.Text != "two" {
@@ -209,15 +205,16 @@ func TestMCPDirectInvitation(t *testing.T) {
 		if d == guest {
 			port = directInvitePort
 		}
-		d.nearby.direct, err = listenDirectInbox(d.nearby, "127.0.0.1:"+strconv.Itoa(port))
+		inbox, err := listenDirectInbox(d.nearby, "127.0.0.1:"+strconv.Itoa(port))
 		if errors.Is(err, syscall.EADDRINUSE) {
 			t.Skip("direct invitation port in use by another instance")
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
+		d.nearby.direct.Store(inbox)
 	}
-	project, err := host.CreateProject("Direct", []string{t.TempDir()}, binary)
+	project, err := createTestProject(host, "Direct", []string{t.TempDir()}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}

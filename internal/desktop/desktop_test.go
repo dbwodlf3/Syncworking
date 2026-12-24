@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestRemoveProjectKeepsSharedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := d.Projects()
-	if err != nil || len(list.Projects) != 0 || len(list.Open) != 0 {
+	if err != nil || len(list.Projects) != 0 || len(list.States) != 0 {
 		t.Fatalf("project still registered or open: %+v, %v", list, err)
 	}
 	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
@@ -40,6 +41,25 @@ func TestRemoveProjectKeepsSharedFiles(t *testing.T) {
 	}
 	if err := d.RemoveProject(entry.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The approval of an SSH key can hold up a disconnect for minutes.
+func TestDisconnectEndsSyncBeforeItWaits(t *testing.T) {
+	d, fake := testDesktop(t), startFakeEngine(t)
+	entry := saveTestProject(t, d, t.TempDir())
+	openFakeSession(t, d, fake, entry)
+	d.remoteSetupMu.Lock()
+	removed := make(chan error, 1)
+	go func() { removed <- d.RemoveProject(entry.ID) }()
+	running := true
+	for deadline := time.Now().Add(10 * time.Second); running && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		state, err := d.Status(entry.ID)
+		running = err != nil || state.Sync.Running
+	}
+	d.remoteSetupMu.Unlock()
+	if err := <-removed; err != nil || running {
+		t.Fatalf("syncing while the disconnect waits: %t, %v", running, err)
 	}
 }
 
@@ -116,15 +136,16 @@ func TestAddFolderWhileSyncStopped(t *testing.T) {
 	if len(stored.PendingFolderAdds) != 1 || stored.PendingFolderAdds[0] != folders[1].ID {
 		t.Fatalf("missing pending folder: %v", stored.PendingFolderAdds)
 	}
-	if _, err := d.ChangeFolder(entry.ID, "", folders[0].ID); err == nil {
-		t.Fatal("an already shared folder was unshared while stopped")
-	}
 	if err := os.Remove(added); err != nil {
 		t.Fatal(err)
 	}
 	state, err = d.ChangeFolder(entry.ID, "", folders[1].ID)
 	if err != nil || len(state.Entry.Project.Folders) != 1 || len(state.Entry.PendingFolderAdds) != 0 {
 		t.Fatalf("could not undo the queued addition: %v", err)
+	}
+	state, err = d.ChangeFolder(entry.ID, "", folders[0].ID)
+	if err != nil || len(state.Entry.Project.Folders) != 0 || !slices.Contains(state.Entry.PendingFolderRemoves, folders[0].ID) {
+		t.Fatalf("could not stop sharing: %+v, %v", state.Entry, err)
 	}
 }
 
@@ -136,9 +157,31 @@ func testDesktop(t *testing.T) *Desktop {
 		t.Fatal(err)
 	}
 	d := &Desktop{ignoreTemplate: testIgnoreTemplate(t), root: filepath.Join(base, "app", "profiles"), library: library,
-		joinRoot: filepath.Join(base, "received"), sessions: map[string]*App{}, failures: map[string]string{}, done: make(chan struct{})}
+		joinRoot: filepath.Join(base, "received"), sessions: map[string]*App{}, failures: map[string]sessionFailure{}, done: make(chan struct{}), callAttention: func() {}}
 	t.Cleanup(d.shutdown)
 	return d
+}
+
+func createTestProject(d *Desktop, name string, folders []string, binary string) (DesktopState, error) {
+	return d.CreateProjectWithFolders(projects.DefaultSpaceID, name, folders, nil, binary)
+}
+
+func createSessionProject(app *App, name string, folders []string, binary string) (DesktopState, error) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	entry, err := app.store.PrepareHostProject(projects.DefaultSpaceID, name, folders, nil)
+	if err != nil {
+		return DesktopState{}, err
+	}
+	return app.startNewProject(entry, binary)
+}
+
+func joinSessionProject(app *App, input, binary string) (DesktopState, error) {
+	code, err := parseCode(input)
+	if err != nil {
+		return DesktopState{}, err
+	}
+	return app.joinInSpace(projects.DefaultSpaceID, code, binary, "")
 }
 
 func TestDesktopProjectsAreIndependent(t *testing.T) {
@@ -159,11 +202,11 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(firstPath, ".stignore"), []byte(host.ignoreTemplate+"\n/private-draft.txt\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := host.CreateProject("First", []string{firstPath}, binary)
+	first, err := createTestProject(host, "First", []string{firstPath}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := host.CreateProject("Second", []string{secondPath}, binary)
+	second, err := createTestProject(host, "Second", []string{secondPath}, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +215,7 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 		t.Fatal("projects share a Syncthing device identity")
 	}
 	listing, err := host.Projects()
-	if err != nil || len(listing.Open) != 2 {
+	if err != nil || len(listing.States) != 2 {
 		t.Fatalf("both projects should run: %v", err)
 	}
 
@@ -182,7 +225,7 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		guestID, err := guest.Join(invite.Code, binary)
+		guestID, err := guest.JoinInSpace(projects.DefaultSpaceID, invite.Code, binary)
 		if err != nil {
 			t.Fatal(err)
 		}

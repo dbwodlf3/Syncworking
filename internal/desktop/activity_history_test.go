@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,8 +42,8 @@ func verifyActivityHistorySync(t *testing.T, host *App, guest *Desktop, state De
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(history) == revision+1 {
-				edit := history[0]
+			if len(history.Versions) == revision+1 {
+				edit := history.Versions[0]
 				if !edit.AuthorVerified || edit.Comparison != "text" || edit.Before != activityHash([]byte(prior), activityBlockSize) || edit.After != activityHash([]byte(text), activityBlockSize) {
 					t.Fatalf("wrong versions for edit %d: %+v", revision+1, edit)
 				}
@@ -86,6 +87,9 @@ func TestActivityVersionReadsVerifiedBoundedText(t *testing.T) {
 	}
 	if _, err := activityVersion(root, strings.Repeat("!", 64)); err == nil {
 		t.Fatal("accepted an invalid version ID")
+	}
+	if !validVersionHash(digest) || validVersionHash(strings.ToUpper(digest)) {
+		t.Fatal("one version can have several IDs")
 	}
 	for _, size := range []int{0, diff.MaxTextBytes} {
 		data := bytes.Repeat([]byte("x"), size)
@@ -218,12 +222,19 @@ func TestActivityCaptureBindsHistoryToIndexedVersions(t *testing.T) {
 }
 
 func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
-	directory := t.TempDir()
-	projectID := strings.Repeat("a", 32)
+	d := testDesktop(t)
+	entry := saveTestProject(t, d, t.TempDir())
 	device := strings.TrimSuffix(strings.Repeat("AAAAAAA-", 8), "-")
+	if report := indexedActivity(t, d, entry.ID, 0); len(report) != 0 {
+		t.Fatalf("project that was never opened has activity: %+v", report)
+	}
+	directory := d.projectManifestDir(entry)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	file := func(path string, at time.Time) ActivityFile {
-		return ActivityFile{FolderID: projectID + "-01", Folder: "Shared", Path: path, Time: at}
+		return ActivityFile{FolderID: entry.Project.Folders[0].ID, Folder: "Shared", Path: path, Time: at}
 	}
 	batch := ProjectContributor{DeviceID: device, Files: []ActivityFile{
 		file("a.txt", now), file("z.txt", now), file("b.txt", now), file("z.txt", now.Add(time.Second)),
@@ -231,9 +242,9 @@ func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
 	if err := manifest.Write(filepath.Join(directory, "activity-"+device+"-00000000000000000001.json"), batch); err != nil {
 		t.Fatal(err)
 	}
-	report, err := readProjectActivity(directory, projectID, time.Time{})
-	if err != nil || len(report) != 1 || len(report[0].Files) != 3 {
-		t.Fatalf("report: %+v, %v", report, err)
+	report := indexedActivity(t, d, entry.ID, 0)
+	if len(report) != 1 || len(report[0].Files) != 3 {
+		t.Fatalf("report: %+v", report)
 	}
 	for i, want := range []string{"z.txt", "a.txt", "b.txt"} {
 		if report[0].Files[i].Path != want {
@@ -242,9 +253,49 @@ func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
 	}
 }
 
+func TestRecentChangesOfAllDevicesComeNewestFirst(t *testing.T) {
+	d := testDesktop(t)
+	entry := saveTestProject(t, d, t.TempDir())
+	directory := d.projectManifestDir(entry)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for name, minutes := range map[string][]int{"Studio": {5, 50, 8 * 24 * 60}, "Office": {20, 90}} {
+		device := strings.TrimSuffix(strings.Repeat(strings.Repeat(name[:1], 7)+"-", 8), "-")
+		batch := ProjectContributor{DeviceID: device, Name: name}
+		for _, ago := range minutes {
+			batch.Files = append(batch.Files, ActivityFile{FolderID: entry.Project.Folders[0].ID, Folder: "Shared",
+				Path: strconv.Itoa(ago) + ".txt", Time: now.Add(-time.Duration(ago) * time.Minute)})
+		}
+		if err := manifest.Write(filepath.Join(directory, activityBatchFile(device, 1)), batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexedActivity(t, d, entry.ID, 0)
+	// A device that has another name by now is called by that one.
+	renamed := "device-name-" + strings.TrimSuffix(strings.Repeat("OOOOOOO-", 8), "-") + ".json"
+	if err := manifest.Write(filepath.Join(directory, renamed), "Meeting room"); err != nil {
+		t.Fatal(err)
+	}
+	for limit, want := range map[int]string{-1: "", 3: "Studio 5.txt, Meeting room 20.txt, Studio 50.txt", 50: "Studio 5.txt, Meeting room 20.txt, Studio 50.txt, Meeting room 90.txt"} {
+		report, err := d.RecentChanges(entry.ID, limit)
+		if err != nil || report.Indexing || report.Changes == nil {
+			t.Fatalf("limit %d: %+v, %v", limit, report, err)
+		}
+		var got []string
+		for _, change := range report.Changes {
+			got = append(got, change.Device+" "+change.Path)
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("limit %d: got %v, want %s", limit, got, want)
+		}
+	}
+}
+
 func activityTestDevice(t *testing.T, profile string) string {
 	t.Helper()
-	identity, _, err := createCertificate(time.Now().Add(time.Hour))
+	identity, _, err := createCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,34 +309,31 @@ func activityTestDevice(t *testing.T, profile string) string {
 }
 
 func TestPendingActivityPreservesRecordedVersions(t *testing.T) {
-	profile := t.TempDir()
-	directory := filepath.Join(profile, "manifest")
-	if err := os.Mkdir(directory, 0700); err != nil {
+	a := startActivity(t, 1)
+	device, directory, projectID := a.deviceID, a.manifestDir, a.projectID
+	seen := ActivityFile{FolderID: a.project.Folders[0].ID, Folder: "Shared", Path: "notes.txt", Time: time.Now().UTC(),
+		Comparison: "text", Before: activityHash([]byte("old"), activityBlockSize), After: activityHash([]byte("new"), activityBlockSize)}
+	log, err := os.Stat(a.profileFile(activityAuditFile))
+	if err != nil {
 		t.Fatal(err)
 	}
-	projectID := strings.Repeat("a", 32)
-	device := activityTestDevice(t, profile)
-	seen := ActivityFile{FolderID: projectID + "-01", Folder: "Shared", Path: "notes.txt", Time: time.Now().UTC(),
-		Comparison: "text", Before: activityHash([]byte("old"), activityBlockSize), After: activityHash([]byte("new"), activityBlockSize)}
-	s := &syncSession{projectID: projectID, deviceID: device, manifestDir: directory}
-	pending := activityPublication{Start: 10, Next: activityCursor{Offset: 100}, Batch: ProjectContributor{DeviceID: device, Files: []ActivityFile{seen}}}
+	// Earlier versions store only the physical offset.
+	next := activityCursor{Offset: log.Size(), HistoryStart: time.Now().UTC()}
+	pending := activityPublication{Start: 10, Next: next, Batch: ProjectContributor{DeviceID: device, Files: []ActivityFile{seen}}}
 	for range 2 {
 		// The second pass represents interruption after publishing the report
 		// and cursor, but before clearing the private pending record.
-		if err := manifest.Write(filepath.Join(profile, "activity-pending.json"), pending); err != nil {
+		if err := manifest.Write(a.profileFile("activity-pending.json"), pending); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.publishActivity(); err != nil {
-			t.Fatal(err)
-		}
+		a.publish()
 	}
 	seen.AuthorVerified = true
-	report, err := readProjectActivity(directory, projectID, time.Time{})
-	if err != nil || len(report) != 1 || len(report[0].Files) != 1 || report[0].Files[0] != seen {
-		t.Fatalf("retried report: %+v, %v", report, err)
+	if history := a.history(0, "notes.txt"); len(history) != 1 || history[0] != seen {
+		t.Fatalf("retried report: %+v", history)
 	}
 	var saved activityCursor
-	if ok, err := manifest.Read(filepath.Join(profile, "activity-cursor.json"), &saved); !ok || err != nil || saved.Offset != 100 {
+	if ok, err := manifest.Read(a.profileFile("activity-cursor.json"), &saved); !ok || err != nil || saved.position() != log.Size() {
 		t.Fatalf("retried cursor: %+v, %v", saved, err)
 	}
 	name := "activity-" + device + "-00000000000000000010.json"
@@ -324,7 +372,7 @@ func TestActivityResumeRechecksReservedPaths(t *testing.T) {
 	if err := manifest.Write(journal.pendingPath, pending); err != nil {
 		t.Fatal(err)
 	}
-	if resumed, err := journal.resume(); err != nil || !resumed {
+	if err := journal.resume(device); err != nil {
 		t.Fatalf("resuming older signed batch: %v", err)
 	}
 	var published activityBatch
@@ -339,7 +387,7 @@ func TestActivityResumeRechecksReservedPaths(t *testing.T) {
 	if err := manifest.Write(journal.pendingPath, pending); err != nil {
 		t.Fatal(err)
 	}
-	if resumed, err := journal.resume(); err != nil || !resumed {
+	if err := journal.resume(device); err != nil {
 		t.Fatalf("resuming private batch: %v", err)
 	}
 	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
