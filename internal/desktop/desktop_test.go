@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -166,6 +167,27 @@ func createTestProject(d *Desktop, name string, folders []string, binary string)
 	return d.CreateProjectWithFolders(projects.DefaultSpaceID, name, folders, nil, binary)
 }
 
+// awaitPorts waits until the engines listen. Only that tells another Desktop of
+// the same test which ports are taken.
+func awaitPorts(t *testing.T, d *Desktop) {
+	t.Helper()
+	for _, ws := range d.snapshot() {
+		awaitPeer(t, "an engine to listen", func() bool { return listeningOnLoopback(ws.engine.syncPort) })
+	}
+}
+
+// scanFolders has the engine of a project read its folders again. It begins to
+// watch a folder beside its first scan. A file that a test saves as soon as the
+// folder is open can miss both, and the next scan is an hour away.
+func scanFolders(t *testing.T, app *App) {
+	t.Helper()
+	for _, folder := range app.active.Project.Folders {
+		if err := app.engine.active.api(http.MethodPost, "db/scan?folder="+folder.ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func createSessionProject(app *App, name string, folders []string, binary string) (DesktopState, error) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
@@ -214,6 +236,7 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 	if first.Sync.DeviceID == second.Sync.DeviceID {
 		t.Fatal("projects share a Syncthing device identity")
 	}
+	awaitPorts(t, host)
 	listing, err := host.Projects()
 	if err != nil || len(listing.States) != 2 {
 		t.Fatalf("both projects should run: %v", err)
@@ -308,6 +331,7 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	touch(filepath.Join(addedPath, "new.txt"), "new folder")
+	scanFolders(t, host.lookup(firstID))
 	var mirroredAdded string
 	wait(t, "folder added and shared without a new invitation", func() bool {
 		if err := guest.lookup(firstGuestID).refresh(); err != nil {
@@ -345,6 +369,7 @@ func TestDesktopProjectsAreIndependent(t *testing.T) {
 	}
 	touch(filepath.Join(addedPath, "host-offline.txt"), "host edit")
 	touch(filepath.Join(hostAddedPath, "host.txt"), "created while guest was offline")
+	scanFolders(t, host.lookup(firstID))
 	if _, err := guest.OpenProject(firstGuestID, binary); err != nil {
 		t.Fatal(err)
 	}

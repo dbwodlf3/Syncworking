@@ -65,10 +65,12 @@ export function createProjectFolders({ attempt, perform, notice, openGit }) {
   // Says only what the state of the whole project does not say already.
   function stateOf({ added, status }) {
     if (added) return ['stopped', t('shareOnStart')];
-    if (status?.Error) return ['error', t('state-error')];
-    if (!status || status.State === 'idle') return ['', ''];
+    if (!status) return ['', ''];
     const remaining = status.Remaining && t('remaining', { count: status.Remaining.toLocaleString(locale()) });
-    return [status.State, [t('state-' + status.State), remaining].filter(Boolean).join(' · ')];
+    const state = status.Error ? 'error' : status.State;
+    // Nothing arrives while the devices that have the rest are away.
+    if (state === 'idle') return remaining ? ['waiting', remaining] : ['', ''];
+    return [state, [t('state-' + state), remaining].filter(Boolean).join(' · ')];
   }
 
   function paint(row, item) {

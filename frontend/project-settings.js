@@ -4,7 +4,7 @@ import { projectName } from './project.js';
 import { createRenameDialog } from './rename.js';
 import { closeAfter, el, openDialog, setText } from './ui.js';
 
-export function createProjectSettings({ attempt, perform, notice, removal }) {
+export function createProjectSettings({ attempt, perform, notice, report, removal }) {
   const dialog = el('project-settings-dialog');
   const space = el('project-settings-space');
   const rename = createRenameDialog({ perform });
@@ -20,10 +20,12 @@ export function createProjectSettings({ attempt, perform, notice, removal }) {
     const key = JSON.stringify([entry.ID, entry.SpaceID, projectName(entry)]);
     if (key === storageKey) return;
     storageKey = key;
-    await attempt(async () => {
+    try {
       const path = await call('ProjectStorage', entry.ID, '', '');
       if (key === storageKey) setText(el('settings-storage-path'), path);
-    });
+    } catch (error) {
+      report(error);
+    }
   }
 
   function render(project) {
@@ -49,8 +51,11 @@ export function createProjectSettings({ attempt, perform, notice, removal }) {
     });
   });
   el('edit-project-name').addEventListener('click', () => rename.open(entry));
-  el('open-storage').addEventListener('click', () =>
-    attempt(() => call('OpenFolder', el('settings-storage-path').textContent, true)));
+  el('open-storage').addEventListener('click', () => attempt(async () => {
+    const path = el('settings-storage-path').textContent;
+    const opened = await call('OpenFolder', path, true);
+    if (opened !== path) notice('openedParentFolder', { values: { path: opened } });
+  }));
   el('remove-project').addEventListener('click', () => attempt(async () => {
     const close = closeAfter(dialog);
     const copy = await call('ProjectLocalCopy', entry.ID);

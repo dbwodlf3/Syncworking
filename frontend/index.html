@@ -262,7 +262,10 @@
                   <div class="record-title"><strong dir="auto"></strong><small data-i18n="plannedFolder"></small></div>
                   <small class="path"></small>
                 </div>
-                <button type="button" class="text-action" data-i18n="removeFromList"></button>
+                <div class="record-actions">
+                  <button type="button" class="secondary" data-action="open" data-i18n="openFolder"></button>
+                  <button type="button" class="text-action" data-action="remove" data-i18n="removeFromList"></button>
+                </div>
               </div>
             </li>
           </template>
@@ -670,7 +673,7 @@
                     <small class="device-id"></small>
                     <p class="record-problem" data-i18n="nameConflict"></p>
                   </div>
-                  <button type="button" class="secondary" data-changes="device-name" data-i18n="confirmDevice"></button>
+                  <button type="button" class="secondary" data-action="confirm" data-changes="device-name" data-i18n="confirmDevice"></button>
                 </div>
               </li>
             </template>
@@ -721,8 +724,8 @@
           <p id="new-folder-location"><span data-i18n="newFolderLocation"></span> <span id="folder-storage-path" class="path"></span></p>
         </form>
       </div>
-      <p class="notice" aria-live="polite" hidden></p>
     </div>
+    <p class="notice" aria-live="polite" hidden></p>
   </dialog>
 
   <dialog id="space-dialog" aria-labelledby="space-dialog-title">
@@ -736,8 +739,8 @@
         <input id="space-name" maxlength="100" required autofocus autocomplete="off">
       </div>
       <p id="space-hint" class="hint"></p>
-      <p class="notice" aria-live="polite" hidden></p>
     </form>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button type="button" id="remove-space" class="secondary danger footer-start" data-changes="space" data-i18n="removeProjectSpace"></button>
       <button type="submit" form="space-form" data-changes="space" data-i18n="save"></button>
@@ -759,8 +762,8 @@
         <label for="rename-name" data-i18n="newName"></label>
         <input id="rename-name" maxlength="100" required autofocus autocomplete="off">
       </div>
-      <p class="notice" aria-live="polite" hidden></p>
     </form>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button type="button" id="back-rename" class="secondary" data-i18n="editNameAgain" hidden></button>
       <button type="submit" form="rename-form" id="rename-submit" data-changes="project"></button>
@@ -791,8 +794,8 @@
         </div>
         <button type="button" id="open-storage" class="secondary" data-i18n="openFolder"></button>
       </div>
-      <p class="notice" aria-live="polite" hidden></p>
     </div>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button type="button" id="remove-project" class="secondary danger footer-start" aria-haspopup="dialog" data-changes="project" data-i18n="removeProject"></button>
     </footer>
@@ -813,8 +816,8 @@
       <p id="recycle-project-path" class="path" hidden></p>
       <p id="recycle-project-scope" data-i18n="recycleScope" hidden></p>
       <p id="recycle-project-result" class="result" data-error="true" aria-live="polite" hidden></p>
-      <p class="notice" aria-live="polite" hidden></p>
     </form>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button id="cancel-remove-project" type="button" class="secondary" autofocus></button>
       <button id="confirm-project-removal" type="submit" form="remove-project-form" class="danger"></button>
@@ -869,8 +872,8 @@
         </div>
         <p id="git-reach" class="hint" data-i18n="gitReach"></p>
       </div>
-      <p class="notice" role="status" hidden></p>
     </form>
+    <p class="notice" role="status" hidden></p>
     <footer class="dialog-footer">
       <button id="remove-git-folder" type="button" class="secondary footer-start" data-changes="git" data-i18n="disconnectGit"></button>
       <button id="save-git-folder" type="submit" form="git-folder-form" data-changes="git" data-i18n="save"></button>
@@ -885,10 +888,10 @@
       </div>
       <button class="icon-action" autofocus data-i18n-aria-label="close" data-i18n-title="close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </form>
+    <p class="notice" role="status" hidden></p>
     <div class="dialog-body">
       <p id="file-conflicts-help"></p>
       <p id="no-file-conflicts" class="empty" role="status" data-i18n="noFileConflicts" hidden></p>
-      <p class="notice" role="status" hidden></p>
       <ul id="file-conflict-list" class="records"></ul>
       <template id="conflict-row">
         <li>
@@ -922,6 +925,7 @@
       </div>
       <button class="icon-action" autofocus data-i18n-aria-label="close" data-i18n-title="close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </form>
+    <p class="notice" role="status" hidden></p>
     <div class="dialog-body">
       <ul id="conflict-detail-files" class="records"></ul>
       <template id="conflict-file-row">
@@ -935,7 +939,6 @@
           </div>
         </li>
       </template>
-      <p class="notice" role="status" hidden></p>
       <p id="conflict-detail-message" class="result" role="status" hidden></p>
       <div id="conflict-detail-content" class="text-diff versions" tabindex="0" role="region" data-i18n-aria-label="filePreview"></div>
     </div>
@@ -957,9 +960,9 @@
         <label><input type="radio" name="task-filter" value="finished"><span data-i18n="tasksFinished"></span> <span class="task-count"></span></label>
       </fieldset>
     </div>
+    <p class="notice" role="status" hidden></p>
     <div id="project-tasks-results" class="dialog-body report-results">
       <p id="project-tasks-offline" class="hint" data-i18n="tasksSyncPaused" hidden></p>
-      <p class="notice" role="status" hidden></p>
       <p id="project-tasks-message" class="result" role="status" hidden></p>
       <ul id="project-task-list"></ul>
       <button id="older-project-tasks" type="button" class="secondary" data-changes="older-work" data-i18n="olderTasks" hidden></button>
@@ -997,9 +1000,9 @@
     <form id="task-completion-form" class="dialog-body">
       <p id="task-completion-effect" data-i18n="completeTaskEffect"></p>
       <label for="task-completion-note" data-i18n="taskCompletionNote"></label>
-      <textarea id="task-completion-note" rows="4" maxlength="682" required autofocus></textarea>
-      <p class="notice" role="alert" hidden></p>
+      <textarea id="task-completion-note" rows="4" required autofocus></textarea>
     </form>
+    <p class="notice" role="alert" hidden></p>
     <footer class="dialog-footer">
       <form method="dialog"><button class="secondary" data-i18n="cancel"></button></form>
       <button id="task-completion-submit" type="submit" form="task-completion-form" data-changes="task" data-i18n="taskMarkComplete"></button>
@@ -1112,8 +1115,8 @@
       <label for="ssh-shell" data-i18n="sshShell"></label>
       <select id="ssh-shell"><option value="powershell">Windows PowerShell</option><option value="default" data-i18n="sshDefaultShell"></option></select>
       <p id="ssh-client-hint" class="hint" data-i18n="sshClientHint" hidden></p>
-      <p class="notice" aria-live="polite" hidden></p>
     </form>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button id="copy-ssh-command" class="secondary" type="button" data-changes="ssh" data-i18n="copySSH"></button>
       <button id="open-ssh-terminal" type="submit" form="peer-shell-form" data-changes="ssh" data-i18n="openTerminal"></button>
@@ -1137,9 +1140,9 @@
         <textarea id="ssh-authorize-command" class="path" rows="6" readonly spellcheck="false"></textarea>
         <button id="copy-ssh-authorize" type="button" class="secondary" data-i18n="copy"></button>
       </div>
-      <p class="hint"><span data-i18n="sshKeyFingerprint"></span> <code id="ssh-approval-key" class="device-id"></code></p>
-      <p class="notice" aria-live="polite" hidden></p>
+      <p class="hint"><span id="ssh-approval-key-label"></span> <code id="ssh-approval-key" class="device-id"></code></p>
     </div>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button id="ssh-decline" type="button" class="secondary" data-changes="ssh" data-i18n="decline"></button>
       <button id="ssh-approve-existing" type="button" class="secondary" data-changes="ssh"></button>
@@ -1154,8 +1157,8 @@
     </form>
     <div class="dialog-body">
       <p id="screen-setup-help"></p>
-      <p class="notice" aria-live="polite" hidden></p>
     </div>
+    <p class="notice" aria-live="polite" hidden></p>
     <footer class="dialog-footer">
       <button id="screen-stream" class="secondary" type="button" data-changes="screen" data-i18n="screenTryStream"></button>
       <button id="screen-pair" type="button" data-changes="screen" autofocus></button>
@@ -1173,8 +1176,8 @@
       <p data-i18n="zoomHelp"></p>
       <p id="tray-help" data-i18n="trayHelp" hidden></p>
       <p data-i18n="restartHelp"></p>
-      <p class="notice" aria-live="polite" hidden></p>
     </div>
+    <p class="notice" aria-live="polite" hidden></p>
     <div class="dialog-footer">
       <button type="button" id="open-guide" class="secondary" data-i18n="openGuide"></button>
     </div>

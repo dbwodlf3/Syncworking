@@ -10,12 +10,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/diff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -27,7 +29,8 @@ func verifyActivityHistorySync(t *testing.T, host *App, guest *Desktop, state De
 	const name = "baseline.txt"
 	prior := "already here"
 	for revision, text := range []string{"first recorded edit", "second recorded edit"} {
-		if err := os.WriteFile(filepath.Join(folder.Path, name), []byte(text), 0600); err != nil {
+		// In one step, because the engine records what it finds in between.
+		if err := atomicfile.Replace(filepath.Join(folder.Path, name), t.TempDir(), []byte(text)); err != nil {
 			t.Fatal(err)
 		}
 		if err := host.engine.active.api(http.MethodPost, "db/scan?folder="+folder.ID, nil, nil); err != nil {
@@ -254,6 +257,7 @@ func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
 }
 
 func TestRecentChangesOfAllDevicesComeNewestFirst(t *testing.T) {
+	takeTime(t)
 	d := testDesktop(t)
 	entry := saveTestProject(t, d, t.TempDir())
 	directory := d.projectManifestDir(entry)
@@ -379,8 +383,10 @@ func TestActivityResumeRechecksReservedPaths(t *testing.T) {
 	if found, err := manifest.Read(filepath.Join(directory, name), &published); err != nil || !found {
 		t.Fatalf("read published batch: %v", err)
 	}
-	if verified, _ := published.verify(project, name); !verified || len(published.Files) != 1 || published.Files[0] != file {
-		t.Fatalf("expected only the re-signed public edit: %+v", published.Files)
+	hidden := private
+	hidden.Path = ""
+	if verified, _ := published.verify(project, name); !verified || !slices.Equal(published.Files, []ActivityFile{hidden, file}) {
+		t.Fatalf("expected a signed report without the private name: %+v", published.Files)
 	}
 	pending = activityPublication{Start: 10, Next: activityCursor{Offset: 20},
 		Batch: ProjectContributor{DeviceID: device, Files: []ActivityFile{private}}}
@@ -390,8 +396,10 @@ func TestActivityResumeRechecksReservedPaths(t *testing.T) {
 	if err := journal.resume(device); err != nil {
 		t.Fatalf("resuming private batch: %v", err)
 	}
-	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
-		t.Fatalf("unexpected publication: %v, %v", entries, err)
+	published = activityBatch{}
+	if found, err := manifest.Read(filepath.Join(directory, activityBatchFile(device, 10)), &published); err != nil || !found ||
+		!slices.Equal(published.Files, []ActivityFile{hidden}) {
+		t.Fatalf("published a private name: %+v, %v", published.Files, err)
 	}
 	var cursor activityCursor
 	if _, err := manifest.Read(journal.cursorPath, &cursor); err != nil || cursor.Offset != 20 {

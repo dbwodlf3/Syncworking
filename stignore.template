@@ -56,6 +56,7 @@ secrets{,~*}
 .kube{,~*}
 *.ppk{,~*}
 *.local.*
+.mcp.json{,~*}
 
 // Add project rules here, before the optional defaults below.
 

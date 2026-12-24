@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 )
 
 func testPeer(t *testing.T, name string) *Session {
@@ -22,6 +24,7 @@ func testPeer(t *testing.T, name string) *Session {
 	return OpenCatalog(dir, "shared").Bind(t.TempDir(), ".", new(sync.Mutex), func() string { return name }, func() error { return nil })
 }
 
+// copyRecord puts a record in place in one step, like the sync engine.
 func copyRecord(t *testing.T, from, to *Session, kind, id string) {
 	t.Helper()
 	b, err := os.ReadFile(from.path(kind, id))
@@ -31,7 +34,7 @@ func copyRecord(t *testing.T, from, to *Session, kind, id string) {
 	if err := os.MkdirAll(to.directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(to.path(kind, id), b, 0600); err != nil {
+	if err := atomicfile.ReplaceUnflushed(to.path(kind, id), filepath.Dir(to.directory), b); err != nil {
 		t.Fatal(err)
 	}
 }

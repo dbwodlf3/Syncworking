@@ -77,12 +77,14 @@ func prepareIgnores(folder, ignoreTemplate string) error {
 		}
 		return atomicfile.Replace(file, folder, []byte(strings.ReplaceAll(managed, "\n", newline)+own))
 	}
-	// Earlier releases wrote only the plain rules, and first without the
-	// credential block. Everything after their last rule belongs to the user,
-	// including any edited defaults.
+	// Releases up to 1.0.14 had no rule for .mcp.json, up to 1.0.13 they wrote only
+	// the plain rules, and first without the credential block. Everything after
+	// their last rule belongs to the user, including any edited defaults.
+	released := strings.NewReplacer("\n.mcp.json{,~*}\n", "\n", "\n(?i).mcp.json{,~*}\n", "\n").Replace(required)
 	plain, _, _ := strings.Cut(required, "\n"+anyCaseRulesMarker+"\n")
+	releasedPlain, _, _ := strings.Cut(released, "\n"+anyCaseRulesMarker+"\n")
 	first, _, _ := strings.Cut(plain, "\n"+credentialRulesMarker+"\n")
-	for _, earlier := range []string{plain, first} {
+	for _, earlier := range []string{released, plain, releasedPlain, first} {
 		own, matched := cutIgnoreRules(existing, earlier)
 		if !matched || strings.HasPrefix(strings.TrimLeft(own, "\r\n"), credentialRulesMarker) {
 			continue

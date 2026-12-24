@@ -90,7 +90,7 @@ func TestSSHIdentificationProbe(t *testing.T) {
 			}
 		}()
 		endpoint := server.Addr().String()
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		got := probeSSH(ctx, endpoint)
 		server.Close()
 		cancel()

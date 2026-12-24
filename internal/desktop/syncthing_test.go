@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -48,12 +50,9 @@ func testApp(t *testing.T, name string, ports *Desktop) *App {
 
 func testSyncthingPeers(t *testing.T) (*App, *App) {
 	t.Helper()
-	// Both engines initialize their databases on the same machine. On a cold
-	// Windows builder even the first per-folder status read can take 15s.
 	// Peers keep distinct LAN ports across restarts, even while both are offline.
 	ports := &Desktop{library: t.TempDir()}
 	host, guest := testApp(t, "host", ports), testApp(t, "guest", ports)
-	host.engine.apiTimeout, guest.engine.apiTimeout = time.Minute, time.Minute
 	return host, guest
 }
 
@@ -96,7 +95,7 @@ func TestSharedFolderIgnoreUpgrade(t *testing.T) {
 	}
 	for _, name := range []string{
 		agentapi.TaskTokenFile, agentapi.ManagementTokenFile, "receiver-secret", "task-hooks", "control-key", "nearby-key",
-		".codex", ".claude", ".npmrc", ".pypirc", ".docker", ".kube", "*.ppk",
+		".codex", ".claude", ".mcp.json", ".npmrc", ".pypirc", ".docker", ".kube", "*.ppk",
 	} {
 		if !strings.Contains(required, "\n"+name+"{,~*}\n") {
 			t.Fatalf("missing credential exclusion for %s", name)
@@ -188,8 +187,16 @@ func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
 	if !ok || !found || !strings.HasSuffix(first, "secrets{,~*}\n\n") {
 		t.Fatal("missing boundary after the previous protected rules")
 	}
+	// The releases 1.0.12 to 1.0.14 look for these 58 lines at the start of the
+	// file. New rules follow them, and prepareIgnores has to know both blocks.
+	lines := strings.SplitAfter(complete, "\n")
+	released := strings.Join(lines[:min(58, len(lines))], "")
+	if hash := fmt.Sprintf("%x", sha256.Sum256([]byte(released))); hash != "b66b59221d88dda5cbcd6abd9303b577e2c2b0181ae3135b3b0f9dd52605e200" {
+		t.Fatal("changed the protected rules of the earlier releases")
+	}
 	linux := ignoreTemplateFor("linux", template)
 	anyCaseRules, _, _ := strings.Cut(linux, projectRulesMarker+"\n")
+	releasedAnyCase, _, _ := strings.Cut(ignoreTemplateFor("linux", released+projectRulesMarker), projectRulesMarker)
 	for _, rule := range []string{"(?i)secrets{,~*}", "(?i)*.pem{,~*}", "(?i)*.local.*", credentialRulesMarker} {
 		if !strings.Contains(anyCaseRules, "\n"+rule+"\n") {
 			t.Fatal("on Linux, names in capitals escape", rule)
@@ -206,6 +213,9 @@ func TestManagedIgnoreUpgradePreservesTail(t *testing.T) {
 		"credentials":          {template, first, complete},
 		"any case":             {linux, complete, anyCaseRules},
 		"credentials any case": {linux, first, anyCaseRules},
+		"1.0.14":               {template, released, complete},
+		"1.0.14 any case":      {linux, releasedAnyCase, anyCaseRules},
+		"1.0.13 any case":      {linux, released, anyCaseRules},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testIgnoreUpgrade(t, upgrade.template, upgrade.previous, upgrade.required, defaults)
@@ -635,7 +645,8 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(40 * time.Second)
 		for time.Now().Before(deadline) {
-			if contents, err := os.ReadFile(file); err == nil && string(contents) == want {
+			// This way of reading lets the engine replace the file meanwhile.
+			if contents, err := atomicfile.ReadRegular(file, 1<<20); err == nil && string(contents) == want {
 				return
 			}
 			time.Sleep(125 * time.Millisecond)

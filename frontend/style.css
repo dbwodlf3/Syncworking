@@ -164,7 +164,10 @@ button[aria-busy="true"]::after {
 @keyframes turn { to { transform: rotate(1turn); } }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+/* A long one, such as an answer from Git, scrolls in itself. */
 .notice {
+  max-height: 30vh;
+  overflow-y: auto;
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -669,7 +672,8 @@ main { min-width: 0; padding: var(--page-inset); overflow: auto; }
 .settings-row-list .input-row { margin-top: 10px; }
 #ui-language { width: min(42%, 180px); }
 
-/* Dialogs: a title that can close, a scrolling body and one row of actions */
+/* Dialogs: a title that can close, a scrolling body, a message and one row of
+   actions. The message stays in view and leaves room for the rest. */
 
 dialog {
   width: min(var(--dialog-width, 440px), calc(100vw - 32px));
@@ -677,6 +681,7 @@ dialog {
   max-height: calc(100vh - 32px);
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: contain;
   color: inherit;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -691,6 +696,11 @@ dialog h2 { font-size: var(--text-dialog); }
 .dialog-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 14px calc(var(--dialog-inset) - 8px) 10px var(--dialog-inset); }
 .dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px var(--dialog-inset) var(--dialog-inset); }
 .dialog-body > :first-child { margin-top: 0; }
+.dialog-body:has(+ .notice:not([hidden])) { padding-bottom: var(--focus-room); }
+dialog > .notice { position: sticky; inset-block: var(--focus-room); z-index: 1; flex: none; margin: 8px var(--dialog-inset); }
+dialog:has(> .notice:not([hidden])) { scroll-padding-block: calc(30vh + 8px); }
+.dialog-header + .notice { margin-block: 0 12px; }
+.dialog-body + .notice { margin-block: 6px var(--dialog-inset); }
 .dialog-body > :is(label, h3):not(:first-child), #git-target > label, #ssh-administrator > label, #ssh-account > label:not(:first-child) { margin-top: 14px; }
 .dialog-footer { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 12px var(--dialog-inset); border-top: 1px solid var(--line); }
 :is(.actions, .dialog-footer):not(:has(> :not([hidden]))) { display: none; }
@@ -709,6 +719,7 @@ fieldset.card { min-width: 0; }
 .ssh-checks { display: grid; gap: 10px; margin: 0; }
 .ssh-checks dt { color: var(--muted); font-size: var(--text-caption); }
 .ssh-checks dd { margin: 0; }
+.ssh-checks[hidden] ~ .actions { margin-top: 0; }
 #ssh-administrator { margin-top: 14px; }
 #ssh-administrator textarea { display: block; field-sizing: content; margin-bottom: 8px; word-break: break-all; }
 
@@ -725,7 +736,6 @@ fieldset.card { min-width: 0; }
 .report-filters label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .report-filters input { position: absolute; opacity: 0; width: 1px; height: 1px; padding: 0; }
 .task-count, .activity-count { font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
-dialog > .notice { margin-inline: var(--dialog-inset); }
 .report-results { flex: 1; padding-block: 12px var(--dialog-inset); }
 #project-task-list > li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 10px; padding: 12px 0; }
 #project-task-list > li + li { border-top: 1px solid var(--line); }
@@ -799,6 +809,17 @@ dialog > .notice { margin-inline: var(--dialog-inset); }
   #ui-language { width: 100%; }
   .input-row { flex-wrap: wrap; }
   .task-fields > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+/* In a low window the title and the buttons leave no room for what is between
+   them, so the whole dialog scrolls. The reports about files need this sooner,
+   since they have a description too. */
+@media (max-height: 340px) {
+  dialog[open] { display: block; overflow-y: auto; }
+  .dialog-body { overflow: visible; }
+}
+@media (max-height: 440px) {
+  dialog[open]:has(> .report-description) { display: block; overflow-y: auto; }
+  .report-description ~ .dialog-body { overflow: visible; }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell.sidebar-animated { transition: none; }

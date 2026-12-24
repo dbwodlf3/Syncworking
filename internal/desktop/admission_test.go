@@ -156,9 +156,13 @@ func TestJoinCanStopWhileTheManagerIsSilent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer silent.Close()
-	reached := make(chan net.Conn, 1)
+	reached := make(chan net.Conn, 10)
 	go func() {
-		if conn, err := silent.Accept(); err == nil {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
 			reached <- conn
 		}
 	}()
@@ -170,10 +174,9 @@ func TestJoinCanStopWhileTheManagerIsSilent(t *testing.T) {
 		result <- err
 	}()
 	conn := <-reached
-	started := time.Now()
 	guest.Stop() // A request to another PC must not hold the project.
-	if waited := time.Since(started); waited > time.Second {
-		t.Fatalf("stopping waited %v for the Manager", waited)
+	if len(reached) != 0 {
+		t.Fatal("stopping waited for the Manager")
 	}
 	silent.Close()
 	conn.Close()
@@ -211,13 +214,14 @@ func TestRefusedCodeLeavesTheOpenRequest(t *testing.T) {
 	}
 }
 
-// The first scan can delay the next reply of the engine. The project that this
-// PC has just joined stays open.
+// The start and the first scan can delay the next reply of the engine. The
+// Manager keeps the request, and the project that this PC has joined stays open.
 func TestSlowEngineKeepsTheJoinedProject(t *testing.T) {
 	for _, approvedBefore := range []bool{false, true} {
 		host := testManager(t)
 		d := testDesktop(t)
 		self, code := testDeviceID("B"), createTestCode(t, host)
+		code.VerifyGuest = true
 		project := host.active.Project.ForSharing()
 		entry := projects.Entry{ID: guestEntryID(code), Project: project, Role: "guest", HostID: code.DeviceID}
 		entry.Project.Folders[0].Path = t.TempDir()
@@ -226,6 +230,7 @@ func TestSlowEngineKeepsTheJoinedProject(t *testing.T) {
 		if err := d.registry().Remove(entry.ID); err != nil {
 			t.Fatal(err)
 		}
+		engine.stall("system/connections")
 		var remembered string
 		guest.onProjectJoined = func(id, _ string) { remembered = id }
 		join := guest.CheckJoin
@@ -237,13 +242,13 @@ func TestSlowEngineKeepsTheJoinedProject(t *testing.T) {
 			join = func() (DesktopState, error) {
 				return guest.joinInSpace(projects.DefaultSpaceID, code, "", "Team")
 			}
-		} else if _, err := guest.joinInSpace(projects.DefaultSpaceID, code, "", "Team"); err != nil {
-			t.Fatal(err)
+		} else if state, err := guest.joinInSpace(projects.DefaultSpaceID, code, "", "Team"); err != nil || guest.waiting == nil ||
+			state.State != stateWaiting || state.WaitingID != self || state.ApprovalCode != guestApprovalCode(code.Token, self) {
+			t.Fatalf("the request: %+v, %v", state, err)
 		}
 		if _, err := host.DecideGuest(self, true); err != nil {
 			t.Fatal(err)
 		}
-		engine.stall("system/connections")
 		state, err := join()
 		if err != nil || state.Entry == nil || state.Entry.ID != entry.ID || !state.Sync.Running || remembered != entry.ID {
 			t.Fatalf("approved before %t: joined %q, %+v, %v", approvedBefore, remembered, state, err)
@@ -254,6 +259,44 @@ func TestSlowEngineKeepsTheJoinedProject(t *testing.T) {
 		if guest.active == nil || guest.waiting != nil || guest.engine.liveDevice() != self || !listed.running || listed.state != stateStarting {
 			t.Fatalf("approved before %t: the project does not run: %+v, %+v", approvedBefore, guest.waiting, listed)
 		}
+	}
+}
+
+// The engine can also be too busy to describe the project after a change. The
+// change counts nevertheless, so nobody hears of a failure.
+func TestSlowEngineKeepsAFinishedChange(t *testing.T) {
+	d := testDesktop(t)
+	self, managerID, other := testDeviceID("A"), testDeviceID("B"), testDeviceID("C")
+	entry := joinedEntry(t, managerID)
+	ws, engine := openMember(t, d, entry, self, managerID)
+	t.Cleanup(ws.invite.close)
+	added := t.TempDir()
+	for _, change := range []struct {
+		name    string
+		answers int // Before the change.
+		make    func() (DesktopState, error)
+		made    func() bool
+	}{
+		{"open", 0, func() (DesktopState, error) { return d.OpenProject(entry.ID, "") }, func() bool { return true }},
+		{"take over", 1, func() (DesktopState, error) { return d.TakeOverProject(entry.ID) }, func() bool { return ws.active.Manages }},
+		{"approve", 0, func() (DesktopState, error) { return ws.DecideGuest(other, true) }, func() bool { return slices.Contains(engine.devices(), other) }},
+		{"revoke", 0, func() (DesktopState, error) { return ws.RevokeGuest(other) }, func() bool { return !slices.Contains(engine.devices(), other) }},
+		{"add a folder", 0, func() (DesktopState, error) { return d.ChangeFolder(entry.ID, added, "") }, func() bool { return len(ws.active.Project.Folders) == 2 }},
+	} {
+		if change.name == "approve" {
+			if _, err := createTestCode(t, ws).requestJoin(other, "Studio", 22001); err != nil {
+				t.Fatal(err)
+			}
+		}
+		engine.stallAfter(change.answers, "system/connections")
+		state, err := change.make()
+		if err != nil || !change.made() || state.State != stateUnknown || state.Entry == nil || state.Entry.ID != entry.ID || !state.Sync.Running || state.Sync.DeviceID != self {
+			t.Errorf("%s: %+v, %v", change.name, state, err)
+		}
+		if !agentProjectDetail(entry.ID, state).Sync.Starting {
+			t.Errorf("%s: an agent takes the numbers for the result", change.name)
+		}
+		engine.stall("")
 	}
 }
 

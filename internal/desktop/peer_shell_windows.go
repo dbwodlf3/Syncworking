@@ -17,12 +17,17 @@ import (
 
 // terminalCommand returns the arguments for a Windows PowerShell console. The
 // console closes with the session, but keeps the message of a failed connection
-// on screen. SSH uses exit code 255 for its own errors.
-func terminalCommand(args []string) string {
-	return "-NoLogo -NoProfile -Command " + windows.EscapeArg(powerShellSSHCommand(args)+"; if ($LASTEXITCODE -eq 255) { pause }")
+// on screen. SSH uses exit code 255 for its own errors. A shell that fails on the
+// server ends with any code, so whoever expects that keeps the console open.
+func terminalCommand(args []string, keepOpen bool) string {
+	pause := "; if ($LASTEXITCODE -eq 255) { pause }"
+	if keepOpen {
+		pause = "; pause"
+	}
+	return "-NoLogo -NoProfile -Command " + windows.EscapeArg(powerShellSSHCommand(args)+pause)
 }
 
-func openSSHTerminal(args []string) error {
+func openSSHTerminal(args []string, keepOpen bool) error {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
@@ -32,7 +37,7 @@ func openSSHTerminal(args []string) error {
 	}
 	// ShellExecute supplies a new interactive console when called from the GUI.
 	shell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
-	return shellExecute(shell, terminalCommand(args), system)
+	return shellExecute(shell, terminalCommand(args, keepOpen), system)
 }
 
 //go:embed openssh_setup.ps1

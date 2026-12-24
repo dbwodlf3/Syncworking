@@ -41,7 +41,7 @@ func (d *WindowService) OpenPeerShell(projectID, deviceID string, options PeerSh
 			return err
 		}
 	}
-	return openSSHTerminal(args)
+	return openSSHTerminal(args, options.KeepOpen)
 }
 
 // PeerShellCommand is the same connection for a user working in their own PowerShell terminal.

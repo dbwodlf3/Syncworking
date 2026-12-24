@@ -71,6 +71,23 @@ func (file ActivityFile) valid(projectID string) bool {
 	return projects.ValidFolderID(projectID, file.FolderID) && !file.Time.IsZero() && validActivityPath(file.Path)
 }
 
+// accepted returns the entries that belong to the project. One whose name is private
+// loses only the name: no list shows it then, but the cleanup of its folder still
+// finds its texts.
+func (person ProjectContributor) accepted(projectID string) []ActivityFile {
+	var files []ActivityFile
+	for _, file := range person.Files {
+		if !projects.ValidFolderID(projectID, file.FolderID) || file.Time.IsZero() {
+			continue
+		}
+		if !validActivityPath(file.Path) {
+			file.Path = ""
+		}
+		files = append(files, file)
+	}
+	return files
+}
+
 func validActivityDays(days int) bool {
 	return days == 0 || days == 7 || days == 30
 }
@@ -239,11 +256,9 @@ func readActivityBatch(root *os.Root, projectID, name string) (ProjectContributo
 	if err != nil {
 		return ProjectContributor{}, err
 	}
-	files := batch.Files[:0]
-	for _, change := range batch.Files {
-		if !change.valid(projectID) {
-			continue
-		}
+	batch.Files = batch.accepted(projectID)
+	for i := range batch.Files {
+		change := &batch.Files[i]
 		if !projects.ValidLabel(change.Folder) {
 			change.Folder = change.FolderID
 		}
@@ -259,11 +274,9 @@ func readActivityBatch(root *os.Root, projectID, name string) (ProjectContributo
 			change.After = ""
 		}
 		change.AuthorVerified = verified
-		files = append(files, change)
 	}
 	if !projects.ValidLabel(batch.Name) {
 		batch.Name = ""
 	}
-	batch.Files = files
 	return batch.ProjectContributor, nil
 }

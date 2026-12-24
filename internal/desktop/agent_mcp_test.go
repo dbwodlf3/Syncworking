@@ -106,14 +106,31 @@ func mcpTestCommand(t *testing.T, state, port, dir string, options ...string) *e
 	return cmd
 }
 
+// mcpCall repeats a call if the tool asks for it, for example because another
+// program has a record open.
 func mcpCall(t *testing.T, cs *mcp.ClientSession, tool string, in, out any) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		problem := mcpTry(t, cs, tool, in, out)
+		if problem == "" {
+			return
+		}
+		if !strings.HasSuffix(problem, "Retry shortly.") || time.Now().After(deadline) {
+			t.Fatalf("%s: %s", tool, problem)
+		}
+	}
+}
+
+// mcpTry returns the problem that the tool reports. A record that has arrived
+// can be missing for a moment, because the engine replaces it in two steps.
+func mcpTry(t *testing.T, cs *mcp.ClientSession, tool string, in, out any) (problem string) {
 	t.Helper()
 	r, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: in})
 	if err != nil {
 		t.Fatal(tool, err)
 	}
 	if r.IsError {
-		t.Fatalf("%s: %s", tool, r.Content[0].(*mcp.TextContent).Text)
+		return r.Content[0].(*mcp.TextContent).Text
 	}
 	if out != nil {
 		data, err := json.Marshal(r.StructuredContent)
@@ -124,7 +141,9 @@ func mcpCall(t *testing.T, cs *mcp.ClientSession, tool string, in, out any) {
 			t.Fatal(tool, err)
 		}
 	}
+	return ""
 }
+
 func rejectedTool(t *testing.T, cs *mcp.ClientSession, name string, args any) string {
 	t.Helper()
 	r, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -368,8 +387,7 @@ func verifyMCPPeerHandoff(t *testing.T, host, guest *Desktop, hostProjectID, aDi
 			return false
 		}
 		var detail handoff.Detail
-		mcpCall(t, b, "get_handoff", lookup, &detail)
-		return detail.Verification.AllReady
+		return mcpTry(t, b, "get_handoff", lookup, &detail) == "" && detail.Verification.AllReady
 	})
 	var tasks struct{ Tasks []AgentTask }
 	awaitPeer(t, "A's task on B", func() bool {
@@ -382,16 +400,14 @@ func verifyMCPPeerHandoff(t *testing.T, host, guest *Desktop, hostProjectID, aDi
 	mcpCall(t, b, "report_handoff", progress, &status)
 	awaitPeer(t, "worker issue on A", func() bool {
 		var d handoff.Detail
-		mcpCall(t, a, "get_handoff", lookup, &d)
-		return d.Report.Status == "issue" && d.Report.Revision == 1
+		return mcpTry(t, a, "get_handoff", lookup, &d) == "" && d.Report.Status == "issue" && d.Report.Revision == 1
 	})
 	reply := handoff.Reply{RequestKey: requestKey, Note: "PreviewCamera"}
 	rejectedTool(t, b, "reply_handoff", reply)
 	mcpCall(t, a, "reply_handoff", reply, nil)
 	awaitPeer(t, "requester reply on B", func() bool {
 		var d handoff.Detail
-		mcpCall(t, b, "get_handoff", lookup, &d)
-		return d.Request.Reply == "PreviewCamera" && d.Request.ReplyRevision == 1
+		return mcpTry(t, b, "get_handoff", lookup, &d) == "" && d.Request.Reply == "PreviewCamera" && d.Request.ReplyRevision == 1
 	})
 	progress.Status, progress.Note = "working", "Rendering"
 	rejectedTool(t, b, "report_handoff", progress) // stale revision
@@ -409,8 +425,7 @@ func verifyMCPPeerHandoff(t *testing.T, host, guest *Desktop, hostProjectID, aDi
 	lookup.Verify = "outputs"
 	awaitPeer(t, "verified output on A", func() bool {
 		var d handoff.Detail
-		mcpCall(t, a, "get_handoff", lookup, &d)
-		return d.Report.Status == "completed" && d.Verification.AllReady && d.Verification.Files[0].State == "ready"
+		return mcpTry(t, a, "get_handoff", lookup, &d) == "" && d.Report.Status == "completed" && d.Verification.AllReady && d.Verification.Files[0].State == "ready"
 	})
 	rows, err := host.ProjectHandoffs(hostProjectID)
 	if err != nil || len(rows) != 1 {

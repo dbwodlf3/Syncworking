@@ -181,8 +181,7 @@ export function openDialog(dialog) {
   openDialogs.add(dialog);
   visits.set(dialog, {});
   dialog.showModal();
-  const body = dialog.querySelector('.dialog-body');
-  if (body) body.scrollTop = 0;
+  for (const part of [dialog, ...dialog.querySelectorAll('.dialog-body')]) part.scrollTop = 0;
   // A screen reader hears nothing from outside the open dialog.
   dialog.append(el('announcements'));
   dialog.addEventListener('close', () => {

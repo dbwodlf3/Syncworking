@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -12,10 +14,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -30,7 +35,6 @@ type syncEngine struct {
 	root           string
 	ignoreTemplate string
 	syncPort       int
-	apiTimeout     time.Duration // Extends polling on slow test machines.
 	active         *syncSession
 	deviceName     func() string
 	nearby         *nearbyDiscovery
@@ -42,7 +46,6 @@ type syncSession struct {
 	key, projectID, url string
 	client              *http.Client
 	selectedBinary      string
-	apiTimeout          time.Duration
 	project             projects.Project
 	unavailable         map[string]string // Folder ID to the reason it is paused.
 	folderProblems      map[string]FolderStatus
@@ -87,24 +90,80 @@ func (engine *syncEngine) prepareProfile(profile string, guiPort int) (string, e
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return "", err
 	}
-	key, err := agentapi.LoadOrCreateToken(profile, "control-key")
-	if err != nil {
-		return "", err
-	}
-	config := filepath.Join(profile, "config.xml")
-	if _, err := os.Stat(config); os.IsNotExist(err) {
-		contents := fmt.Sprintf(xmlConfig, guiPort, escapeXML(key), engine.syncPort)
-		if err := atomicfile.Replace(config, profile, []byte(contents)); err != nil {
-			return "", err
-		}
+	file := filepath.Join(profile, "config.xml")
+	saved, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		saved = fmt.Appendf(nil, xmlConfig, engine.syncPort)
 	} else if err != nil {
 		return "", err
 	}
-	return key, nil
+	before, after, missing, err := cutLogin(saved)
+	if err != nil {
+		return "", err
+	}
+	load := agentapi.LoadOrCreateToken
+	if missing {
+		load = agentapi.RenewToken // The login comes with a key of its own.
+	}
+	key, err := load(profile, "control-key")
+	if err != nil || !missing {
+		return key, err
+	}
+	// Nobody gets this password. The app itself sends the control key.
+	password, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.MinCost)
+	if err != nil {
+		return "", err
+	}
+	control := fmt.Appendf(nil, controlConfig, guiPort, password, escapeXML(key))
+	return key, atomicfile.Replace(file, profile, slices.Concat(before, control, after))
 }
 
+// cutLogin finds the place for the login in settings that have none, as earlier
+// versions have created them. A login that somebody has set up stays.
+func cutLogin(config []byte) (before, after []byte, missing bool, err error) {
+	decoder := xml.NewDecoder(bytes.NewReader(config))
+	for {
+		start := decoder.InputOffset()
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, nil, false, err
+		}
+		end := start
+		switch element := token.(type) {
+		case xml.StartElement:
+			if element.Name.Local == "configuration" {
+				continue
+			}
+			if element.Name.Local != "gui" {
+				if err := decoder.Skip(); err != nil {
+					return nil, nil, false, err
+				}
+				continue
+			}
+			var current struct {
+				Mode     string `xml:"authMode"`
+				User     string `xml:"user"`
+				Password string `xml:"password"`
+			}
+			if err := decoder.DecodeElement(&current, &element); err != nil {
+				return nil, nil, false, err
+			}
+			// The engine needs no name and password for a login through LDAP.
+			if current.Mode == "ldap" || current.User != "" && current.Password != "" {
+				return nil, nil, false, nil
+			}
+			end = decoder.InputOffset()
+		case xml.EndElement: // There is no such section.
+		default:
+			continue
+		}
+		return config[:start], config[end:], true, nil
+	}
+}
+
+const controlConfig = `<gui enabled="true" tls="true"><address>127.0.0.1:%d</address><user>syncworking</user><password>%s</password><apikey>%s</apikey></gui>`
+
 const xmlConfig = `<configuration version="37">
-	<gui enabled="true" tls="true"><address>127.0.0.1:%d</address><apikey>%s</apikey></gui>
 	<options>
 		<listenAddress>tcp://0.0.0.0:%d</listenAddress>
 		<globalAnnounceEnabled>false</globalAnnounceEnabled>
@@ -214,7 +273,7 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	session := &syncSession{
 		selectedBinary: binary, pausedStartup: paused, started: started, held: held, absent: absent,
 		key: key, projectID: projectID, role: role, manifestDir: manifestDir,
-		url: controlURL, client: syncthingClient(profile), apiTimeout: engine.apiTimeout, port: engine.syncPort, process: cmd.Process,
+		url: controlURL, client: syncthingClient(profile), port: engine.syncPort, process: cmd.Process,
 		logPath: logPath, done: make(chan struct{}), deviceName: engine.localDeviceName, nearby: engine.nearby,
 	}
 	engine.active = session

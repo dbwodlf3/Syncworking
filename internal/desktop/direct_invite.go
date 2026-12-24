@@ -71,7 +71,7 @@ func listenDirectInbox(discovery *nearbyDiscovery, address string, register ...f
 	}
 	inbox.server = &http.Server{
 		Addr:    listener.Addr().String(),
-		Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+		Handler: mux, ReadHeaderTimeout: peerLimit, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 		MaxHeaderBytes: 4096,
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},

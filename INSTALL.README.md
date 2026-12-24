@@ -40,9 +40,9 @@ Open the registered folder in a fresh agent session. Accept the client's project
 
 Codex uses `.codex/config.toml` and `.codex/hooks.json`. It reads them in a session that starts in this checkout, but not in a linked Git worktree. Claude Code uses its own local-scope MCP registration and `.claude/settings.local.json`. Keep the directory containing Claude’s per-user `.claude.json` outside all registered shares, including when the directory is accessed through a link. For Claude in a Git repository, register the main checkout's root as the shared folder. Syncworking reports a scope conflict if Claude would register the server for a larger checkout.
 
-The default Syncthing rules exclude both clients' local settings directories. In a Git checkout, automatic setup writes machine-specific settings only to files Git ignores. If Git would commit such a file or cannot check it, **Manage** says so and the file stays as it is.
+The default Syncthing rules exclude both clients' local settings directories and `.mcp.json`. In a Git checkout, automatic setup writes machine-specific settings only to files Git ignores. If Git would commit such a file or cannot check it, **Manage** says so and the file stays as it is.
 
-Syncworking adds, renews and removes only its own entries and leaves the rest of these files unchanged. An entry that you wrote yourself counts as configured if it starts this installation for this folder. One in `.mcp.json` does not count, because that file is meant for everybody who works in the folder. Other `syncworking` entries and disabled hooks are shown under **Manage** for review.
+Syncworking adds, renews and removes only its own entries and leaves the rest of these files unchanged. An entry that you wrote yourself counts as configured if it starts this installation for this folder. One in `.mcp.json` does not count, because that file is meant for everybody who gets the project through Git. Other `syncworking` entries and disabled hooks are shown under **Manage** for review.
 
 The connection and the hooks stay in place while Syncworking is closed. The tools then answer that it is not running, and the hooks let the client continue. Both work again as soon as Syncworking runs.
 

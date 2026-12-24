@@ -39,16 +39,26 @@ func LoadOrCreateToken(dir, filename string) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return token, err
 	}
-	var key [tokenBytes]byte
-	if _, err := rand.Read(key[:]); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, filename)
-	token = hex.EncodeToString(key[:])
-	if err := atomicfile.Create(path, []byte(token+"\n")); errors.Is(err, os.ErrExist) {
+	token = newToken()
+	if err := atomicfile.Create(filepath.Join(dir, filename), []byte(token+"\n")); errors.Is(err, os.ErrExist) {
 		return ReadToken(dir, filename)
 	} else if err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// RenewToken replaces a token, so that the earlier one no longer works.
+func RenewToken(dir, filename string) (string, error) {
+	token := newToken()
+	if err := atomicfile.Replace(filepath.Join(dir, filename), dir, []byte(token+"\n")); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func newToken() string {
+	var key [tokenBytes]byte
+	_, _ = rand.Read(key[:]) // It never fails.
+	return hex.EncodeToString(key[:])
 }

@@ -51,6 +51,13 @@ func TestAPITokenLifecycle(t *testing.T) {
 	if restarted, err := LoadOrCreateToken(dir, TaskTokenFile); err != nil || restarted != task {
 		t.Fatal("server did not reuse the existing token", err)
 	}
+	renewed, err := RenewToken(dir, ManagementTokenFile)
+	if err != nil || renewed == management {
+		t.Fatal("did not renew the token", err)
+	}
+	if current, err := ReadToken(dir, ManagementTokenFile); err != nil || current != renewed {
+		t.Fatal("clients do not get the renewed token", err)
+	}
 	path := filepath.Join(dir, TaskTokenFile)
 	for _, invalid := range []string{"", task[:32], strings.Repeat("z", 64)} {
 		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {

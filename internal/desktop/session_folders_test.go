@@ -31,12 +31,12 @@ type fakeEngine struct {
 	failed   []pullFailure             // What no folder could receive.
 	files    map[string]map[string]any // What the index has of a file, by its name.
 	seen     map[string]any
-	delay    time.Duration // Applies to folder states and to late.
-	late     string        // Another endpoint.
-	silent   string        // An endpoint that does not answer.
-	failing  string        // A request that is refused.
-	broken   bool          // Answers nothing.
-	stop     func()        // Ends the session that was opened last.
+	busy     []string // Endpoints that do not answer in time.
+	waits    int      // How often somebody waited for them.
+	silent   string   // An endpoint that does not answer.
+	failing  string   // A request that is refused.
+	broken   bool     // Answers nothing.
+	stop     func()   // Ends the session that was opened last.
 	requests []string
 }
 
@@ -48,11 +48,18 @@ func startFakeEngine(t *testing.T) *fakeEngine {
 	return fake
 }
 
+func (fake *fakeEngine) isBusy(r *http.Request) bool {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if !slices.Contains(fake.busy, strings.TrimPrefix(r.URL.Path, "/rest/")) {
+		return false
+	}
+	fake.waits++
+	return true
+}
+
 func (fake *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 	endpoint := strings.TrimPrefix(r.URL.Path, "/rest/")
-	if (endpoint == "db/status" || endpoint == fake.late) && fake.delay > 0 {
-		time.Sleep(fake.delay)
-	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if endpoint == fake.silent {
@@ -137,7 +144,7 @@ func (fake *fakeEngine) sent() []string {
 func openFakeSession(t *testing.T, d *Desktop, fake *fakeEngine, entry projects.Entry) *App {
 	t.Helper()
 	session := &syncSession{
-		url: fake.URL, client: fake.Client(), projectID: entry.Project.ID, role: entry.Role,
+		url: fake.URL, client: &http.Client{Transport: impatientClient{fake.Client().Transport, fake.isBusy}}, projectID: entry.Project.ID, role: entry.Role,
 		manifestDir: d.projectManifestDir(entry), done: make(chan struct{}),
 	}
 	ws := &App{active: &entry, store: d.registry(), engine: &syncEngine{root: d.root, ignoreTemplate: d.ignoreTemplate, active: session, activityIndexes: &d.activityIndexes}}
@@ -319,11 +326,13 @@ func TestSlowFolderDoesNotHoldTheProject(t *testing.T) {
 		ws.healthChecked = time.Time{}
 		d.refreshSession(entry.ID, ws)
 	}
-	started := time.Now()
-	refresh()
-	if waited := time.Since(started); waited > 5*time.Second || ws.folderLook != look || len(fake.sent()) != 0 {
-		t.Fatalf("waited %v for a drive, look %p of %p", waited, ws.folderLook, look)
+	usual := folderLookWait
+	t.Cleanup(func() { folderLookWait = usual })
+	folderLookWait = time.Millisecond
+	if refresh(); ws.folderLook != look || len(fake.sent()) != 0 {
+		t.Fatalf("look %p of %p does not go on", ws.folderLook, look)
 	}
+	folderLookWait = usual
 	close(look.done)
 	if refresh(); ws.folderLook != nil || !slices.Equal(fake.sent(), []string{"PUT config/folders", "POST db/scan " + id}) {
 		t.Fatal("ignored what the look found")
@@ -717,7 +726,7 @@ func TestLinkIntoAnotherProjectStopsSync(t *testing.T) {
 			err = os.RemoveAll(folder)
 			// A remote screen asks the engine too, which can be busy.
 			ws.viewers = map[string]desktopViewer{"screen": {}}
-			fake.delay, fake.late = pollLimit+200*time.Millisecond, "system/connections"
+			fake.busy = []string{"system/connections"}
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -813,7 +822,6 @@ func TestFolderMovedWhileClosedCanComeBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := created.Entry.ID
-	d.lookup(id).engine.apiTimeout = time.Minute // For the sessions below.
 	for _, moved := range []string{folder, parent} {
 		d.StopProject(id)
 		if err := os.Rename(moved, moved+"-moved"); err != nil {
@@ -925,7 +933,7 @@ func TestFolderWithoutMarkerStartsOver(t *testing.T) {
 	}
 	fake.sent()
 	// The engine can be too busy to answer now. Nobody is asked to do the same again.
-	fake.delay = pollLimit + 200*time.Millisecond
+	fake.busy = []string{"db/status"}
 	state, err := d.RelocateFolder(entry.ID, id, folder)
 	if err != nil {
 		t.Fatal(err)
@@ -1097,11 +1105,11 @@ func TestFolderProblemsReachTheProject(t *testing.T) {
 		t.Fatalf("folder problem needs no attention: %+v, %v", list, err)
 	}
 	// An engine without the time for an answer has not solved the problem.
-	fake.delay = pollLimit + 200*time.Millisecond
+	fake.busy = []string{"db/status"}
 	if state, err := d.Status(entry.ID); err != nil || state.Sync.Folders[0].State != "missing" && state.Sync.Folders[0].State != "error" || state.halted() == "" {
 		t.Fatalf("a busy engine hides the problem: %+v, %v", state.Sync.Folders, err)
 	}
-	fake.delay = 0
+	fake.busy = nil
 	fake.status[first] = map[string]any{"state": "idle", "sequence": 5}
 	fake.status[second] = map[string]any{"state": "idle", "sequence": 7, "watchError": "too many watches"}
 	if state, err := d.Status(entry.ID); err != nil || state.Sequence != 12 {
@@ -1133,8 +1141,7 @@ func TestBusyEngineIsNotAFailure(t *testing.T) {
 	if err := ws.engine.configure(entry.Project); err != nil {
 		t.Fatal(err)
 	}
-	fake.delay = pollLimit + 200*time.Millisecond
-	started := time.Now()
+	fake.busy = []string{"db/status"}
 	state, err := d.Status(entry.ID)
 	if err != nil || !state.Sync.Running {
 		t.Fatalf("a slow first scan hides the project: %+v, %v", state, err)
@@ -1144,8 +1151,8 @@ func TestBusyEngineIsNotAFailure(t *testing.T) {
 			t.Fatalf("folder state = %+v", folder)
 		}
 	}
-	if waited := time.Since(started); waited > 4*pollLimit {
-		t.Fatalf("waited %v for every folder in turn", waited)
+	if fake.waits != 1 {
+		t.Fatalf("waited %d times for %d folders", fake.waits, len(folders))
 	}
 	d.refreshSession(entry.ID, ws)
 	if failure := d.failures[entry.ID].message; failure != "" {

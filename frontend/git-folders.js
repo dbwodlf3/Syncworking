@@ -42,18 +42,23 @@ export function createGitFolderDialog({ attempt, perform, notice }) {
     el('remove-git-folder').hidden = !saved;
   }
 
-  // Shows the repository in a folder and returns whether there is one.
-  async function inspect(path) {
+  // Shows the repository in a folder and returns whether there is one. Looking
+  // again changes nothing if its drive is away, and keeps what somebody has
+  // typed meanwhile.
+  async function inspect(path, again = false) {
     const request = ++latest;
     const found = await call('InspectGitCheckout', path);
     if (request !== latest) return true; // The dialog shows another folder by now.
+    if (again && !found.Path) return false;
+    const typed = again && !save.hidden;
     checkout = found.Path ? found : null;
     if (checkout) {
       const saved = binding();
+      const wanted = typed ? remote.value : saved?.Remote;
       const remotes = found.Remotes ?? [];
       setOptions(remote, remotes.map((name) => [name, name]));
-      remote.value = [saved?.Remote, 'origin', remotes[0]].find((name) => remotes.includes(name)) ?? '';
-      fill(branch, saved?.RemoteBranch ?? found.Branch);
+      remote.value = [wanted, 'origin', remotes[0]].find((name) => remotes.includes(name)) ?? '';
+      if (!typed) fill(branch, saved?.RemoteBranch ?? found.Branch);
       if (!remotes.length) notice('gitNoRemotes');
     }
     el('git-checkout-path').value = found.Path;
@@ -91,7 +96,11 @@ export function createGitFolderDialog({ attempt, perform, notice }) {
         const changed = await call(method, project, id);
         tell(changed ? done : 'gitUpToDate');
       } catch (error) {
-        tell('', { message: errorText(error), error: error?.cause?.code !== 'git-cancelled' });
+        const cancelled = error?.cause?.code === 'git-cancelled';
+        tell('', { message: errorText(error), error: !cancelled });
+        // Another branch in the checkout may be the cause. It can be saved then.
+        const shown = !cancelled && dialog.open && folder.ID === id && binding();
+        if (shown && !await inspect(shown.Path, true)) tell('gitCheckoutMissing', { error: true });
       } finally {
         transfers.delete(id);
         paint();

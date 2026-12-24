@@ -35,8 +35,20 @@ type activityFixture struct {
 	sequence int64
 }
 
+// takeTime lets one refresh finish its work on the history. How much it gets done
+// in the usual time depends on how fast the PC is at that moment.
+func takeTime(t *testing.T) {
+	t.Helper()
+	for _, limit := range []*time.Duration{&activityPublicationTime, &activityScanTime, &activityCleanupTime, &activityIndexTime} {
+		usual := *limit
+		t.Cleanup(func() { *limit = usual })
+		*limit = time.Minute
+	}
+}
+
 func startActivity(t *testing.T, folders int) *activityFixture {
 	t.Helper()
+	takeTime(t)
 	d := testDesktop(t)
 	var paths []string
 	for range folders {
@@ -242,6 +254,7 @@ func (a *activityFixture) checkHistory(path string, texts ...string) {
 }
 
 func TestActivityScanResumesAtLastCompleteRecord(t *testing.T) {
+	takeTime(t)
 	projectID := strings.Repeat("a", 32)
 	folder := projectID + "-01"
 	session := &syncSession{projectID: projectID, project: projects.Project{Folders: []projects.Folder{{ID: folder}}}}

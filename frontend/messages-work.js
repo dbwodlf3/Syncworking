@@ -77,6 +77,7 @@ export const workMessages = {
   taskMarkComplete: ['완료로 표시', 'Mark complete', '完了にする', '标为已完成'],
   completeTaskEffect: ['완료로 표시하면 되돌릴 수 없으며, 이 작업에는 더 보고할 수 없습니다. 에이전트가 아직 작업 중이면 에이전트가 직접 완료를 보고하게 두세요.', 'This cannot be undone, and the task takes no further reports. If an agent is still working on it, leave it to the agent to report completion.', '完了にすると元に戻せず、このタスクへの報告もできなくなります。エージェントがまだ作業中の場合は、エージェント自身の完了報告を待ってください。', '此操作无法撤销，之后也不能再为该任务提交报告。如果智能体仍在工作，请由智能体自行报告完成。'],
   taskCompletionNote: ['완료 결과', 'Result', '完了報告', '完成结果'],
+  taskResultTooLong: ['완료 결과가 너무 깁니다. 약 {count}자 줄이세요.', 'The result is too long. Characters to remove: about {count}.', '完了報告が長すぎます。約 {count} 文字減らしてください。', '完成结果过长。请减少约 {count} 个字符。'],
   closeTask: ['종료로 표시', 'Close task', 'タスクを終了', '关闭任务'],
   closeTaskEffect: ['더 이상 보고가 없는 작업을 종료된 것으로 표시합니다. 실행 중인 에이전트를 멈추지는 않으며, 작업한 PC가 다시 보고하면 작업이 다시 열립니다.', 'Closes a task that no longer receives reports. It does not stop an agent that is still running, and a new report from its PC opens the task again.', '報告が届かなくなったタスクを終了済みにします。実行中のエージェントは停止しません。作業した PC から新しい報告が届くと、タスクは再び開きます。', '将不再收到报告的任务标记为已结束。这不会停止仍在运行的智能体。执行该任务的电脑再次报告后，任务会重新打开。'],
 

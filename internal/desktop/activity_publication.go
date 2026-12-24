@@ -58,11 +58,11 @@ func (j activityJournal) commit(p activityPublication) error {
 func (j activityJournal) publish(p activityPublication) error {
 	name := activityBatchFile(p.Batch.DeviceID, p.Start)
 	batch := activityBatch{ProjectContributor: p.Batch, deviceSignature: deviceSignature{p.Certificate, p.Signature}}
-	files := slices.DeleteFunc(batch.Files, func(file ActivityFile) bool { return !file.valid(j.projectID) })
+	files := batch.accepted(j.projectID)
 	if len(files) == 0 {
 		return nil
 	}
-	if len(files) != len(batch.Files) {
+	if !slices.Equal(files, batch.Files) {
 		p.Batch.Files, batch.Files = files, files
 		batch.deviceSignature = deviceSignature{}
 	}
@@ -136,8 +136,11 @@ func (j activityJournal) loadCursor(size int64) (activityCursor, error) {
 	return cursor, manifest.Write(j.cursorPath, cursor)
 }
 
-// publishActivity continues after a large transfer until it has caught up, but
-// leaves most of the time between two refreshes to everything else.
+// One refresh spends about this long on publishing, which leaves most of the time
+// between two refreshes to everything else.
+var activityPublicationTime = 500 * time.Millisecond
+
+// publishActivity continues after a large transfer until it has caught up.
 func (session *syncSession) publishActivity() error {
 	if !deviceIDPattern.MatchString(session.deviceID) {
 		return nil
@@ -159,7 +162,7 @@ func (session *syncSession) publishActivity() error {
 	if err != nil {
 		return err
 	}
-	for until := time.Now().Add(500 * time.Millisecond); cursor.Offset < info.Size() && time.Now().Before(until); {
+	for until := time.Now().Add(activityPublicationTime); cursor.Offset < info.Size() && time.Now().Before(until); {
 		start := cursor.Offset
 		if err := session.publishBatch(journal, &cursor, io.NewSectionReader(audit, start, info.Size()-start)); err != nil {
 			return err

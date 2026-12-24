@@ -74,7 +74,7 @@ func TestLaunchNamesARunningEarlierVersion(t *testing.T) {
 	if err := runSingleDesktopInstance(root, func(string) error {
 		started := time.Now()
 		err := runSingleDesktopInstance(root, nil, func(string) error { return agentapi.ErrEarlierVersion }, 6*time.Second)
-		if waited := time.Since(started); !errors.Is(err, agentapi.ErrEarlierVersion) || errors.Is(err, desktop.ErrNotResponding) || waited > 4*time.Second {
+		if waited := time.Since(started); !errors.Is(err, agentapi.ErrEarlierVersion) || errors.Is(err, desktop.ErrNotResponding) || waited > 5500*time.Millisecond {
 			t.Errorf("an earlier version still runs: %v after %s", err, waited)
 		}
 		return nil

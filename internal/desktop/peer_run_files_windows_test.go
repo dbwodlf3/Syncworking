@@ -70,7 +70,6 @@ func testSyncedPCs(t *testing.T, count int) (projects.Entry, []syncedPC) {
 	ports, pcs := &Desktop{library: t.TempDir()}, make([]syncedPC, count)
 	for i := range pcs {
 		pcs[i].app = testApp(t, fmt.Sprint("pc", i), ports)
-		pcs[i].app.engine.apiTimeout = time.Minute
 	}
 	manager := pcs[0].app
 	pcs[0].directory = t.TempDir()
@@ -259,6 +258,10 @@ func TestPeerRunWithFilesInUse(t *testing.T) {
 		wait := folderWait{folder: folder, device: sender.deviceID, sequence: sequence}
 		return receiver.awaitFolder(t.Context(), wait, patience, func(l folderLack) { reported = l.count() })
 	}
+	await(t, "attempt to replace the open file", func() bool {
+		failed, err := receiver.problems(t.Context(), folder.ID)
+		return err == nil && failed["first.txt"] != ""
+	})
 	lack, err := arrive(3 * time.Second)
 	if !errors.Is(err, errFilesStalled) || len(lack.blocked) != 1 || reported != 1 {
 		t.Errorf("%+v, %v, %d reported", lack, err, reported)

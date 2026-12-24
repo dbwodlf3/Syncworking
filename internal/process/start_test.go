@@ -3,6 +3,7 @@ package process
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -39,6 +40,7 @@ func TestMain(m *testing.M) {
 		if os.Getenv("SYNCWORKING_PROCESS_FIXTURE") == "tool" {
 			time.Sleep(time.Minute)
 		}
+		_, _ = io.Copy(io.Discard, os.Stdin) // Until the test has the ID.
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -102,9 +104,14 @@ func TestOwnedProcessEndsWithItsHelpers(t *testing.T) {
 			cmd.Env = append(os.Environ(), "SYNCWORKING_PROCESS_FIXTURE="+tc.fixture)
 			output := make(helperPID, 1)
 			cmd.Stdout, cmd.WaitDelay = output, 100*time.Millisecond
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
 			result := make(chan error, 1)
 			go func() { result <- RunOwned(cmd) }()
 			helper := <-output
+			input.Close()
 			if tc.cancelled {
 				if Exited(helper) {
 					t.Error("the helper ended before the cancellation")

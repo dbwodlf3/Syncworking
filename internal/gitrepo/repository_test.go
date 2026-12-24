@@ -239,4 +239,6 @@ func TestGitFinishesTheFilesWithoutTheApp(t *testing.T) {
 		return run(t, pull.client, pull.binding.Path, "rev-parse", "HEAD") == pull.commit
 	})
 	pull.checkFiles(t)
+	// Windows keeps the working directory of a program that still runs.
+	await(t, "Git did not end", func() bool { return os.Rename(pull.binding.Path, pull.binding.Path+"-done") == nil })
 }

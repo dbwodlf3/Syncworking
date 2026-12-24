@@ -112,7 +112,7 @@ func TestRemovedFolderLeavesNoHistory(t *testing.T) {
 	// Earlier versions put the changes of all folders into one batch.
 	mixed := a.addBatch(profile, a.deviceID, 1, a.recordedEdit(0, "plan.txt", "own plan"), a.recordedEdit(1, "agenda.txt", "own agenda"))
 	othersMixed := a.addBatch(colleague, other, 1, a.recordedEdit(0, "offer.txt", "an offer"), a.recordedEdit(1, "report.txt", "a report"))
-	others := a.addBatch(colleague, other, 2, a.recordedEdit(0, "price.txt", "a price"))
+	others := a.addBatch(colleague, other, 2, a.recordedEdit(0, "price.txt", "a price"), a.recordedEdit(0, ".mcp.json", "a server and its key"))
 	before := a.records()
 	putFixture(t, filepath.Join(profile, activityBaselines, strings.Repeat("a", 64)), "copy by an earlier version")
 
@@ -126,7 +126,7 @@ func TestRemovedFolderLeavesNoHistory(t *testing.T) {
 	}
 	a.cleanUp()
 	after := a.records()
-	for _, text := range []string{"first terms", "final terms", "own plan", "an offer", "a price"} {
+	for _, text := range []string{"first terms", "final terms", "own plan", "an offer", "a price", "a server and its key"} {
 		if before[textRecord(text)] == "" || after[textRecord(text)] != "" {
 			t.Errorf("%q is still recorded", text)
 		}
@@ -176,7 +176,61 @@ func TestRemovedFolderLeavesNoHistory(t *testing.T) {
 	}
 }
 
+// No list shows an entry with a private name, but its text goes with its folder.
+func TestTextsOfPrivateNamesAreDeleted(t *testing.T) {
+	for name, prepare := range map[string]func(a *activityFixture, report string){
+		// Versions up to 1.0.14 list .mcp.json and leave out the other name.
+		"index of an earlier version": func(a *activityFixture, report string) {
+			indexedActivity(a.t, a.d, a.entry.ID, 0)
+			info, err := os.Stat(filepath.Join(a.manifestDir, report))
+			if err != nil {
+				a.t.Fatal(err)
+			}
+			if err := a.d.activityIndexes.use(a.manifestDir, func(idx *activityIndex) error {
+				_, err := idx.db.Exec(fmt.Sprint("UPDATE events SET path='.mcp.json',latest=1 WHERE seq=0; DELETE FROM events WHERE seq=1; UPDATE batches SET size=", info.Size()))
+				return err
+			}); err != nil {
+				a.t.Fatal(err)
+			}
+			a.d.activityIndexes.close()
+			a.d.activityIndexes = activityIndexes{}
+		},
+		"report that another folder has left": func(a *activityFixture, _ string) {
+			a.removeFolder(1)
+			a.cleanUp()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := startActivity(t, 3)
+			a.saved = 2 * activityCleanupPause
+			report := a.addBatch(filepath.Dir(a.manifestDir), a.deviceID, 1, a.recordedEdit(0, ".mcp.json", "a server and its key"),
+				a.recordedEdit(0, ".npmrc", "a token"), a.recordedEdit(1, "plan.txt", "a plan"), a.recordedEdit(2, "notes.txt", "notes"))
+			prepare(a, report)
+			for _, person := range indexedActivity(t, a.d, a.entry.ID, 0) {
+				for _, file := range person.Files {
+					if file.FolderID == a.entry.Project.Folders[0].ID {
+						t.Errorf("listed %+v", file)
+					}
+				}
+			}
+			before := a.records()
+			a.removeFolder(0)
+			a.cleanUp()
+			after := a.records()
+			for _, text := range []string{"a server and its key", "a token"} {
+				if before[textRecord(text)] == "" || after[textRecord(text)] != "" {
+					t.Errorf("%q: recorded %v before and %v after", text, before[textRecord(text)] != "", after[textRecord(text)] != "")
+				}
+			}
+			if after[textRecord("notes")] == "" {
+				t.Error("lost a text of a shared folder")
+			}
+		})
+	}
+}
+
 func TestStopSharingDeletesTheHistoryOfTheFolder(t *testing.T) {
+	takeTime(t)
 	d, fake := testDesktop(t), startFakeEngine(t)
 	entry := saveTestProject(t, d, t.TempDir(), t.TempDir())
 	ws := openFakeSession(t, d, fake, entry)
@@ -209,10 +263,8 @@ func TestStopSharingDeletesTheHistoryOfTheFolder(t *testing.T) {
 
 // A report that arrives in the meantime can use a text that is still to be deleted.
 func TestLongHistoryIsCleanedUpInSteps(t *testing.T) {
-	limit := activityCleanupTime
-	t.Cleanup(func() { activityCleanupTime = limit })
-	activityCleanupTime = 0
 	a := startActivity(t, 2)
+	activityCleanupTime = 0
 	a.saved = 2 * activityCleanupPause
 	profile := filepath.Dir(a.manifestDir)
 	const reports = 3
@@ -308,8 +360,6 @@ func TestTextOfAnotherFolderIsKept(t *testing.T) {
 			a.incoming = engineFolder{State: "idle"}
 		},
 		"report during a long enumeration": func(a *activityFixture, report func()) {
-			limit := activityIndexTime
-			a.t.Cleanup(func() { activityIndexTime = limit })
 			activityIndexTime = 0
 			a.publish()
 			report()

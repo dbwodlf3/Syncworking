@@ -221,6 +221,9 @@ func agentProjectDetail(id string, state DesktopState) agentProjectState {
 		Sync:         state.Sync, WaitingDeviceID: state.WaitingID, ApprovalCode: state.ApprovalCode,
 		JoinError: state.JoinError, JoinDeletions: state.JoinDeletions,
 	}
+	if state.State == stateStarting || state.State == stateUnknown {
+		info.Sync.Starting = true // The engine has not described the project yet, so the numbers do not count.
+	}
 	if state.Entry != nil {
 		info.agentProject = describeAgentProject(*state.Entry)
 		info.Role = state.Entry.Role

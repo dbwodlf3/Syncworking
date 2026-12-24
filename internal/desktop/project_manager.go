@@ -189,7 +189,7 @@ func (d *Desktop) TakeOverProject(id string) (DesktopState, error) {
 	}
 	ws.active = &entry
 	ws.endReconnect("")
-	return ws.state()
+	return ws.knownState()
 }
 
 // Deletions are items that were deleted or moved on this PC and that others can

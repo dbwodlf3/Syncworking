@@ -84,7 +84,7 @@ type folderLook struct {
 }
 
 // A look at local directories takes a few milliseconds.
-const folderLookWait = 500 * time.Millisecond
+var folderLookWait = 500 * time.Millisecond
 
 // Windows can wait many seconds for a drive that is away. Such a look goes on
 // without the locks of the session, and its result counts at the next check.

@@ -4,7 +4,7 @@ package desktop
 
 import "errors"
 
-func openSSHTerminal([]string) error {
+func openSSHTerminal([]string, bool) error {
 	return errors.New("원격 셸은 Windows 데스크톱에서 열 수 있습니다")
 }
 func ensureSSHClient() (bool, error) {

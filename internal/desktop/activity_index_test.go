@@ -96,7 +96,6 @@ func TestWindowShowsIndexingProgress(t *testing.T) {
 	a := startActivity(t, 1)
 	a.save(0, "notes.txt", "one")
 	a.publish()
-	defer func(limit time.Duration) { activityIndexTime = limit }(activityIndexTime)
 	activityIndexTime = 0
 	report, err := a.d.ProjectActivity(a.entry.ID, 0)
 	if err != nil || !report.Indexing || report.Contributors == nil || len(report.Contributors) != 0 {
