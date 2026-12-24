@@ -22,6 +22,9 @@ const (
 	activityLineLimit = 4 << 20
 )
 
+// One report takes in the edits that it can read in about this time.
+var activityScanTime = 200 * time.Millisecond
+
 type activityCursor struct {
 	Base         int64 `json:",omitempty"` // Added to Offset for a log that started over.
 	Offset       int64
@@ -166,7 +169,7 @@ type activityScan struct {
 func (s *activityScan) read(audit io.Reader) error {
 	reader := bufio.NewReaderSize(audit, 64<<10)
 	start := s.cursor.Offset
-	deadline := time.Now().Add(200 * time.Millisecond)
+	deadline := time.Now().Add(activityScanTime)
 	for s.cursor.Offset-start < 2<<20 && s.observations < activityBatchSize && (s.observations == 0 || time.Now().Before(deadline)) {
 		line, size, err := readAuditLine(reader)
 		if err == io.EOF {

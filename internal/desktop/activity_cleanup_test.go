@@ -177,6 +177,7 @@ func TestRemovedFolderLeavesNoHistory(t *testing.T) {
 }
 
 func TestStopSharingDeletesTheHistoryOfTheFolder(t *testing.T) {
+	takeTime(t)
 	d, fake := testDesktop(t), startFakeEngine(t)
 	entry := saveTestProject(t, d, t.TempDir(), t.TempDir())
 	ws := openFakeSession(t, d, fake, entry)
@@ -209,10 +210,8 @@ func TestStopSharingDeletesTheHistoryOfTheFolder(t *testing.T) {
 
 // A report that arrives in the meantime can use a text that is still to be deleted.
 func TestLongHistoryIsCleanedUpInSteps(t *testing.T) {
-	limit := activityCleanupTime
-	t.Cleanup(func() { activityCleanupTime = limit })
-	activityCleanupTime = 0
 	a := startActivity(t, 2)
+	activityCleanupTime = 0
 	a.saved = 2 * activityCleanupPause
 	profile := filepath.Dir(a.manifestDir)
 	const reports = 3
@@ -308,8 +307,6 @@ func TestTextOfAnotherFolderIsKept(t *testing.T) {
 			a.incoming = engineFolder{State: "idle"}
 		},
 		"report during a long enumeration": func(a *activityFixture, report func()) {
-			limit := activityIndexTime
-			a.t.Cleanup(func() { activityIndexTime = limit })
 			activityIndexTime = 0
 			a.publish()
 			report()

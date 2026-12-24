@@ -254,6 +254,7 @@ func TestProjectActivityOrdersFilesByLatestDetection(t *testing.T) {
 }
 
 func TestRecentChangesOfAllDevicesComeNewestFirst(t *testing.T) {
+	takeTime(t)
 	d := testDesktop(t)
 	entry := saveTestProject(t, d, t.TempDir())
 	directory := d.projectManifestDir(entry)

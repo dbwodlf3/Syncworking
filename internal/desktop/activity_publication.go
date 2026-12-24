@@ -136,8 +136,11 @@ func (j activityJournal) loadCursor(size int64) (activityCursor, error) {
 	return cursor, manifest.Write(j.cursorPath, cursor)
 }
 
-// publishActivity continues after a large transfer until it has caught up, but
-// leaves most of the time between two refreshes to everything else.
+// One refresh spends about this long on publishing, which leaves most of the time
+// between two refreshes to everything else.
+var activityPublicationTime = 500 * time.Millisecond
+
+// publishActivity continues after a large transfer until it has caught up.
 func (session *syncSession) publishActivity() error {
 	if !deviceIDPattern.MatchString(session.deviceID) {
 		return nil
@@ -159,7 +162,7 @@ func (session *syncSession) publishActivity() error {
 	if err != nil {
 		return err
 	}
-	for until := time.Now().Add(500 * time.Millisecond); cursor.Offset < info.Size() && time.Now().Before(until); {
+	for until := time.Now().Add(activityPublicationTime); cursor.Offset < info.Size() && time.Now().Before(until); {
 		start := cursor.Offset
 		if err := session.publishBatch(journal, &cursor, io.NewSectionReader(audit, start, info.Size()-start)); err != nil {
 			return err
