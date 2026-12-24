@@ -603,6 +603,14 @@
               <option value="zh-Hans" lang="zh-Hans">简体中文</option>
             </select>
           </div>
+          <div class="settings-row" data-windows hidden>
+            <div class="settings-copy">
+              <label for="login-start" data-i18n="loginStart"></label>
+              <p id="login-start-help" data-i18n="loginStartHelp"></p>
+              <p id="login-start-status" class="settings-result" role="status" hidden></p>
+            </div>
+            <input id="login-start" type="checkbox" role="switch" aria-describedby="login-start-help" data-changes="login-start">
+          </div>
           <div id="app-update-settings" class="settings-row" hidden>
             <div class="settings-copy">
               <h3 data-i18n="appUpdate"></h3>
@@ -1174,8 +1182,9 @@
       <p data-i18n="sidebarShortcutHelp"></p>
       <p data-i18n="sidebarOrderHelp"></p>
       <p data-i18n="zoomHelp"></p>
-      <p id="tray-help" data-i18n="trayHelp" hidden></p>
+      <p data-i18n="trayHelp" data-windows hidden></p>
       <p data-i18n="restartHelp"></p>
+      <p data-i18n="loginStartTip" data-windows hidden></p>
     </div>
     <p class="notice" aria-live="polite" hidden></p>
     <div class="dialog-footer">

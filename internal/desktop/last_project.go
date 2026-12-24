@@ -1,10 +1,10 @@
 package desktop
 
 import (
-	"encoding/json"
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
@@ -16,61 +16,69 @@ type lastProject struct {
 	JoinError string `json:",omitempty"` // Only kept for an update, which can follow at once.
 }
 
-func (d *Desktop) readLastProject() (lastProject, error) {
-	var project lastProject
-	if d.lastProjectPath == "" {
-		return project, nil
-	}
-	data, err := os.ReadFile(d.lastProjectPath)
+// lastProjects are those that sync, or that did when the app ended. The one
+// opened last comes first, because earlier versions know no others.
+type lastProjects struct {
+	lastProject
+	Others []lastProject `json:",omitempty"` // In the order in which they were opened.
+}
+
+func withID(id string) func(lastProject) bool {
+	return func(project lastProject) bool { return project.ID == id }
+}
+
+// readLastProjects returns them in the order in which they were opened.
+func (d *Desktop) readLastProjects() ([]lastProject, error) {
+	last, err := readNote[lastProjects](d.lastProjectPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return project, nil
+		return nil, nil
 	}
-	if err != nil {
-		return project, err
+	if err != nil || last.ID == "" {
+		return nil, err
 	}
-	err = json.Unmarshal(data, &project)
-	return project, err
+	return append(last.Others, last.lastProject), nil
 }
 
 func (d *Desktop) rememberLastProject(id, binary string) {
+	d.changeLastProjects(id, lastProject{ID: id, Binary: strings.TrimSpace(binary)})
+}
+
+// forgetLastProject is for a project that somebody stops. The app does not start
+// it by itself any more.
+func (d *Desktop) forgetLastProject(id string) { d.changeLastProjects(id) }
+
+func (d *Desktop) changeLastProjects(id string, opened ...lastProject) {
 	if d.lastProjectPath == "" {
 		return
 	}
 	d.resumeMu.Lock()
 	defer d.resumeMu.Unlock()
-	if err := atomicfile.WriteJSON(d.lastProjectPath, lastProject{ID: id, Binary: strings.TrimSpace(binary)}); err != nil {
-		log.Printf("remember last project: %v", err)
+	if d.stopped == nil {
+		d.stopped = make(map[string]bool)
+	}
+	d.stopped[id] = len(opened) == 0
+	projects, err := d.readLastProjects()
+	if err == nil {
+		err = d.saveLastProjects(append(slices.DeleteFunc(projects, withID(id)), opened...))
+	}
+	if err != nil {
+		log.Printf("remember the projects that sync: %v", err)
 	}
 }
 
-func (d *Desktop) forgetLastProject(id string) {
+func (d *Desktop) saveLastProjects(projects []lastProject) error {
+	last := len(projects) - 1
+	if last < 0 {
+		if err := os.Remove(d.lastProjectPath); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return atomicfile.WriteJSON(d.lastProjectPath, lastProjects{projects[last], projects[:last]})
+}
+
+func (d *Desktop) wasStopped(id string) bool {
 	d.resumeMu.Lock()
 	defer d.resumeMu.Unlock()
-	project, err := d.readLastProject()
-	if err == nil && project.ID == id {
-		err = os.Remove(d.lastProjectPath)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("forget last project: %v", err)
-	}
-}
-
-func (d *Desktop) RestoreLoginProject() (DesktopState, error) {
-	d.resumeMu.Lock()
-	if !d.loginLaunch {
-		d.resumeMu.Unlock()
-		return DesktopState{}, nil
-	}
-	d.loginLaunch = false
-	project, err := d.readLastProject()
-	d.resumeMu.Unlock()
-	if err != nil || project.ID == "" {
-		return DesktopState{}, err
-	}
-	if _, err := d.registry().Read(project.ID); errors.Is(err, os.ErrNotExist) {
-		return DesktopState{}, nil
-	} else if err != nil {
-		return DesktopState{}, err
-	}
-	return d.OpenProject(project.ID, project.Binary)
+	return d.stopped[id]
 }

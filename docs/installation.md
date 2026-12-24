@@ -87,7 +87,7 @@ If the new version was not installed, for example because security software bloc
 
 ### Uninstall
 
-Uninstalling removes the program, its Syncthing and the Start menu shortcut. Withdraw the access you gave to other PCs first. Afterwards you would have to do it by hand.
+Uninstalling removes the program, its Syncthing, the Start menu shortcut and the entry that starts Syncworking with Windows. Withdraw the access you gave to other PCs first. Afterwards you would have to do it by hand.
 
 1. Open the settings of each project and select **Disconnect project**. This also disables the SSH keys that Syncworking registered for the project's devices and takes its entries out of the settings of Codex and Claude Code. Your files stay. [Disconnect a project](projects.md#disconnect-a-project-or-clean-up-its-local-copy)
 2. Wait a few seconds for the client settings, then select **Quit and stop sync** in the menu of the tray icon.
@@ -100,6 +100,7 @@ The following stays on the PC. Remove what you no longer need.
 | Project files | Linked folders and, by default, `Syncworking` in your home directory |
 | Device identities, project registrations, settings and logs | `%APPDATA%\Syncworking` and `%APPDATA%\Syncworking.exe` |
 | Secrets received from other PCs | `%LOCALAPPDATA%\Syncworking\secrets`. Programs running under your Windows account can still read them. |
+| Start with Windows | If **Installed apps** showed version 1.0.15 or earlier, the entry that this setting made. It now points to a missing program. Turn the setting off before you uninstall, or delete the value `Syncworking` in the registry under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. |
 | SSH sign-in to this PC | If you set up the SSH server, it still starts with Windows and the firewall rule `Syncworking-OpenSSH-In-TCP` still allows connections. Keys that you authorized outside Syncworking stay valid. |
 | Settings of AI clients | The `syncworking` MCP servers and task hooks that you added yourself, and those of projects that you did not disconnect. They now point to a missing program. [Where to remove them](../INSTALL.README.md#disconnect-a-client) |
 | Moonlight and Sunshine | Their own entries under **Installed apps** |
@@ -117,5 +118,7 @@ Releases contain no desktop app for macOS or Linux. Build it for your platform a
 ## Language and settings
 
 Syncworking starts in the language of the operating system if it supports it, and otherwise in English. To choose English, Korean, Japanese or Simplified Chinese yourself, select **Settings** at the bottom left. The language is the first setting. Syncworking remembers your choice between sessions.
+
+On Windows, **Settings → General → Start with Windows** starts Syncworking when you sign in and continues to sync the projects that were syncing before. It is off until you turn it on. You can also switch it off in Windows under **Settings → Apps → Startup**. [Sync after a restart](projects.md#work-offline-or-switch-projects)
 
 Use **Search settings** to find an option such as your device name or Syncthing. To select a Syncthing executable yourself, open **Settings → Sync → Syncthing executable** and select **Choose file**. Choose an installation outside every shared project folder. Leave the field empty for automatic detection.

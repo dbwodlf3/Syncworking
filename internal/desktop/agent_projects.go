@@ -40,6 +40,10 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	d.registerPeerAPI(mux)
 	if d.openWindow != nil {
 		mux.HandleFunc("POST /api/v1/window/show", projectCommand(d, http.StatusOK, func(_ string, in agentapi.ShowWindow) (any, error) {
+			if in.Login {
+				d.resumeAtLogin()
+				return struct{}{}, nil
+			}
 			return struct{}{}, d.openWindow(in.Setup)
 		}))
 	}

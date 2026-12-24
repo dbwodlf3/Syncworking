@@ -29,12 +29,12 @@ func (d *Desktop) updateProjectsPath() string {
 }
 
 func (d *Desktop) readUpdateProjects() (updateProjects, error) {
-	return readUpdateNote[updateProjects](d.updateProjectsPath())
+	return readNote[updateProjects](d.updateProjectsPath())
 }
 
-// readUpdateNote drops a note that a power cut damaged. It only helps one
+// readNote drops a note that a power cut damaged. It only helps one
 // restart, so it must not stop the later ones.
-func readUpdateNote[Note any](path string) (Note, error) {
+func readNote[Note any](path string) (Note, error) {
 	var note, none Note
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -75,7 +75,7 @@ func (d *Desktop) postponedUpdatePath() string {
 }
 
 func (d *Desktop) readPostponedUpdate(version string) (postponedUpdate, error) {
-	later, err := readUpdateNote[postponedUpdate](d.postponedUpdatePath())
+	later, err := readNote[postponedUpdate](d.postponedUpdatePath())
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
@@ -158,24 +158,15 @@ func (d *Desktop) projectsToResume(pending []lastProject) ([]lastProject, error)
 		}
 		ws.mu.Unlock()
 	}
-	result := slices.Collect(maps.Values(wanted))
-	// Open the most recently used project last so it remains selected.
-	last, err := d.readLastProject()
+	last, err := d.readLastProjects()
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(result, func(a, b lastProject) int {
-		if a.ID != b.ID {
-			if a.ID == last.ID {
-				return 1
-			}
-			if b.ID == last.ID {
-				return -1
-			}
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
-	return result, nil
+	// Open them in the same order again, so that the last one remains selected.
+	order := func(project lastProject) int { return slices.IndexFunc(last, withID(project.ID)) }
+	return slices.SortedFunc(maps.Values(wanted), func(a, b lastProject) int {
+		return cmp.Or(cmp.Compare(order(a), order(b)), cmp.Compare(a.ID, b.ID))
+	}), nil
 }
 
 // The undo operation restores any earlier recovery record if the helper
@@ -244,6 +235,9 @@ func (d *Desktop) undoUpdateProjects(resume, previous updateProjects) error {
 	return os.Remove(d.updateProjectsPath())
 }
 
+// RestoreStartupProjects opens the projects that ran before the app restarted
+// into an update. If Windows started the app, it opens those that ran before
+// the PC restarted. Each call tries again what the last one could not open.
 func (d *Desktop) RestoreStartupProjects() (DesktopState, error) {
 	state, err := d.restoreStartupProjects()
 	d.restoreFailed.Store(err != nil)
@@ -257,19 +251,35 @@ func (d *Desktop) restoreStartupProjects() (DesktopState, error) {
 	}
 	defer release()
 	resume, err := d.readUpdateProjects()
-	if errors.Is(err, os.ErrNotExist) {
-		return d.RestoreLoginProject()
-	}
-	if err != nil {
+	login := d.loginLaunch.Load()
+	switch {
+	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return DesktopState{}, err
+	case err == nil && resume.canRestore(d.releaseVersion):
+		// It also has what an earlier try could not open.
+	case !login || resume.PreviousPID == os.Getpid():
+		return DesktopState{}, nil // A person started the app, or it is about to restart.
+	default:
+		resume = updateProjects{Version: d.releaseVersion}
 	}
-	if !resume.canRestore(d.releaseVersion) {
-		return d.RestoreLoginProject()
+	if login {
+		last, err := d.readLastProjects()
+		if err != nil {
+			return DesktopState{}, err
+		}
+		for _, project := range last {
+			if !slices.ContainsFunc(resume.Projects, withID(project.ID)) {
+				resume.Projects = append(resume.Projects, project)
+			}
+		}
 	}
 	var selected DesktopState
 	var failures []error
 	var pending []lastProject
 	for _, project := range resume.Projects {
+		if d.wasStopped(project.ID) {
+			continue // Somebody did that since the last try.
+		}
 		state, err := d.OpenProject(project.ID, project.Binary)
 		if err == nil {
 			d.repeatJoinError(project)
@@ -288,13 +298,26 @@ func (d *Desktop) restoreStartupProjects() (DesktopState, error) {
 			err = nil
 		}
 	}
+	if login && err == nil {
+		d.loginLaunch.Store(false) // The note has what is left to do.
+	}
 	return selected, errors.Join(append(failures, err)...)
+}
+
+// resumeAtLogin is for a start by Windows after somebody has already opened the
+// app. The projects go on in the app that runs.
+func (d *Desktop) resumeAtLogin() {
+	d.loginLaunch.Store(true)
+	select {
+	case d.restoreAgain <- struct{}{}:
+	default: // An earlier call is not answered yet.
+	}
 }
 
 // repeatJoinError tells once more why a request ended. Nobody may have read it
 // before the restart.
 func (d *Desktop) repeatJoinError(project lastProject) {
-	if ws := d.lookup(project.ID); ws != nil {
+	if ws := d.lookup(project.ID); ws != nil && project.JoinError != "" {
 		ws.mu.Lock()
 		defer ws.mu.Unlock()
 		if ws.active != nil && ws.reconnect == nil {

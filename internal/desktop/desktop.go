@@ -81,8 +81,10 @@ type Desktop struct {
 	nearby                  *nearbyDiscovery
 	nearbyError             string
 	lastProjectPath         string
-	loginLaunch             bool
-	resumeMu                sync.Mutex
+	stopped                 map[string]bool // Projects that somebody has stopped since the app started.
+	resumeMu                sync.Mutex      // Guards both.
+	loginLaunch             atomic.Bool     // Windows started the app, and the projects have to go on.
+	restoreAgain            chan struct{}
 }
 
 type ProjectList struct {

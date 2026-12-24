@@ -1,8 +1,8 @@
 const key = 'running-projects';
 
-// Sync does not start by itself after the app has ended. Remembering which
-// projects ran lets Home offer to start them again, so that nobody works on a
-// copy that they believe to be in sync.
+// Unless Windows starts the app, sync does not start by itself after the app has
+// ended. Remembering which projects ran lets Home offer to start them again, so
+// that nobody works on a copy that they believe to be in sync.
 export function createLastRunning() {
   let ready = false;
   let waiting = null;

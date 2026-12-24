@@ -71,6 +71,8 @@ After the initial sync, you can keep editing your local files while the other co
 
 Use the sidebar to switch projects. Select **Start sync** in each project you want to run. Several projects can sync at once, including ones you are not currently viewing. On Windows, closing the window keeps sync running in the system tray. Quitting the app or restarting the PC ends sync. When you open Syncworking again, **Home** lists the projects that were syncing, and **Start sync** starts all of them.
 
+To continue by itself after a restart of a Windows PC, turn on **Settings → General → Start with Windows**. When you sign in to Windows, Syncworking then starts in the system tray without opening its window and starts the projects that were syncing before. A project that you stopped stays stopped. Consider this setting for a Manager PC, because the other PCs in its projects sync only while Syncworking runs there. Until somebody signs in to Windows, nothing syncs.
+
 ## Disconnect a project or clean up its local copy
 
 **Stop sync** pauses transfers on this PC and keeps the project ready to start again. On the Manager, it also stops sync between the other devices. To leave the project on this PC, open its settings and select **Disconnect project**. The default keeps the local files and deletes only the [private text copies](file-activity-and-conflicts.md#how-long-recorded-text-stays) that this PC used for comparisons. Codex and Claude Code lose the settings that Syncworking wrote for the project's folders. On a participating PC, the other devices continue to sync. On the Manager, the other devices keep their files and stop syncing with each other until one of them takes over. [Continue when the Manager leaves](sharing.md#continue-when-the-manager-leaves)

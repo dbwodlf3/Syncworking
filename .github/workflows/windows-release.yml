@@ -100,13 +100,22 @@ jobs:
           $installer = "$package.msi"
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs/Syncworking'
           $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Syncworking.lnk'
+          # What the setting "Start with Windows" makes, and the switch that Windows adds to it.
+          $appPath = Join-Path $installDir 'Syncworking.exe'
+          $starts = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $switches = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          foreach ($key in $starts, $switches) {
+            if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $key -Name 'Another program' -Value 'kept'
+          }
+          Set-ItemProperty -LiteralPath $starts -Name Syncworking -Value "`"$appPath`" --windows-login"
+          Set-ItemProperty -LiteralPath $switches -Name Syncworking -Value ([byte[]] (2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
           # An in-app update can have put this same program into an earlier installation.
           ./packaging/windows/Build-Msi.ps1 -Version 0.0.1 -PackageDir $package -WixBin $wixBin -OutputDir (Join-Path $env:RUNNER_TEMP 'earlier')
           foreach ($msi in (Join-Path $env:RUNNER_TEMP 'earlier\Syncworking-v0.0.1-windows-amd64.msi'), $installer) {
             $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
             if ($install.ExitCode -ne 0) { throw "$msi exited with code $($install.ExitCode)." }
           }
-          $appPath = Join-Path $installDir 'Syncworking.exe'
           $expectedFiles = $appPath, $shortcutPath, (Join-Path $installDir 'INSTALL.README.md')
           foreach ($file in $expectedFiles) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Expected $file after installation." }
@@ -120,11 +129,19 @@ jobs:
           & "$installDir/syncthing/syncthing.exe" --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.github/scripts/start-installed.ps1 $appPath
+          foreach ($key in $starts, $switches) {
+            if ('Syncworking' -notin (Get-Item -LiteralPath $key).Property) { throw "The upgrade removed the entry in $key." }
+          }
 
           $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$installer`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
           if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)." }
           foreach ($file in $expectedFiles) {
             if (Test-Path -LiteralPath $file) { throw "The uninstaller left $file in place." }
+          }
+          foreach ($key in $starts, $switches) {
+            $left = (Get-Item -LiteralPath $key).Property
+            if ('Syncworking' -in $left) { throw "The uninstaller left its entry in $key." }
+            if ('Another program' -notin $left) { throw "The uninstaller removed the entry of another program from $key." }
           }
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

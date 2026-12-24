@@ -30,16 +30,21 @@ func (d *WindowService) runStartup(ctx context.Context) {
 	d.startup <- startupProjectsResult{state, err}
 	close(d.startup)
 	go d.updates.Monitor(d.planUpdate, d.restartUnattended)
-	for err != nil {
-		log.Printf("restore projects after startup: %v", err)
+	for {
+		var retry <-chan time.Time
+		if err != nil {
+			log.Printf("restore projects after startup: %v", err)
+			retry = time.After(time.Minute)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-d.done:
 			return
-		case <-time.After(time.Minute):
-			_, err = d.Desktop.RestoreStartupProjects()
+		case <-retry:
+		case <-d.restoreAgain:
 		}
+		_, err = d.Desktop.RestoreStartupProjects()
 	}
 }
 

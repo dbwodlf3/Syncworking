@@ -30,7 +30,7 @@ export function createProjectHome({ openProject, openConflicts, openIssues, star
       else if (kind === 'stopped') startAgain(act, stopped.map(({ id }) => id));
       else openProject(item.id);
     });
-    dismiss.addEventListener('click', leaveStopped);
+    dismiss.addEventListener('click', () => leaveStopped(row.item.items));
   }
 
   function needText({ kind, item, count: number }) {

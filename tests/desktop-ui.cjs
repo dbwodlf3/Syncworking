@@ -10,7 +10,7 @@ const runtime = `
   window.emit = name => handlers[name]?.forEach(handle => handle({}));
   export const Browser = { OpenURL: async url => { window.opened = url; } };
   export const Events = { On(name, handle) { (handlers[name] ||= []).push(handle); } };
-  export const System = { Environment: async () => ({ OS: 'windows' }) };
+  export const System = { Environment: async () => ({ OS: sessionStorage.getItem('os') ?? 'windows' }) };
   export const Window = { SetZoom: async size => { window.zoom = size; } };
   export const Clipboard = { SetText: async text => { window.clipboard = text; } };
   export const Call = { ByName: async (name, ...args) => structuredClone(await window.desktop(name.split('.').pop(), args)) };
@@ -65,7 +65,7 @@ function fixtures(language) {
     }],
   };
   // A failure is a text, or a text and the code that comes with it.
-  Object.assign(window, { catalog, nearby, work, instructions: 'outdated', review: { Allowed: false }, update: {}, sessions: {}, changes: [], recent: [], unsent: { 'STUDIO-PC': 3 }, fail: {}, hold: {} });
+  Object.assign(window, { catalog, nearby, work, instructions: 'outdated', review: { Allowed: false }, loginStart: false, update: {}, sessions: {}, changes: [], recent: [], unsent: { 'STUDIO-PC': 3 }, fail: {}, hold: {} });
   // What a screen reader is told apart from the page itself.
   window.spoken = [];
   document.addEventListener('readystatechange', () => {
@@ -82,7 +82,7 @@ function fixtures(language) {
     PeerSSHApproval: () => ({ request_id: 'request', fingerprint: 'SHA256:example', account: 'user', setup_needed: !window.server, existing_only: !window.standard, authorize_command: 'Add-Content example' }),
     CheckPeerSSH: () => ({ port: 22, status: 'ready', login: window.login ?? 'pairing_required', pairing_advertised: true, client_missing: window.login === 'client_missing' }),
     InspectGitCheckout: () => window.checkout ?? { Path: '/projects/Documents', Branch: 'main', Remotes: ['origin'] },
-    CheckAgentClients() {}, AgentInstructionState: () => window.instructions, ModelReview: () => window.review,
+    CheckAgentClients() {}, AgentInstructionState: () => window.instructions, ModelReview: () => window.review, LoginStart: () => window.loginStart,
     ChooseFolder(directory) { window.offered = directory; return window.chosen; }, IsMovedFolder: (id, folder, chosen) => chosen === '/moved/Archives',
     Nearby: () => nearby,
     // Every project whose engine runs has a count of its devices.
@@ -209,6 +209,7 @@ function fixtures(language) {
     PullGitFolder: () => true, PushGitFolder: () => true, CancelGitFolder() {},
     SaveGitFolder(id, folder, Path, Remote, RemoteBranch) { find(id).GitFolders[folder] = { Path, Remote, LocalBranch: window.checkout.Branch, RemoteBranch }; },
     SetModelReview(allowed) { window.review = { Allowed: allowed }; },
+    SetLoginStart(on) { window.loginStart = on; },
     CancelAgentHandoff() { work.handoffs = []; },
     CloseProjectTask(project, id) { Object.assign(work.tasks.find(task => task.id === id), { status: 'completed', can_close: false }); },
     CompleteProjectTask(project, id) { Object.assign(work.tasks.find(task => task.id === id), { status: 'completed', can_complete: false }); },
@@ -555,6 +556,9 @@ const flows = {
     await page.waitForFunction(() => document.querySelectorAll('#project-needs > li').length === 1);
     await page.locator('#project-needs button').last().press('Enter');
     await page.focused('#home-title');
+    // Windows does not start them with the app either.
+    await page.changed(1);
+    assert.deepEqual(await page.evaluate(() => window.changes), [['StopProject', 'd']]);
   },
 
   async 'look again from the tray'(page) {
@@ -2274,6 +2278,19 @@ const flows = {
     assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'BODY');
     await page.click('#show-settings');
     await page.waitForSelector('#update-current-version');
+    await page.check('#login-start');
+    await page.waitForFunction(() => window.loginStart);
+    await page.snap('general');
+    // Somebody can also switch it off in Windows.
+    await page.evaluate(() => { window.loginStart = false; });
+    await page.click('#close-settings');
+    await page.click('#show-settings');
+    await page.waitForFunction(() => !document.getElementById('login-start').checked);
+    // A failed change shows the setting as it is.
+    await page.evaluate(() => { window.fail.SetLoginStart = 'Windows의 시작 앱 목록을 읽거나 바꿀 수 없습니다. 보안 프로그램이나 관리 정책을 확인하세요'; });
+    await page.click('#login-start');
+    await page.waitForSelector('#settings-notice[data-error="true"]');
+    assert.ok(!await page.isChecked('#login-start'));
     await page.fill('#settings-query', 'moonlight');
     assert.equal(await page.locator('.settings-row:visible').count(), 1);
     await page.snap('settings');
@@ -2283,6 +2300,13 @@ const flows = {
     await page.focused('#show-settings');
     await page.keyboard.press('Control+b');
     assert.ok(await page.locator('#workspace-sidebar').evaluate(node => node.inert));
+    // Other systems have neither this setting nor the texts about it.
+    const hidden = () => page.locator('[data-windows]').evaluateAll(parts => parts.map(part => part.hidden));
+    assert.deepEqual(await hidden(), [false, false, false]);
+    await page.evaluate(() => sessionStorage.setItem('os', 'linux'));
+    await page.reload();
+    await page.waitForSelector('#home-project-a');
+    assert.deepEqual(await hidden(), [true, true, true]);
   },
 
   async 'work without a mouse'(page) {

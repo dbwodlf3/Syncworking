@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
@@ -38,6 +39,14 @@ func main() {
 	// The update helper must not start discovery, a GUI, or a sync engine.
 	updater.HandleHelperMode()
 	if runSubcommand() {
+		return
+	}
+	// The installer does this before it removes the app. The app updates itself,
+	// so it can be newer than its installer and has to keep this option.
+	if slices.Equal(os.Args[1:], []string{"--before-uninstall"}) {
+		if err := desktop.RemoveLoginStart(); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	config, err := os.UserConfigDir()
@@ -86,6 +95,9 @@ func runSingleDesktopInstance(root string, run, show func(string) error, patienc
 func showRunningWindow(root string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if desktop.LoginLaunch(os.Args[1:]) {
+		return taskmcp.ResumeAtLogin(ctx, root)
+	}
 	desktop.AllowForeground()
 	return taskmcp.ShowWindow(ctx, root, desktop.InstallerSelection(os.Args[1:]))
 }

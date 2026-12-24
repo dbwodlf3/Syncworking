@@ -83,8 +83,9 @@ func NewApplication(root string, frontend fs.FS, icon []byte, ignoreTemplate, ve
 		lastProjectPath: filepath.Join(root, "last-project.json"),
 		languagePath:    languageFile(root),
 		language:        storedLanguage(root),
-		loginLaunch:     runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--windows-login",
+		restoreAgain:    make(chan struct{}, 1),
 	}
+	service.loginLaunch.Store(LoginLaunch(os.Args[1:]))
 	if runtime.GOOS == "windows" {
 		service.peerViewer = service.moonlightCommand
 		service.prepareSSHClient = ensureSSHClient
@@ -116,7 +117,7 @@ func NewApplication(root string, frontend fs.FS, icon []byte, ignoreTemplate, ve
 	frame := &application.WindowTheme{TitleBarColour: application.NewRGBPtr(0xf3, 0xf6, 0xf7)}
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "Syncworking", Width: 1130, Height: 800, MinWidth: 635, MinHeight: 500, URL: "/",
-		Hidden: startsHidden(),
+		Hidden: startsHidden() || service.loginLaunch.Load(),
 		Windows: application.WindowsWindow{
 			Theme:       application.Light,
 			CustomTheme: application.ThemeSettings{LightModeActive: frame, LightModeInactive: frame},

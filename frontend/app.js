@@ -7,6 +7,7 @@ import { createGitFolderDialog } from './git-folders.js';
 import { locale, sentences, setLocale, t, translateError, translatePage } from './i18n.js';
 import { createInvitations } from './invitations.js';
 import { createLastRunning } from './last-running.js';
+import { createLoginStart } from './login-start.js';
 import { createModelReview } from './model-review.js';
 import { createNearby } from './nearby.js';
 import { createNotices } from './notices.js';
@@ -54,6 +55,7 @@ let restored = false; // Whether the app has started what it starts by itself.
 let looks = 0; // How often the window was shown or hidden.
 let outdated = false; // Whether the projects are still being read again after the window was hidden.
 let trayStatus = '';
+let windows = false; // Whether this is a PC with Windows.
 
 const { render: renderNotices, show: notice } = createNotices(() => workspace.settingsOpen ? 'settings' : view);
 const { paint: paintControls, perform, isRunning } = createOperations({
@@ -344,6 +346,11 @@ el('choose-binary').addEventListener('click', ({ currentTarget }) => perform(cur
 
 const setupTools = createSetupTools({ perform, notice });
 const modelReview = createModelReview({ perform });
+const loginStart = createLoginStart({ perform });
+function loadSwitches() {
+  modelReview.load();
+  loginStart.load();
+}
 const remoteScreen = createRemoteScreen({ perform, notice, install: setupTools.install });
 const peerShell = createPeerShell({ perform, notice, report });
 const sshApproval = createSSHApproval({ attempt, perform, notice, install: setupTools.install });
@@ -376,9 +383,11 @@ const requests = createRequests({
 const lastRunning = createLastRunning();
 const renderHome = createProjectHome({
   openProject, openConflicts, openIssues, startAgain, nearby,
-  leaveStopped() {
+  leaveStopped(projects) {
     lastRunning.dismiss();
     paint();
+    // Windows would start them with the app the next time.
+    for (const { id } of projects) call('StopProject', id).catch(report);
   },
 });
 const projectList = createProjectList({ openProject, editSpace: spaceDialog.open });
@@ -405,12 +414,13 @@ const workspace = createWorkspace({
     visits++;
     renderNotices();
     if (catalog) paint();
-    if (workspace.settingsOpen) modelReview.load();
+    if (workspace.settingsOpen) loadSwitches();
   },
   isSupported({ id, dataset }) {
     if ('screenTool' in dataset) return Boolean(catalog?.CanOpenPeerDesktop);
     if ('sshServer' in dataset) return Boolean(catalog?.CanOpenPeerShell);
     if ('localCleanup' in dataset) return Boolean(catalog?.LocalCleanup);
+    if ('windows' in dataset) return windows;
     return id !== 'app-update-settings' || updates.supported();
   },
 });
@@ -503,7 +513,7 @@ function paintLanguage() {
   translatePage();
   nearby.render();
   setupTools.render();
-  modelReview.load();
+  loadSwitches();
   updates.render();
   paint();
   renderNotices();
@@ -516,7 +526,11 @@ language.addEventListener('change', () => {
 });
 paintLanguage();
 createZoom({ report });
-onWindows.then((windows) => { el('tray-help').hidden = !windows; });
+onWindows.then((answer) => {
+  windows = answer;
+  for (const part of el('help-dialog').querySelectorAll('[data-windows]')) part.hidden = !windows;
+  workspace.render();
+});
 
 async function continueSetup() {
   const tools = await call('TakeRemoteInstallSelection');

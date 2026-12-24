@@ -6,12 +6,15 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/taskmcp"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type guideLauncher struct {
@@ -60,6 +63,29 @@ func TestSecondLaunchReachesRunningWindow(t *testing.T) {
 	d.openWindow = func([]string) error { return errors.New("the window is still opening") }
 	if err := taskmcp.ShowWindow(t.Context(), state, nil); err == nil {
 		t.Fatal("reported a window that is not open yet")
+	}
+}
+
+func TestLaunchByWindowsReachesTheRunningApp(t *testing.T) {
+	d := testDesktop(t)
+	d.lastProjectPath, d.restoreAgain = filepath.Join(t.TempDir(), "last-project.json"), make(chan struct{}, 1)
+	d.openWindow = func([]string) error { return errors.New("nobody has asked for the window") }
+	d.rememberLastProject(registerAgentProject(t, d, "Shared project").ID, "absent engine")
+	window := &WindowService{Desktop: d, startup: make(chan startupProjectsResult, 1)}
+	if err := window.ServiceStartup(t.Context(), application.ServiceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.RestoreStartupProjects(); err != nil {
+		t.Fatal("a person's launch opened the project", err)
+	}
+	state, _ := mcpTestAPI(t, d)
+	if err := taskmcp.ResumeAtLogin(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Minute); !d.restoreFailed.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the running app did not try to open the project")
+		}
 	}
 }
 

@@ -47,9 +47,10 @@ func TestUpdateRollbackRestoresInTheNextProcess(t *testing.T) {
 	d := &Desktop{library: t.TempDir(), releaseVersion: "v1.0.6+preview", lastProjectPath: filepath.Join(t.TempDir(), "last-project.json")}
 	// Another program may have been given the number of the earlier process.
 	for _, tc := range []struct {
-		pid      int
-		consumed bool
-	}{{os.Getpid(), false}, {os.Getppid(), true}} {
+		pid             int
+		login, consumed bool
+	}{{os.Getpid(), false, false}, {os.Getpid(), true, false}, {os.Getppid(), false, true}} {
+		d.loginLaunch.Store(tc.login)
 		record := updateProjects{Version: "v1.2.3", PreviousVersion: d.releaseVersion, PreviousPID: tc.pid}
 		if err := atomicfile.WriteJSON(d.updateProjectsPath(), record); err != nil {
 			t.Fatal(err)

@@ -70,6 +70,13 @@
     <CustomAction Id="LaunchSyncworking" FileKey="SyncworkingExe"
                   ExeCommand="--install-Moonlight=[SetupMoonlight] --install-Sunshine=[SetupSunshine] --setup-ssh-server=[SetupSSHServer]"
                   Execute="immediate" Return="asyncNoWait" />
+    <!-- Only the app knows what its settings have changed in Windows, so it takes that
+         back itself while it is still there. An upgrade keeps it. -->
+    <CustomAction Id="PrepareUninstall" FileKey="SyncworkingExe" ExeCommand="--before-uninstall"
+                  Execute="deferred" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="PrepareUninstall" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
     <UIRef Id="WixUI_Common" />
     <UI>
       <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />

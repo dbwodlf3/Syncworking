@@ -7,6 +7,7 @@ export const appErrors = {
   'Windows를 다시 시작한 뒤 원격 셸을 다시 여세요': ['Restart Windows and open the remote shell again.', 'Windows を再起動してリモートシェルをもう一度開いてください。', '请重启 Windows 后重新打开远程终端。'],
   'Windows를 다시 시작한 뒤 SSH 서버 설정을 다시 실행하세요': ['Restart Windows and run SSH server setup again.', 'Windows を再起動して SSH サーバーを再設定してください。', '请重启 Windows 后再次设置 SSH 服务。'],
   'Windows OpenSSH 서비스의 LAN 수신 포트를 확인할 수 없습니다': ['Could not verify a LAN listening port for Windows OpenSSH.', 'Windows OpenSSH の LAN 待受ポートを確認できませんでした。', '无法验证 Windows OpenSSH 的局域网监听端口。'],
+  'Windows의 시작 앱 목록을 읽거나 바꿀 수 없습니다. 보안 프로그램이나 관리 정책을 확인하세요': ['Could not read or change the startup apps of Windows. Check your security software and the policies of this PC.', 'Windows のスタートアップ アプリの一覧を読み取れないか、変更できません。セキュリティソフトや管理ポリシーを確認してください。', '无法读取或更改 Windows 的启动应用列表。请检查安全软件或管理策略。'],
   '기존 방화벽 정책을 확인한 뒤 SSH 서버 설정을 다시 실행하세요': ['Review the existing firewall policy and run SSH server setup again.', '既存のファイアウォールポリシーを確認して SSH サーバー設定を再実行してください。', '请检查现有防火墙策略后重新运行 SSH 服务设置。'],
   'OpenSSH 서버를 시작하지 못했습니다. Windows 선택적 기능과 sshd 서비스를 확인하세요': ['Could not start OpenSSH Server. Check Windows Optional Features and the sshd service.', 'OpenSSH サーバーを起動できませんでした。Windows のオプション機能と sshd サービスを確認してください。', '无法启动 OpenSSH 服务。请检查 Windows 可选功能和 sshd 服务。'],
   'Syncworking을 관리자 권한 없이 다시 시작한 뒤 허용하세요': ['Restart Syncworking without administrator rights, then allow commands.', 'Syncworking を管理者権限なしで再起動してから許可してください。', '请以非管理员身份重新启动 Syncworking，然后再允许。'],
