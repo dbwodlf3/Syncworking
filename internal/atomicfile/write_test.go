@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestExchangeKeepsALaterVersion(t *testing.T) {
@@ -71,9 +72,15 @@ func TestReplaceWaitsForAReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	attempts := 0
+	attempts, began := 0, time.Time{}
 	if err := write(file, dir, []byte("second"), true, func(staged, name string) error {
-		if attempts++; attempts == 6 {
+		switch attempts++; attempts {
+		case 1:
+			began = time.Now()
+		case 6:
+			if waited := time.Since(began); waited < 20*time.Millisecond {
+				t.Errorf("tried six times within %v", waited)
+			}
 			reader.Close()
 		}
 		return os.Rename(staged, name)

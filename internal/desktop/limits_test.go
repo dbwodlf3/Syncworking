@@ -7,8 +7,9 @@ import (
 )
 
 // The app gives up early, because a person waits for it. A PC that runs tests
-// can be busy for seconds at any moment, so the tests have more time.
-func init() { pollLimit, folderLookWait, peerLimit = time.Minute, time.Minute, time.Minute }
+// can be busy for seconds at any moment, so the tests have more time. A change
+// still waits longer than a read.
+func init() { pollLimit, folderLookWait, peerLimit = applyLimit-time.Second, time.Minute, time.Minute }
 
 // impatientClient does not wait for an engine that is too busy to answer in time.
 type impatientClient struct {

@@ -347,7 +347,7 @@ func startWaitingCommand(t *testing.T, ctx context.Context, line string) *toldCo
 // startHungryCommand starts one that takes 600 MB and keeps them until it has to end.
 func startHungryCommand(t *testing.T, memoryLimit uint64) *toldCommand {
 	return startToldCommand(t, t.Context(), memoryLimit,
-		"await take; $code = 1; try {$x = New-Object byte[] 600MB; $null > allocated; $code = 3} catch {}; await end; exit $code")
+		"await take; $code = 1; try {$x = New-Object byte[] 600MB; $null > allocated; $code = 3} catch {\"$_\"; $null > refused}; await end; exit $code")
 }
 
 func (c *toldCommand) await(t *testing.T, what string) {
@@ -355,6 +355,9 @@ func (c *toldCommand) await(t *testing.T, what string) {
 	for {
 		if _, err := os.Stat(filepath.Join(c.dir, what)); err == nil {
 			return
+		}
+		if _, err := os.Stat(filepath.Join(c.dir, "refused")); err == nil {
+			t.Fatalf("got no memory before it was %s: %q", what, c.output.String())
 		}
 		select {
 		case exit := <-c.exit:

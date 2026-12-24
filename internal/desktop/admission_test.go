@@ -293,6 +293,9 @@ func TestSlowEngineKeepsAFinishedChange(t *testing.T) {
 		if err != nil || !change.made() || state.State != stateUnknown || state.Entry == nil || state.Entry.ID != entry.ID || !state.Sync.Running || state.Sync.DeviceID != self {
 			t.Errorf("%s: %+v, %v", change.name, state, err)
 		}
+		if !agentProjectDetail(entry.ID, state).Sync.Starting {
+			t.Errorf("%s: an agent takes the numbers for the result", change.name)
+		}
 		engine.stall("")
 	}
 }

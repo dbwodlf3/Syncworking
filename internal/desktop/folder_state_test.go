@@ -398,6 +398,10 @@ func TestPublishDuringASlowChange(t *testing.T) {
 		if passed := time.Since(start); passed != applied {
 			t.Errorf("published after %v, want %v", passed, applied)
 		}
+		asked := time.Now()
+		if err := session.api(http.MethodGet, "config", nil, nil); !engineBusy(err) || time.Since(asked) != pollLimit {
+			t.Errorf("a read ends after %v: %v", time.Since(asked), err)
+		}
 	})
 }
 
