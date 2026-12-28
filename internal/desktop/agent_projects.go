@@ -23,6 +23,7 @@ func (d *Desktop) registerProjectAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/projects/{id}/activity/version", d.agentActivityVersion)
 	mux.HandleFunc("POST /api/v1/projects/{id}/activity/compare", d.agentActivityDiff)
 	mux.HandleFunc("GET /api/v1/projects/{id}/handoffs", d.agentProjectHandoffs)
+	mux.HandleFunc("POST /api/v1/projects/{id}/cluster", d.agentCluster)
 	const questions = "POST /api/v1/projects/{id}/task-questions/"
 	mux.HandleFunc(questions+"list_task_questions", questionEndpoint(d, d.pageTaskQuestions))
 

@@ -24,11 +24,28 @@ import (
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
+	"github.com/dbwodlf3/Syncworking/internal/conflicts"
 	"github.com/dbwodlf3/Syncworking/internal/process"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 const syncPort = 22001
+
+// Port probes and Syncthing must bind the same interface, including on startup
+// before the REST API is available. Tests restrict both to this machine.
+var syncNetwork = struct {
+	host         string
+	checkProfile func(profile string, port int) error
+}{host: "0.0.0.0"}
+
+func syncListenAddress(port int) string {
+	return fmt.Sprintf("tcp://%s:%d", syncNetwork.host, port)
+}
+
+func syncPortAvailable(port int) bool {
+	_, err := freePort(syncNetwork.host, port)
+	return err == nil && !listeningOnLoopback(port)
+}
 
 type syncEngine struct {
 	mu             sync.Mutex
@@ -65,7 +82,8 @@ type syncSession struct {
 	absent              []string        // See profileConfig.
 	activitySeedRoots   map[string]string
 	activitySeedQueue   []activitySeedItem
-	activityProblem     string // Logged once while it lasts.
+	activityProblem     string            // Logged once while it lasts.
+	conflictChanges     conflicts.Changes // Guarded by the engine lock, like the activity reader.
 	cleanup             activityCleanup
 	changes             changeRecords
 	handoffScans        handoffScans
@@ -93,7 +111,7 @@ func (engine *syncEngine) prepareProfile(profile string, guiPort int) (string, e
 	file := filepath.Join(profile, "config.xml")
 	saved, err := os.ReadFile(file)
 	if os.IsNotExist(err) {
-		saved = fmt.Appendf(nil, xmlConfig, engine.syncPort)
+		saved = fmt.Appendf(nil, xmlConfig, syncListenAddress(engine.syncPort))
 	} else if err != nil {
 		return "", err
 	}
@@ -165,7 +183,7 @@ const controlConfig = `<gui enabled="true" tls="true"><address>127.0.0.1:%d</add
 
 const xmlConfig = `<configuration version="37">
 	<options>
-		<listenAddress>tcp://0.0.0.0:%d</listenAddress>
+		<listenAddress>%s</listenAddress>
 		<globalAnnounceEnabled>false</globalAnnounceEnabled>
 		<localAnnounceEnabled>false</localAnnounceEnabled>
 		<relaysEnabled>false</relaysEnabled><natEnabled>false</natEnabled>
@@ -206,8 +224,7 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	if !ok {
 		return SyncStatus{}, errors.New("공유 폴더 밖에 설치된 Syncthing 실행 파일을 선택하세요")
 	}
-	_, portErr := freePort("0.0.0.0", engine.syncPort)
-	if portErr != nil || listeningOnLoopback(engine.syncPort) {
+	if !syncPortAvailable(engine.syncPort) {
 		// Versions up to 1.0.13 leave their engine behind if they are ended by force.
 		return SyncStatus{}, fmt.Errorf("프로젝트의 LAN 포트 %d번이 이미 사용 중입니다. Syncworking이 강제로 종료된 뒤라면 PC를 다시 시작하세요", engine.syncPort)
 	}
@@ -220,6 +237,11 @@ func (app *App) startEngine(projectID, entryID, role, binary string, folders []p
 	key, err := engine.prepareProfile(profile, guiPort)
 	if err != nil {
 		return SyncStatus{}, err
+	}
+	if syncNetwork.checkProfile != nil {
+		if err := syncNetwork.checkProfile(profile, engine.syncPort); err != nil {
+			return SyncStatus{}, err
+		}
 	}
 	var shared *sharedFolders
 	if folders != nil {
@@ -339,7 +361,7 @@ func (session *syncSession) waitUntilReady() (SyncStatus, error) {
 			}
 			session.deviceID = system.MyID
 		}
-		listen := map[string][]string{"listenAddresses": {fmt.Sprintf("tcp://0.0.0.0:%d", session.port)}}
+		listen := map[string][]string{"listenAddresses": {syncListenAddress(session.port)}}
 		if err := session.api(http.MethodPatch, "config/options", listen, nil); err != nil {
 			return SyncStatus{}, err
 		}

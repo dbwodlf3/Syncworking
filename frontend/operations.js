@@ -30,10 +30,15 @@ export function createOperations({ selected, clearNotice, refresh, report }) {
     } catch (error) {
       report(error, target);
     }
-    await refresh(target);
-    running.delete(target);
-    paint();
-    recoverFocus(section);
+    try {
+      await refresh(target);
+    } catch (error) {
+      report(error, target);
+    } finally {
+      running.delete(target);
+      paint();
+      recoverFocus(section);
+    }
   }
 
   return { perform, paint, isRunning: (target) => running.has(target) };

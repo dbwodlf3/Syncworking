@@ -22,14 +22,17 @@ const (
 type Empty struct{}
 
 type Advertise struct {
-	WorkerKey    string   `json:"worker_key" jsonschema:"Private random UUID as 32 lowercase hex characters. Reuse it on this device for this worker."`
-	Agent        string   `json:"agent" jsonschema:"Contributor and agent label."`
-	Capabilities string   `json:"capabilities" jsonschema:"Resources you choose to offer, e.g. GPU model, VRAM, software and time budget."`
-	Available    bool     `json:"available" jsonschema:"Whether you are taking new requests. You learn of them from wait_for_work, so keep calling it, or withdraw the offer before you end your turn."`
-	Tags         []string `json:"tags,omitempty" jsonschema:"Short lowercase capability tags for automatic assignment."`
+	Profile      AgentProfile `json:"profile,omitzero"`
+	WorkerKey    string       `json:"worker_key" jsonschema:"Private random UUID as 32 lowercase hex characters. Reuse it on this device for this worker."`
+	Agent        string       `json:"agent" jsonschema:"Contributor and agent label."`
+	Capabilities string       `json:"capabilities" jsonschema:"Resources you choose to offer, e.g. GPU model, VRAM, software and time budget."`
+	Available    bool         `json:"available" jsonschema:"Whether you are taking new requests. You learn of them from wait_for_work, so keep calling it, or withdraw the offer before you end your turn."`
+	Tags         []string     `json:"tags,omitempty" jsonschema:"Short lowercase capability tags for automatic assignment."`
 }
 
 type Worker struct {
+	Seat          *SessionSeat       `json:"seat,omitempty"`
+	Profile       AgentProfile       `json:"profile,omitzero"`
 	ID            string             `json:"id"`
 	Agent         string             `json:"agent"`
 	Device        string             `json:"device"`
@@ -55,6 +58,7 @@ type ResourceMinimums = hostload.Minimums
 
 type WorkerStatus struct {
 	Worker
+	fresh       bool
 	Local       bool `json:"local" jsonschema:"This offer belongs to the requesting installation."`
 	PendingJobs int  `json:"pending_jobs" jsonschema:"Known jobs in the current folder that this PC runs or will start by itself."`
 }
@@ -64,6 +68,11 @@ type Workers struct {
 }
 
 type Request struct {
+	// Managed sessions are created only by the folder coordinator. Raw
+	// request_handoff arguments cannot supply a parent or an output location.
+	managed      *SessionLink
+	resultName   string
+	Profile      AgentProfile      `json:"profile,omitzero"`
 	RequestKey   string            `json:"request_key" jsonschema:"New private random UUID as 32 lowercase hex characters. Keep it for retries and replies."`
 	WorkerID     string            `json:"worker_id,omitempty" jsonschema:"Public worker ID. Omit to select an available matching worker on a different PC."`
 	IfReady      bool              `json:"if_ready,omitempty" jsonschema:"Recheck that the remote offer is still ready before creating a new request. Retrying an existing key returns the original job."`
@@ -91,24 +100,27 @@ type File struct {
 }
 
 type Job struct {
-	ID            string     `json:"id"`
-	WorkerID      string     `json:"worker_id"`
-	WorkerAgent   string     `json:"worker_agent"`
-	WorkerDevice  string     `json:"worker_device"`
-	Agent         string     `json:"agent"`
-	Device        string     `json:"device"`
-	Title         string     `json:"title"`
-	Instructions  string     `json:"instructions"`
-	Requirements  string     `json:"requirements"`
-	Inputs        []File     `json:"inputs"`
-	OutputPaths   []string   `json:"output_paths"`
-	CreatedAt     time.Time  `json:"created_at"`
-	Service       string     `json:"service,omitempty"`
-	RequiredTags  []string   `json:"required_tags,omitempty"`
-	ExpectedPNG   *ImageSize `json:"expected_png,omitempty"`
-	Reply         string     `json:"reply,omitempty"`
-	ReplyRevision uint64     `json:"reply_revision"`
-	RepliedAt     *time.Time `json:"replied_at,omitempty"`
+	Session       *SessionLink `json:"session,omitempty"`
+	Profile       AgentProfile `json:"profile,omitzero"`
+	WorkerProfile AgentProfile `json:"worker_profile,omitzero"`
+	ID            string       `json:"id"`
+	WorkerID      string       `json:"worker_id"`
+	WorkerAgent   string       `json:"worker_agent"`
+	WorkerDevice  string       `json:"worker_device"`
+	Agent         string       `json:"agent"`
+	Device        string       `json:"device"`
+	Title         string       `json:"title"`
+	Instructions  string       `json:"instructions"`
+	Requirements  string       `json:"requirements"`
+	Inputs        []File       `json:"inputs"`
+	OutputPaths   []string     `json:"output_paths"`
+	CreatedAt     time.Time    `json:"created_at"`
+	Service       string       `json:"service,omitempty"`
+	RequiredTags  []string     `json:"required_tags,omitempty"`
+	ExpectedPNG   *ImageSize   `json:"expected_png,omitempty"`
+	Reply         string       `json:"reply,omitempty"`
+	ReplyRevision uint64       `json:"reply_revision"`
+	RepliedAt     *time.Time   `json:"replied_at,omitempty"`
 	// An app session is stopped by its own signed record instead. Its signature
 	// covers this struct, so the field stays empty there.
 	CancelledAt *time.Time  `json:"cancelled_at,omitempty"`
@@ -196,12 +208,15 @@ type Detail struct {
 }
 
 type Summary struct {
+	Session            *SessionLink `json:"session,omitempty"`
 	owner, workerOwner string
 	inputs             []File
 	createdAt          time.Time
 	unconfirmed, due   bool
 	unread             bool
 
+	Profile        AgentProfile      `json:"profile,omitzero"`
+	WorkerProfile  AgentProfile      `json:"worker_profile,omitzero"`
 	ID             string            `json:"id"`
 	Title          string            `json:"title"`
 	Agent          string            `json:"agent"`

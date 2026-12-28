@@ -89,8 +89,12 @@ func write(filename, tempDir string, data []byte, flush bool, publish func(strin
 	if err != nil {
 		return err
 	}
+	return writeStaged(file, filename, data, flush, publish)
+}
+
+func writeStaged(file *os.File, filename string, data []byte, flush bool, publish func(string, string) error) error {
 	defer os.Remove(file.Name())
-	_, err = file.Write(data)
+	_, err := file.Write(data)
 	if err == nil && flush {
 		err = Flush(file)
 	}

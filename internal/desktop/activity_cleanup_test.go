@@ -342,6 +342,38 @@ func TestOnlyAFollowedRemovalDeletesHistory(t *testing.T) {
 	}
 }
 
+func TestCleanupRechecksWhichFoldersWereRemoved(t *testing.T) {
+	a := startActivity(t, 2)
+	a.saved = 2 * activityCleanupPause
+	activityCleanupTime = 0
+	for _, text := range []string{"keep one", "keep two", "keep three"} {
+		a.save(0, "notes.txt", text)
+		a.publish()
+	}
+	a.save(1, "other.txt", "discard")
+	a.publish()
+	first := a.removeFolder(0)
+	a.publish() // The first pass leaves two texts pending.
+	if len(a.cleanup.texts) != 2 {
+		t.Fatalf("expected pending cleanup, got %d", len(a.cleanup.texts))
+	}
+	pending := slices.Clone(a.cleanup.texts)
+	// Another version of a legacy change record arrives during cleanup.
+	second := a.project.Folders[0]
+	a.setFolders(first)
+	if err := a.publishChange(testRemovalRecord, projectChange{RemoveID: second.ID}); err != nil {
+		t.Fatal(err)
+	}
+	a.changes = changeRecords{}
+	a.publish()
+	records := a.records()
+	for _, name := range pending {
+		if _, ok := records[name]; !ok {
+			t.Error("deleted history after the folder was shared again")
+		}
+	}
+}
+
 // A text can move to a folder that stays. Its report may not be in the index yet when
 // the removal of the old folder is known.
 func TestTextOfAnotherFolderIsKept(t *testing.T) {

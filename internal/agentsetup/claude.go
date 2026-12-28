@@ -227,7 +227,7 @@ func configureClaude(ctx context.Context, dir *settings, cli, privateFile string
 			return err
 		}
 	}
-	return dir.save(claudeFiles, hookUpdate)
+	return dir.save(hookUpdate)
 }
 
 func registerClaude(ctx context.Context, cli, privateFile string, ep Endpoint) error {

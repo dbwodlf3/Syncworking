@@ -7,6 +7,7 @@ import (
 )
 
 type WorkNotice struct {
+	WorkerID      string                  `json:"worker_id,omitempty" jsonschema:"Public ID of the worker assigned to a handoff."`
 	Kind          string                  `json:"kind"`
 	Role          string                  `json:"role,omitempty" jsonschema:"For a handoff, whether this PC is its worker or its requester. Empty if it is both."`
 	ID            string                  `json:"id"`
@@ -39,7 +40,7 @@ func (inbox *WorkInbox) AddHandoff(j handoff.Summary) {
 	if !pending && !reported && !(assigned && j.State == "cancelled") {
 		return
 	}
-	notice := WorkNotice{Kind: "handoff", ID: j.ID, Status: j.Status, State: j.State, Revision: j.Revision,
+	notice := WorkNotice{Kind: "handoff", ID: j.ID, WorkerID: j.WorkerID, Status: j.Status, State: j.State, Revision: j.Revision,
 		ReplyRevision: j.ReplyRevision, Delivered: j.Delivery != nil, AppStep: j.AppStep}
 	switch {
 	case !j.LocalRequester:

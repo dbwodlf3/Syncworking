@@ -53,10 +53,20 @@ func (e hookEvent) applies() bool {
 }
 
 func (e hookEvent) onlyReads() bool {
+	if e.Tool != "Bash" && e.Tool != "PowerShell" && e.Tool != "exec_command" {
+		return false
+	}
 	var in struct {
 		Command string `json:"command"`
+		Cmd     string `json:"cmd"`
 	}
-	return json.Unmarshal(e.Input, &in) == nil && onlyReads(in.Command)
+	if json.Unmarshal(e.Input, &in) != nil {
+		return false
+	}
+	if e.Tool == "exec_command" && in.Cmd != "" {
+		return in.Command == "" && onlyReads(in.Cmd)
+	}
+	return onlyReads(in.Command)
 }
 
 // editsElsewhere recognizes an edit tool that writes outside the shared folder,

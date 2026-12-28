@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/hostload"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -43,6 +44,8 @@ type Session struct {
 	deviceName       func() string
 	stillBound       func() error
 	LocalDeviceID    func() string
+	LocalResources   func() *hostload.Snapshot
+	SessionPolicy    func(*SessionLink) bool // Recheck local permission before dispatch.
 	ConnectedDevices func() (map[string]bool, error)
 	// SharedPaths supplies the current data and metadata directories across
 	// projects when rechecking a locally registered program.
@@ -92,10 +95,17 @@ func textWithin(value string, limit int) bool {
 }
 
 func (s *Session) Advertise(_ context.Context, in Advertise) (Worker, error) {
-	return s.offer(in.WorkerKey, Worker{Agent: in.Agent, Capabilities: in.Capabilities, Tags: in.Tags, Available: in.Available})
+	worker := Worker{Profile: in.Profile, Agent: in.Agent, Capabilities: in.Capabilities, Tags: in.Tags, Available: in.Available}
+	if in.Available && s.LocalResources != nil {
+		worker.Resources = s.LocalResources()
+	}
+	return s.offer(in.WorkerKey, worker)
 }
 
 func (s *Session) offer(key string, worker Worker) (Worker, error) {
+	if !worker.Profile.Valid() {
+		return Worker{}, invalid("use a short public tool and account alias, without an email address or credentials")
+	}
 	if !projects.ValidID(key) || !projects.ValidLabel(worker.Agent) || !textWithin(worker.Capabilities, 1024) {
 		return Worker{}, invalid("provide a private worker key (32 lowercase hex), agent label and capabilities (up to 1024 bytes)")
 	}
@@ -121,6 +131,12 @@ func (s *Session) offer(key string, worker Worker) (Worker, error) {
 	if found && record.Owner != owner {
 		return Worker{}, conflict("this worker belongs to another installation")
 	}
+	if found && !worker.Available && worker.Profile == (AgentProfile{}) {
+		worker.Profile = record.Value.Profile
+	}
+	if found && record.Value.Profile != worker.Profile && record.Value.Profile != (AgentProfile{}) {
+		return Worker{}, conflict("use a separate worker key for each account")
+	}
 	worker.ID, worker.Device, worker.UpdatedAt, worker.Tags = id, s.deviceName(), time.Now().UTC(), tags
 	// Piggyback resource samples on the offer heartbeat. A change to an
 	// execution slot or the first resource measurements is published immediately.
@@ -128,7 +144,8 @@ func (s *Session) offer(key string, worker Worker) (Worker, error) {
 	newMetrics := worker.Resources != nil && (old.Resources == nil ||
 		(worker.Resources.CPUIdlePercent != nil && old.Resources.CPUIdlePercent == nil) ||
 		(worker.Resources.AvailableMemoryMiB != nil && old.Resources.AvailableMemoryMiB == nil))
-	if found && worker.Service != "" && old.Service == worker.Service && old.Agent == worker.Agent && old.Device == worker.Device && old.DeviceID == worker.DeviceID &&
+	sameSeat := old.Seat == nil && worker.Seat == nil || old.Seat != nil && worker.Seat != nil && *old.Seat == *worker.Seat
+	if found && sameSeat && worker.Service != "" && old.Service == worker.Service && old.Agent == worker.Agent && old.Device == worker.Device && old.DeviceID == worker.DeviceID &&
 		old.Capabilities == worker.Capabilities && slices.Equal(old.Tags, tags) && old.Available == worker.Available && old.ExecutionSlot == worker.ExecutionSlot && !newMetrics &&
 		old.UpdatedAt.After(worker.UpdatedAt.Add(-offerLifetime/3)) && !old.UpdatedAt.After(worker.UpdatedAt) {
 		return record.Value, nil

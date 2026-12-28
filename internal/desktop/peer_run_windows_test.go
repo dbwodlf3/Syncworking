@@ -36,7 +36,7 @@ import (
 )
 
 // runPCs are two PCs of a project that talk over a real connection, with their
-// own keys. Only the engine and the window are replaced.
+// own keys. The engine, the window and the lender's load are fixtures.
 type runPCs struct {
 	lender, borrower *Desktop
 	ws               *taskWorkspace
@@ -99,6 +99,9 @@ func testRunPCs(t *testing.T) *runPCs {
 		return pcs.lent, offer.From == a.self && offer.To == b.self && offer.Folder == mine.Project.Folders[0].ID && nearby == pcs.borrower.nearby.self.ID
 	}
 	pcs.lender.lent.elevated = func() bool { return false }
+	// Give the other PC an independent budget. A busy test host should not
+	// turn every file-transfer or consent scenario into a capacity refusal.
+	pcs.lender.lent.sample = func() *hostload.Snapshot { return testLoad(8, 75, 3<<10, 16<<10) }
 	pcs.lender.lent.ask = func(ctx context.Context, _, question string) consent {
 		pcs.asked.Add(1)
 		return pcs.answer(ctx, question)
@@ -224,6 +227,43 @@ func TestPeerRunAsksOnce(t *testing.T) {
 	putFixture(t, file, string(data))
 	if got := check(); got.Commands != agentapi.CommandsNeedApproval {
 		t.Errorf("with a copied decision: %+v", got)
+	}
+}
+
+func TestPeerRunRechecksMemoryAfterApproval(t *testing.T) {
+	pcs := testRunPCs(t)
+	var low, executed atomic.Bool
+	pcs.lender.lent.sample = func() *hostload.Snapshot {
+		if low.Load() {
+			return testLoad(8, 75, 2<<10, 16<<10)
+		}
+		return testLoad(8, 75, 4<<10, 16<<10)
+	}
+	check := func() agentapi.PCResources {
+		t.Helper()
+		resources, err := pcs.borrower.checkResources(t.Context(), pcs.ws, struct{}{})
+		if err != nil || len(resources.OtherPCs) != 1 {
+			t.Fatal(resources, err)
+		}
+		return resources.OtherPCs[0]
+	}
+	if first := check(); first.MemoryMiB == 0 || first.Commands != agentapi.CommandsNeedApproval {
+		t.Fatal("expected an offer before approval", first)
+	}
+	pcs.answer = func(context.Context, string) consent {
+		low.Store(true) // Another job has taken the memory while the question was open.
+		return granted
+	}
+	pcs.lender.lent.execute = func(context.Context, peerrun.Command, uint64, io.Writer) (peerrun.Exit, error) {
+		executed.Store(true)
+		return peerrun.Exit{}, nil
+	}
+	run := pcs.run(t, command("exit 0"), 10)
+	if run.Status != agentapi.RunRefused || !strings.Contains(run.Message, "too little to spare") || executed.Load() {
+		t.Fatal("the command should have been refused before execution", run)
+	}
+	if after := check(); after.MemoryMiB != 0 || after.Commands != agentapi.CommandsUnavailable || !slices.Contains(after.ShortOf, "memory") {
+		t.Fatal("the next check did not show the shortage", after)
 	}
 }
 
@@ -900,6 +940,29 @@ func TestRevokedDeviceRunsNothing(t *testing.T) {
 		decision, _ := d.runDecision(peer, device)
 		if member := device == other; decision.Allowed != member || (run.Err() == nil) != member {
 			t.Errorf("member: %v, allowed: %v, command: %v", member, decision.Allowed, context.Cause(run))
+		}
+	}
+}
+
+func TestRunDecisionRequiresIdentifiedWindows(t *testing.T) {
+	identify := thisWindows
+	t.Cleanup(func() { thisWindows = identify })
+	thisWindows = func() string { return "" }
+	peer := secretPeer{profile: t.TempDir()}
+	device := testDeviceID("A")
+	if err := saveRunDecision(peer, device, true); err == nil {
+		t.Error("saved a grant without an installation ID")
+	}
+	if err := os.MkdirAll(runDecisions(peer.profile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "unknown"} {
+		grant := runDecision{Allowed: true, PC: id}
+		if err := atomicfile.WriteJSON(filepath.Join(runDecisions(peer.profile), device+".json"), grant); err != nil {
+			t.Fatal(err)
+		}
+		if _, decided := readRunDecision(peer.profile, device); decided {
+			t.Errorf("reused a grant for installation %q", id)
 		}
 	}
 }
@@ -1844,6 +1907,44 @@ func TestPeerRunArguments(t *testing.T) {
 	id := pcs.borrower.borrowed.runs[0].id
 	if _, err := pcs.borrower.getPeerRun(t.Context(), &other, agentapi.GetPeerRun{RunID: id}); err == nil {
 		t.Error("showed the output to another folder")
+	}
+}
+
+func TestPeerSelectionKeepsDeviceIDsDistinctFromNames(t *testing.T) {
+	missing := testDeviceID("A")
+	pcs := []projectPC{{id: testDeviceID("B"), name: missing, peer: &secretPeer{}}}
+	if _, err := namedPC(pcs, strings.ToLower(missing)); err == nil {
+		t.Error("routed the ID of a missing device by display name")
+	}
+	if _, err := namedPC(pcs, strings.ToLower(pcs[0].id)); err != nil {
+		t.Error("missed the selected device", err)
+	}
+}
+
+func TestPeerWaitRejectsOverflow(t *testing.T) {
+	seconds := int64(1 << 56) // Would wrap to zero when converted to nanoseconds.
+	if int64(int(seconds)) == seconds {
+		if _, err := agentWaitTime(new(int(seconds))); err == nil {
+			t.Error("accepted an out-of-range wait")
+		}
+	}
+}
+
+func TestDisconnectedRequesterDoesNotStartCommand(t *testing.T) {
+	pcs := testRunPCs(t)
+	device := pcs.pc.peer.self
+	if err := saveRunDecision(pcs.lent, device, true); err != nil {
+		t.Fatal(err)
+	}
+	pcs.lender.lent.execute = func(context.Context, peerrun.Command, uint64, io.Writer) (peerrun.Exit, error) {
+		t.Error("started work after the connection failed")
+		return peerrun.Exit{}, nil
+	}
+	frames := peerrun.NewSender(func([]byte) error { return io.ErrClosedPipe }, peerrun.Cmd)
+	request := runRequest{Offer: runOffer{From: device}, Shell: peerrun.Cmd, Command: "echo test", Directory: ".", Seconds: 10}
+	last := pcs.lender.lend(t.Context(), &lentRun{device: device}, frames, pcs.lent, request, func() bool { return true })
+	if last.Refused == nil {
+		t.Fatal("expected a refusal")
 	}
 }
 

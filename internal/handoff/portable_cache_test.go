@@ -67,3 +67,14 @@ func TestCompiledModulesStayBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyModuleExpires(t *testing.T) {
+	c := moduleCache{limit: 10}
+	_, release := c.open(nil)
+	release()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.modules) != 0 {
+		t.Fatal("kept the empty module past its expiry")
+	}
+}

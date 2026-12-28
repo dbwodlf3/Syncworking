@@ -100,11 +100,14 @@ jobs:
             printf '\\\\%s\\%s\n' fixture-host fixture-share
             printf '%s.%s.%s.%s\n' 192 168 74 31
             printf 'git-path %s\n' config/.env.live .codex/history.jsonl
+            printf 'Reviewer <%s@%s> and fixture@example.org\n' 'reviewer+qa' 'mail-check.dev'
             printf 'token=ghp_%.36s\n' "$(printf '%s' synthetic | sha256sum)"
           } | "${scanner[@]}" --exit-code 0 --report-format json --report-path "$report"
           jq -e 'map(.RuleID) as $found |
             (["workstation-home-directory", "workstation-identity", "network-share",
-              "private-network-address", "local-only-file", "local-only-directory", "github-pat"] - $found) == []' \
+              "personal-email", "private-network-address", "local-only-file", "local-only-directory", "github-pat"] - $found) == []' \
             "$report" > /dev/null
-          printf '%s\n' 'fixture@example.org' 'C:\Users\YOUR_NAME\work' 'git-path .env.example' \
+          printf '%s\n' 'fixture@example.org' 'fixture@example.test' 'noreply@github.com' \
+            '123+fixture@users.noreply.github.com' 'fixture@users.noreply.github.com' \
+            'C:\Users\YOUR_NAME\work' 'git-path .env.example' \
             | "${scanner[@]}"

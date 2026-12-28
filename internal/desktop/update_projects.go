@@ -103,9 +103,11 @@ func (d *Desktop) recordUpdateAttempt(version string) error {
 	if err != nil {
 		return err
 	}
-	delay := updateRetryDelays[min(later.Attempts, len(updateRetryDelays)-1)]
+	// The only meaningful values are the retry slots and the final stop.
+	attempts := min(max(0, later.Attempts), len(updateRetryDelays))
+	delay := updateRetryDelays[min(attempts, len(updateRetryDelays)-1)]
 	later.Until = time.Now().Add(delay).UTC()
-	later.Attempts++
+	later.Attempts = attempts + 1
 	return atomicfile.WriteJSON(d.postponedUpdatePath(), later)
 }
 

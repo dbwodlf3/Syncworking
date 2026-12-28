@@ -2,10 +2,91 @@ package diff
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestActivityTextDetectionMatchesPreview(t *testing.T) {
+	for _, data := range [][]byte{
+		nil, []byte("Hello\n안녕하세요"), []byte("\ufeffwith a marker"),
+		{0xff, 0xfe, 'a', 0}, {0xfe, 0xff, 0xd8, 0x3d, 0xde, 0x00},
+		{0xff, 0xfe, 0x00, 0xd8}, {0xfe, 0xff, 0}, {'a', 0, 'b'}, {0xff},
+		bytes.Repeat([]byte{'x'}, MaxTextBytes), bytes.Repeat([]byte{'x'}, MaxTextBytes+1),
+	} {
+		if IsText(data) != (FromBytes(data).Mode == "text") {
+			t.Fatalf("activity and preview disagree for %d bytes", len(data))
+		}
+	}
+}
+
+func TestAlignmentAcrossPackedRows(t *testing.T) {
+	// Equal scores on either side of a four-cell boundary must still give
+	// the same context and line numbers, even for duplicate lines.
+	for width := 5; width <= 12; width++ {
+		left := []string{"a", "b", "a", "x", "c"}
+		right := append([]string{"b", "a", "b", "y"}, slices.Repeat([]string{"c"}, width-4)...)
+		lines := align(left, right, 2)
+		var a, b []string
+		context := 0
+		for _, line := range lines {
+			if line.Kind == "context" {
+				context++
+			}
+			if line.OriginalLine != 0 {
+				a = append(a, line.Text)
+				if line.OriginalLine != 2+len(a) {
+					t.Fatal("incorrect original line", line)
+				}
+			}
+			if line.CopyLine != 0 {
+				b = append(b, line.Text)
+				if line.CopyLine != 2+len(b) {
+					t.Fatal("incorrect copy line", line)
+				}
+			}
+		}
+		if context != 3 || !slices.Equal(a, left) || !slices.Equal(b, right) {
+			t.Fatalf("width %d: %v", width, lines)
+		}
+	}
+}
+
+func TestIndependentReplacementsDoNotNeedAScoreTable(t *testing.T) {
+	left := slices.Repeat([]string{"context"}, maxLines)
+	right := slices.Clone(left)
+	left[0], left[1], left[maxLines-1] = "one", "two", "three"
+	right[0], right[1], right[maxLines-1] = "하나", "둘", "셋"
+	if table, matches := alignment(left, right); len(table) != 0 || matches != maxLines-3 {
+		t.Errorf("got %d bytes of choices for %d matches", len(table), matches)
+	}
+	parts := hunks(align(left, right, 0))
+	first := []Line{{1, 0, "original", "one"}, {2, 0, "original", "two"}, {0, 1, "copy", "하나"}, {0, 2, "copy", "둘"}}
+	if len(parts) != 2 || len(parts[0]) != 7 || !slices.Equal(parts[0][:4], first) ||
+		len(parts[1]) != 5 || parts[1][4] != (Line{0, maxLines, "copy", "셋"}) {
+		t.Error("lost adjacent edits, context, or line numbers")
+	}
+}
+
+func BenchmarkLongComparison(b *testing.B) {
+	var left, right []string
+	for i := range maxLines {
+		line := fmt.Sprintf("The count %04d", i)
+		left = append(left, line)
+		if i == 0 || i == maxLines-1 {
+			line = fmt.Sprintf("Different %04d", i)
+		}
+		right = append(right, line)
+	}
+	a, z := strings.Join(left, "\n"), strings.Join(right, "\n")
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := compareText(a, z); len(got.Hunks) != 2 {
+			b.Fatal("lost one of the changes")
+		}
+	}
+}
 
 func TestConflictComparisonIdenticalText(t *testing.T) {
 	data := []byte{0xff, 0xfe, 'a', 0, '\r', 0, '\n', 0}
@@ -88,6 +169,7 @@ func TestConflictComparisonHunks(t *testing.T) {
 		{"abcdefgh", "abcdefg", " e f g-h"},
 		{"abcd", "aXYd", " a-b-c+X+Y d"},
 		{"abc", "cab", "+c a b-c"},
+		{"abcd", "badc", "-a b-c+a d+c"},
 
 		{"a123456b", "A123456B", "-a+A 1 2 3 4 5 6-b+B"},
 		{"a1234567b", "A1234567B", "-a+A 1 2 3| 5 6 7-b+B"},

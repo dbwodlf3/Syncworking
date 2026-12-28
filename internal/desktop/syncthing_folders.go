@@ -61,21 +61,25 @@ func prepareIgnores(folder, ignoreTemplate string) error {
 	existing, bom := strings.CutPrefix(string(data), "\uFEFF")
 	template := strings.ReplaceAll(ignoreTemplate, "\r\n", "\n")
 	required, optional, marked := strings.Cut(template, projectRulesMarker+"\n")
-	if _, ok := cutIgnoreRules(existing, required); ok {
-		return nil
-	}
-	if !marked {
-		return errors.New("the ignore template has no place for project rules")
-	}
 	newline := "\n"
 	if first, _, _ := strings.Cut(existing, "\n"); strings.HasSuffix(first, "\r") {
 		newline = "\r\n"
+	}
+	if own, ok := cutIgnoreRules(existing, required); ok {
+		changed := addOutputDefaults(own, optional, newline)
+		if changed == own {
+			return nil
+		}
+		return atomicfile.Exchange(file, folder, data, []byte(strings.TrimSuffix(string(data), own)+changed))
+	}
+	if !marked {
+		return errors.New("the ignore template has no place for project rules")
 	}
 	write := func(managed, own string) error {
 		if bom {
 			managed = "\uFEFF" + managed
 		}
-		return atomicfile.Replace(file, folder, []byte(strings.ReplaceAll(managed, "\n", newline)+own))
+		return atomicfile.Exchange(file, folder, data, []byte(strings.ReplaceAll(managed, "\n", newline)+own))
 	}
 	// Releases up to 1.0.14 had no rule for .mcp.json, up to 1.0.13 they wrote only
 	// the plain rules, and first without the credential block. Everything after
@@ -93,7 +97,7 @@ func prepareIgnores(folder, ignoreTemplate string) error {
 		if strings.HasSuffix(strings.TrimSuffix(existing, own), "\n") {
 			managed += "\n"
 		}
-		return write(managed, own)
+		return write(managed, addOutputDefaults(own, optional, newline))
 	}
 	custom, legacy := legacyProjectRules(existing)
 	if !legacy {
@@ -105,6 +109,33 @@ func prepareIgnores(folder, ignoreTemplate string) error {
 		custom += newline
 	}
 	return write(required+projectRulesMarker+"\n", custom+strings.ReplaceAll(optional, "\n", newline))
+}
+
+// Insert only the output rules in either unedited set of shipped defaults.
+// Project exceptions precede the defaults and retain first-match priority.
+func addOutputDefaults(own, defaults, newline string) string {
+	if !strings.HasPrefix(strings.TrimLeft(own, "\r\n"), projectRulesMarker+newline) {
+		return own
+	}
+	const anchor = "/worklogs\n"
+	before, rest, ok := strings.Cut(defaults, anchor)
+	block, after, found := strings.Cut(rest, "\nlogs\n")
+	if !ok || !found || block == "" {
+		return own
+	}
+	previous := before + anchor + "logs\n" + after
+	// The earlier template predates .vs, office locks and the Unity examples.
+	head, _, _ := strings.Cut(previous, "~$*\n")
+	_, tail, _ := strings.Cut(previous, "// Share the contents")
+	earlier := strings.Replace(head, "\n.vs\n", "\n", 1) + "\n// Share the contents" + tail
+	for _, stock := range []string{previous, earlier} {
+		suffix := strings.ReplaceAll(stock, "\n", newline)
+		if prefix, matches := strings.CutSuffix(own, suffix); matches {
+			updated := strings.Replace(stock, anchor, anchor+block+"\n", 1)
+			return prefix + strings.ReplaceAll(updated, "\n", newline)
+		}
+	}
+	return own
 }
 
 // Match complete managed lines, leaving the original bytes of the user's rules.

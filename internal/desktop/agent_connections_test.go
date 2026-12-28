@@ -578,6 +578,60 @@ func TestClientChecksBecomeRare(t *testing.T) {
 	<-done
 }
 
+func TestClientLoginSkipsSharedProjectMetadata(t *testing.T) {
+	d, m, entry := setUpCodex(t)
+	dir := d.projectManifestDir(entry)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	client := agentworker.Installation{Name: "codex", Path: filepath.Join(dir, "fixture.exe")}
+	putFixture(t, client.Path, "stand-in")
+	m.detect = func(...string) []agentworker.Installation { return []agentworker.Installation{client} }
+	m.login = func(agentworker.Installation, context.Context, string) string {
+		t.Error("checked a login with a client in the synchronized manifest")
+		return "unavailable"
+	}
+	m.scan(t.Context(), time.Now())
+	if state, _ := codexState(t, d, entry); state != "unsafe-program" {
+		t.Fatalf("client status %q", state)
+	}
+}
+
+func TestQueuedReviewRechecksConsentAndLocation(t *testing.T) {
+	d, m, _ := setUpCodex(t)
+	d.lastProjectPath = filepath.Join(t.TempDir(), "last-project.json")
+	dir := t.TempDir()
+	client := agentworker.Installation{Name: "codex", Path: filepath.Join(dir, "fixture.exe")}
+	putFixture(t, client.Path, "stand-in")
+	m.clients = map[string]detectedClient{"codex": {client, "signed-in"}}
+	if err := d.SetModelReview(true); err != nil {
+		t.Fatal(err)
+	}
+	agents := m.reviewers(nil)
+	if len(agents) != 1 {
+		t.Fatal("no reviewer")
+	}
+	// An unencodable packet stops the CLI before it can start a process.
+	check := func(wantPacket bool) {
+		t.Helper()
+		_, err := agents[0].Run(t.Context(), "review", make(chan struct{}))
+		var encoded *json.UnsupportedTypeError
+		if err == nil || errors.As(err, &encoded) != wantPacket {
+			t.Fatalf("expected packet processing %t, got %v", wantPacket, err)
+		}
+	}
+	check(true)
+	if err := d.SetModelReview(false); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := d.SetModelReview(true); err != nil {
+		t.Fatal(err)
+	}
+	saveTestProject(t, d, dir)
+	check(false)
+}
+
 func TestModelReviewSetting(t *testing.T) {
 	d, m, _ := setUpCodex(t)
 	if err := d.SetModelReview(true); err == nil {

@@ -18,7 +18,7 @@ Syncworking skips conflict copies and [reserved names](../internal/projects/priv
 
 ## See what changed in a file
 
-Select a filename and choose a detection time to see that device's edit. Removed lines have a **−** and added lines have a **+**. The comparison uses the saved versions from that scan, even after the working file changes again. Git setup is optional.
+Select a filename and choose a detection time to see that device's edit. If several edits show the same time, the list numbers them from newest to oldest. **#1** is the most recent. Removed lines have a **−** and added lines have a **+**. The comparison uses the saved versions from that scan, even after the working file changes again. Git setup is optional.
 
 While sync runs, each device builds a private baseline for the text files Syncthing indexes. When it detects a local edit, it shares the verified text versions with the approved project devices. A first recorded version opens as a text preview. Later edits show the lines that changed when both versions are available. The project reuses previously saved versions. Recorded text stays in the project history after further edits or removal of the working file. [How long recorded text stays](#how-long-recorded-text-stays) If the activity entry arrives before its text, select **Refresh** after sync catches up.
 
@@ -44,6 +44,14 @@ Some information can remain:
 If two devices edit the same file before exchanging changes, Syncthing keeps one version under the original name and the other beside it as a conflict copy, for example `guide.sync-conflict-20261204-101000-AAAAAAA.md`. The seven characters before the extension are the beginning of a device ID. It belongs to the PC whose version is in the original file. The copy holds what the other PC had saved. Home and the project page show how many files are affected. A file can have up to 100 conflict copies. The next one replaces the oldest on every device. A PC that still runs version 1.0.13 or older allows only 10.
 
 If one device edits a file while another deletes or moves it, the deletion can win. The edited version is then left as a conflict copy without an original. To keep it, rename the copy. If you delete it, it is deleted on every device.
+
+Syncworking checks for existing conflicts when it first sees a shared folder. During sync it groups notifications about conflict copies by directory. Every four seconds it checks the registrations and known copies and reads the affected directories once. Ordinary saves do not trigger a search through the folder tree. A large burst affecting more than 256 directories in one folder triggers a scan of that folder.
+
+To catch missed notifications, Syncworking checks the folder tree again after five to ten minutes, depending on the cost of the scan. A new copy added while sync is stopped may take until that check to appear. These checks update the conflict list. Syncthing watches and transfers saved changes independently.
+
+The local conflict monitor runs even when sync is stopped. It skips private directories, `.godot` and directory trees covered by simple `.stignore` exclusions, including rooted patterns such as `/packages/*/build`. An earlier sharing exception can keep a tree open. When a rule is ambiguous or depends on an include, the monitor favors finding conflicts. Missing or unreadable rules also leave the ordinary search in place. A file pattern alone does not avoid listing its parent.
+
+Existing conflict copies inside a skipped directory remain on disk. The next inventory leaves them out of the conflict list. Review any unresolved copies before excluding a directory. Removing the exclusion lets a later inventory find them again. [Inspect scan costs](agent-api.md#local-scan-statistics)
 
 1. Select **Review conflicts** to see each original file with its conflict copies, when a copy was made and which device’s version became the original at that time.
 2. Use **Open original** or **Open copy** to inspect a version. **Compare** beside a copy shows the time and size of both versions and, for text files, their differences line by line. Lines from the original have a **<** and lines from the copy a **>**.

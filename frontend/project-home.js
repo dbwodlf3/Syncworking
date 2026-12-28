@@ -1,7 +1,7 @@
 import { locale, t, timeAgo, translateError } from './i18n.js';
 import { filterProjects, isSyncing } from './project.js';
 import { el, setLabel, setState, setText, updateRows } from './ui.js';
-import { currentWork } from './work.js';
+import { countWork } from './work.js';
 
 const needs = {
   error: { state: 'error', action: 'openProblem' },
@@ -68,7 +68,7 @@ export function createProjectHome({ openProject, openConflicts, openIssues, star
     if (join || file) return [];
     if (!isSyncing(item)) return [t('folderCount', { count: count(folders.length) })];
     const { work, changes } = now(item.id);
-    const unfinished = currentWork(work).length;
+    const unfinished = countWork(work, 'all') - countWork(work, 'finished');
     const last = !changes?.Indexing && changes?.Changes[0];
     // Any member can write a record without a signature in another one's name.
     const author = last && last.AuthorVerified && { device: last.Device || last.DeviceID.split('-')[0] };
@@ -125,17 +125,18 @@ export function createProjectHome({ openProject, openConflicts, openIssues, star
     return devices.length ? t('homeNearby', { name, devices: devices.join(', ') }) : t('homeNearbyNone', { name });
   }
 
-  return function render({ projects, open, stopped, requests, nowOf, outdated, searching }) {
+  return function render({ projects, open, stopped, requests, nowOf, outdated, searching, trayOnly }) {
     items = projects;
     now = nowOf;
     // One click starts the sync again, on which everything below it depends.
     const rows = [...stopped.length ? [{ id: 'stopped', kind: 'stopped', items: stopped }] : [], ...open];
     const waiting = requests + rows.length;
-    updateRows(el('project-needs'), rows, 'project-need', setupNeed, paintNeed);
     const heading = el('home-title');
     const [state = '', text = ''] = answer(waiting, outdated || searching);
     setState(heading, state, text || t(items.length || outdated ? 'projects' : 'homeStart'));
     heading.classList.toggle('state', Boolean(state));
+    if (trayOnly) return text;
+    updateRows(el('project-needs'), rows, 'project-need', setupNeed, paintNeed);
     el('home-start').hidden = items.length > 0;
     setText(el('home-network'), network());
     setText(el('home-invites'), nearby.receiveHint());

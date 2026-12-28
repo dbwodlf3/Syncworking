@@ -55,14 +55,21 @@ func matchesActivityHash(data []byte, hash string) bool {
 
 func activityVersionName(hash string) string { return "activity-text-" + hash + ".bin" }
 
-// baseline returns the place of this PC's private copy of a file. Versions up to
-// 1.0.13 left the folder ID out of the name, so bring a copy of theirs there first.
 func (s *syncSession) baseline(file ActivityFile) string {
+	name, _ := s.lookupBaseline(file)
+	return name
+}
+
+// Older releases left the folder ID out of the name. Try migrating only
+// when the current copy is absent, never replacing a newer baseline.
+func (s *syncSession) lookupBaseline(file ActivityFile) (string, error) {
 	directory := filepath.Join(filepath.Dir(s.manifestDir), activityBaselines)
 	current := filepath.Join(directory, activityBaselineName(file.FolderID, file.Path))
+	if _, err := os.Lstat(current); !os.IsNotExist(err) {
+		return current, err
+	}
 	earlier := sha256.Sum256([]byte(file.FolderID + "\x00" + file.Path))
-	_ = os.Rename(filepath.Join(directory, hex.EncodeToString(earlier[:])), current)
-	return current
+	return current, os.Rename(filepath.Join(directory, hex.EncodeToString(earlier[:])), current)
 }
 
 // The folder ID comes first so that a folder's copies can be deleted with it.
@@ -166,7 +173,7 @@ func (s *syncSession) captureActivity(file *ActivityFile, modifiedBy string, sca
 	if err != nil || int64(len(data)) != local.Size || !matchesActivityHash(data, after) {
 		return nil // The on-disk file may already be newer than this scan.
 	}
-	if diff.FromBytes(data).Mode != "text" {
+	if !diff.IsText(data) {
 		file.Comparison = "binary"
 		return nil
 	}
@@ -234,10 +241,11 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 	until := time.Now().Add(50 * time.Millisecond)
 	for n := 0; n < 64 && len(s.activitySeedQueue) > 0 && time.Now().Before(until); n++ {
 		item := s.activitySeedQueue[0]
+		s.activitySeedQueue[0] = activitySeedItem{}
 		s.activitySeedQueue = s.activitySeedQueue[1:]
 		if !item.directory {
 			file := ActivityFile{FolderID: item.folder, Path: item.path}
-			if _, err := os.Lstat(s.baseline(file)); os.IsNotExist(err) {
+			if _, err := s.lookupBaseline(file); os.IsNotExist(err) {
 				_ = s.captureActivity(&file, "", 0, false)
 			}
 			continue
@@ -262,6 +270,9 @@ func (s *syncSession) seedActivityBaselines(scanned map[string]bool) {
 				s.activitySeedQueue = append(s.activitySeedQueue, activitySeedItem{item.folder, path.Join(item.path, entry.Name), dir})
 			}
 		}
+	}
+	if len(s.activitySeedQueue) == 0 {
+		s.activitySeedQueue = nil
 	}
 }
 

@@ -47,7 +47,14 @@ func (d Detail) reason() reason {
 }
 
 var (
-	waitingInputs = fixed("waiting.inputs", "Waiting for the exact input files to arrive on the receiving PC.")
+	sessionStarting = fixed("working.agent", "Starting a new agent session on the selected account.")
+	sessionWaiting  = fixed("working.helper", "Waiting for the specialist session.")
+	sessionFailed   = fixed("failed.agent", "The agent session failed or returned no usable result. No automatic retry.")
+	sessionStopped  = fixed("interrupted.agent", "The session was interrupted. Check the partial work before starting a new one.")
+	sessionDisabled = fixed("declined.account", "The account or folder no longer permits this session.")
+	sessionBusy     = fixed("declined.capacity", "The account or host no longer has enough capacity.")
+	sessionTimeout  = fixed("timed-out.agent", "The session reached the receiving PC's time limit.")
+	waitingInputs   = fixed("waiting.inputs", "Waiting for the exact input files to arrive on the receiving PC.")
 
 	checkingInputs   = fixed("working.checking", "Received on the assigned PC. Checking the declared inputs.")
 	preparingProgram = fixed("working.preparing", "Preparing the registered program on the receiving PC.")

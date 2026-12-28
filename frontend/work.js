@@ -79,11 +79,17 @@ export function workPlace(work) {
 }
 
 // What needs somebody at this PC comes first, then what still runs.
-export function sortWork({ tasks, handoffs } = {}) {
-  const rank = ({ attention, open }) => attention ? 0 : open ? 1 : 2;
-  return [...tasks ?? [], ...handoffs ?? []].map((work) => ({ work, state: workState(work) }))
-    .sort((a, b) => rank(a.state) - rank(b.state) || Date.parse(b.work.updated_at) - Date.parse(a.work.updated_at))
-    .map(({ work }) => work);
+export function sortWork({ tasks, handoffs } = {}, currentOnly = false) {
+  const now = Date.now();
+  const rows = [];
+  for (const list of [tasks, handoffs]) {
+    for (const work of list ?? []) {
+      const state = workState(work, now);
+      if (currentOnly && workFilters.finished(state)) continue;
+      rows.push({ work, rank: state.attention ? 0 : state.open ? 1 : 2, updated: Date.parse(work.updated_at) });
+    }
+  }
+  return rows.sort((a, b) => a.rank - b.rank || b.updated - a.updated).map(({ work }) => work);
 }
 
 // Every place that counts or lists work uses these, so that the numbers agree.
@@ -94,15 +100,25 @@ export const workFilters = {
   finished: ({ open, attention }) => !open && !attention,
 };
 
-export function countWork(answer, filter) {
-  return sortWork(answer).filter((work) => workFilters[filter](workState(work))).length;
+// Counts do not depend on the order of the rows. Use one reference time
+// for all entries, including failures that stop needing attention after a day.
+export function countWork({ tasks, handoffs } = {}, filter, now = Date.now(), since = null) {
+  if (filter === 'all' && since === null) return (tasks?.length ?? 0) + (handoffs?.length ?? 0);
+  const matches = workFilters[filter];
+  let total = 0;
+  for (const list of [tasks, handoffs]) {
+    for (const work of list ?? []) {
+      if (matches(workState(work, now)) && (since === null || Date.parse(work.updated_at) > since)) total++;
+    }
+  }
+  return total;
 }
 
 export function currentWork(answer) {
-  return sortWork(answer).filter((work) => !workFilters.finished(workState(work)));
+  return sortWork(answer, true);
 }
 
 // What ended while the person was away for less than a day.
 export function lastFinished(answer, now = Date.now()) {
-  return sortWork(answer).filter((work) => workFilters.finished(workState(work)) && now - Date.parse(work.updated_at) < day).length;
+  return countWork(answer, 'finished', now, now - day);
 }

@@ -4,6 +4,28 @@ title = "Syncworking pull request privacy checks"
 useDefault = true
 
 [[rules]]
+id = "personal-email"
+description = "Email address in a commit, file or pull request"
+regex = '''(?i)[\p{L}\p{N}_.%+-][\p{L}\p{N}_.%+\x27-]*@(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,}'''
+[[rules.allowlists]]
+# Match only the address, so a safe address cannot hide another on the same line.
+regexes = [
+  '''(?i)@users\.noreply\.github\.com$''',
+  '''(?i)^noreply@(?:github|anthropic)\.com$''',
+  '''(?i)@example\.(?:com|net|org)$''',
+  '''(?i)\.(?:test|invalid|example)$''',
+  # systemd units, escaped @AGENTS.md imports and the redirect test fixture.
+  '''^syncworking-agent@[0-9]+\.service$''',
+  '''^(?:n|uFEFF)@AGENTS\.md$''',
+  '''^example@github\.com$''',
+]
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^THIRD_PARTY_NOTICES\.txt$''']
+regexTarget = "line"
+regexes = ['''^\s*Copyright\s[^@\r\n]*<[^<>@\r\n]+@[^<>@\r\n]+>\s*$''']
+
+[[rules]]
 id = "workstation-home-directory"
 description = "Home directory containing a local account name"
 regex = '''(?im)(?:\b[a-z]:[\\/]+(?:users|documents and settings)[\\/]+|(?:^|[\s"'=(:\x60]|file://)/(?:home|users)/)([\p{L}\p{N}_-][\p{L}\p{N}_.-]*)'''

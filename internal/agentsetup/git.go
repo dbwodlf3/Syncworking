@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -28,14 +27,14 @@ func (s *settings) checkGit(ctx context.Context, shares []string, updates ...upd
 	if err != nil {
 		return err
 	}
-	rules := strings.Fields(string(ignore.data))
+	generated := string(ignore.data) == s.ignoreRules()
 	var files []string
 	private := true // As far as the generated ignore file tells without Git.
 	for _, u := range updates {
 		if u.changes() {
 			files = append(files, s.name+"/"+u.file.name)
 			isNew := u.file.info == nil && ignore.info == nil
-			private = private && (isNew || slices.Contains(rules, "/"+u.file.name))
+			private = private && (isNew || generated)
 		}
 	}
 	inside, err := inCheckout(folder)

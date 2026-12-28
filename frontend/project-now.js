@@ -10,7 +10,8 @@ export const recentLimit = 6;
 
 export function createProjectNow({ getProject, getRunning, onChange }) {
   const projects = new Map();
-  const reading = new Set();
+  const reading = new Map();
+  const scheduled = new Set();
   const due = new Map(); // When it is worth asking again.
   let visit = 0;
 
@@ -29,14 +30,14 @@ export function createProjectNow({ getProject, getRunning, onChange }) {
     // the project needs one that says so, and does not wait for it.
     const wanted = at !== null && projects.get(id)?.[name + 'At'] === null;
     if (reading.has(key) || (!wanted && started < (due.get(key) ?? 0))) return;
-    reading.add(key);
     const answer = { [name + 'Failed']: '', [name + 'At']: at };
+    reading.set(key, answer);
     try {
       answer[name] = await ask(projects.get(id)?.[name]);
     } catch (error) {
       answer[name + 'Failed'] = errorText(error); // The last answer stays on the page.
     }
-    if (asked !== visit) return; // It tells how things were before the window was hidden or shown.
+    if (asked !== visit || reading.get(key) !== answer) return;
     const ended = performance.now();
     due.set(key, ended + rest(ended - started, answer[name]));
     reading.delete(key);
@@ -69,16 +70,36 @@ export function createProjectNow({ getProject, getRunning, onChange }) {
     };
   }
 
-  // The work comes first, because it can wait for somebody here. The rest can
-  // take a while in a large project.
-  const loadAllWork = () => Promise.all(getRunning().map(readWork));
+  // Opening the tray can otherwise start a directory read for every project
+  // at once. Give the selected project its own immediate read via ofOpen.
+  async function loadWorkFor(ids) {
+    const asked = visit;
+    const waiting = ids.filter((id) => !scheduled.has(id));
+    for (const id of waiting) scheduled.add(id);
+    const next = waiting.values();
+    async function load() {
+      for (const id of next) {
+        if (asked !== visit) return;
+        if (!scheduled.has(id)) continue;
+        try { await readWork(id); } finally {
+          if (asked === visit) scheduled.delete(id);
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, waiting.length) }, load));
+  }
+  const loadAllWork = () => loadWorkFor(getRunning());
 
   // A project that has just started does not have to wait for its turn.
-  const loadNewWork = () => Promise.all(getRunning().filter((id) => !projects.has(id)).map(readWork));
+  const loadNewWork = () => loadWorkFor(getRunning().filter((id) => !projects.has(id)));
 
-  async function loadAll() {
-    await loadAllWork();
-    for (const id of getRunning()) await Promise.all([readChanges(id), readUnsent(id)]);
+  async function loadAll(work = loadAllWork()) {
+    const asked = visit;
+    await work;
+    for (const id of getRunning()) {
+      if (document.hidden || asked !== visit) return;
+      await Promise.all([readChanges(id), readUnsent(id)]);
+    }
   }
 
   let turn = 0;
@@ -99,7 +120,7 @@ export function createProjectNow({ getProject, getRunning, onChange }) {
       counting = true;
       readUnsent(id).finally(() => { counting = false; });
     }
-    await Promise.all([readWork(id), readChanges(id)]);
+    await Promise.all([!scheduled.has(id) && readWork(id), readChanges(id)]);
   }
 
   return {
@@ -108,12 +129,24 @@ export function createProjectNow({ getProject, getRunning, onChange }) {
     loadChanges: ofOpen(readChanges),
     loadUnsent: ofOpen(readUnsent),
     loadNext, loadAll, loadAllWork, loadNewWork,
+    // An outstanding reply from a disconnected project must not repopulate
+    // the cache, even if the same project is registered again later.
+    retain(ids) {
+      const keep = new Set(ids);
+      for (const map of [projects, scheduled]) {
+        for (const id of map.keys()) if (!keep.has(id)) map.delete(id);
+      }
+      for (const map of [reading, due]) {
+        for (const key of map.keys()) if (!keep.has(key.slice(0, key.indexOf('/')))) map.delete(key);
+      }
+    },
     // Nothing is read for a hidden window, so nothing may claim later that all
     // is exchanged before it was counted again. That something was missing holds
     // until then.
     forget() {
       visit++;
       reading.clear();
+      scheduled.clear();
       due.clear();
       for (const answers of projects.values()) {
         if (!Object.values(answers.unsent ?? {}).some(Boolean)) delete answers.unsent;

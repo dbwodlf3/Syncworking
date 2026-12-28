@@ -11,7 +11,7 @@ func TestReadIntactTreatsUnusableRecordsAsMissing(t *testing.T) {
 	directory := t.TempDir()
 	type record struct{ Name string }
 	for name, contents := range map[string]string{
-		"empty": "", "cut off": `{"Name":"a`, "other type": `{"Name":["a"]}`, "zeros": strings.Repeat("\x00", 512),
+		"empty": "", "null value": " \nnull\t", "cut off": `{"Name":"a`, "other type": `{"Name":["a"]}`, "zeros": strings.Repeat("\x00", 512),
 		"oversized": `{"Name":"` + strings.Repeat("a", MaxRecordBytes) + `"}`,
 	} {
 		path := filepath.Join(directory, name)

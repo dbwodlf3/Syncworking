@@ -78,9 +78,13 @@ export function createProjectForm({ attempt, perform, notice, binary, openResult
     }
     const open = openResult();
     const spaceID = spaceField.value;
+    const submitted = draft;
+    const name = nameField.value;
     const paths = draft.flatMap(({ path }) => path ?? []);
     perform(el('create-project'), async () => {
-      const { Entry } = await call('CreateProjectWithFolders', spaceID, nameField.value.trim(), paths, plannedNames(), binary());
+      const { Entry } = await call('CreateProjectWithFolders', spaceID, name.trim(), paths, plannedNames(), binary());
+      // A slow start may finish after the person has begun a new draft.
+      if (draft !== submitted || nameField.value !== name || spaceField.value !== spaceID) return;
       attempted = false;
       draft = [];
       form.reset();

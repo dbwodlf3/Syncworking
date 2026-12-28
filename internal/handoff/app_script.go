@@ -82,7 +82,7 @@ func (b *appLog) String() string {
 		return strings.TrimSpace(process.ConsoleText(b.data))
 	}
 	_, data, whole := bytes.Cut(b.data, []byte("\n"))
-	if !whole {
+	if !whole || len(bytes.TrimSpace(data)) == 0 {
 		data = b.data
 	}
 	return "[earlier output omitted]\n" + strings.TrimSpace(process.ConsoleText(data))

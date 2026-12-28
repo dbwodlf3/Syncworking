@@ -176,6 +176,11 @@ func TestRegisteredProgramExecution(t *testing.T) {
 			t.Fatal("accepted a mismatched file contract")
 		}
 	}
+	writeInput(t, a, ".stignore", []byte("/handoffs/*/result.txt\n"))
+	if _, err := a.Request(ctx, in); err == nil || !strings.Contains(err.Error(), "result.txt stays on this PC") {
+		t.Fatal("accepted a program result that cannot arrive", err)
+	}
+	writeInput(t, a, ".stignore", []byte("/outputs\n"))
 	job, err := a.Request(ctx, in)
 	if err != nil || !slices.Equal(job.OutputPaths, []string{"handoffs/" + job.ID + "/result.txt"}) {
 		t.Fatal(job, err)

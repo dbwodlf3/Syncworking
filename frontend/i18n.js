@@ -4,6 +4,7 @@ import { appErrors, formattedErrors } from './app-errors.js';
 const languages = ['ko', 'en', 'ja', 'zh-Hans'];
 const preference = 'ui-language';
 let language = systemLanguage();
+const formats = new Map();
 
 try {
   const saved = localStorage.getItem(preference);
@@ -22,13 +23,19 @@ export function locale() {
   return language;
 }
 
+// Reuse the small set of locale formatters while painting lists of files.
+function format(key, create) {
+  if (!formats.has(key)) formats.set(key, create());
+  return formats.get(key);
+}
+
 // Only the versions of one file need seconds to be told apart.
 export function dateFormat(timeStyle = 'short') {
-  return new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle });
+  return format(timeStyle, () => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle }));
 }
 
 export function clock(seconds) {
-  return new Date(seconds * 1000).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' });
+  return format('clock', () => new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' })).format(seconds * 1000);
 }
 
 const midnight = (time) => new Date(time).setHours(0, 0, 0, 0);
@@ -38,9 +45,9 @@ const midnight = (time) => new Date(time).setHours(0, 0, 0, 0);
 // follow the calendar, because "yesterday" does.
 export function timeAgo(value, now = Date.now()) {
   const seconds = Math.round((now - Date.parse(value)) / 1000);
-  if (seconds < -120 || seconds >= 7 * 86400) return new Intl.DateTimeFormat(language, { dateStyle: 'medium' }).format(new Date(value));
+  if (seconds < -120 || seconds >= 7 * 86400) return format('date', () => new Intl.DateTimeFormat(language, { dateStyle: 'medium' })).format(new Date(value));
   if (seconds < 60) return t('justNow');
-  const ago = new Intl.RelativeTimeFormat(language, { numeric: 'auto' });
+  const ago = format('relative', () => new Intl.RelativeTimeFormat(language, { numeric: 'auto' }));
   if (seconds < 3600) return ago.format(-Math.floor(seconds / 60), 'minute');
   if (seconds < 86400) return ago.format(-Math.floor(seconds / 3600), 'hour');
   return ago.format(Math.round((midnight(value) - midnight(now)) / 86400000), 'day');
@@ -49,7 +56,8 @@ export function timeAgo(value, now = Date.now()) {
 export function fileSize(bytes) {
   const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte'];
   const step = Math.min(Math.floor(Math.log2(Math.max(bytes, 1)) / 10), units.length - 1);
-  return new Intl.NumberFormat(language, { style: 'unit', unit: units[step], unitDisplay: 'narrow', maximumFractionDigits: 1 }).format(bytes / 1024 ** step);
+  const unit = units[step];
+  return format(unit, () => new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'narrow', maximumFractionDigits: 1 })).format(bytes / 1024 ** step);
 }
 
 export function t(key, values = {}) {
@@ -65,6 +73,7 @@ export const translates = (key) => Object.hasOwn(messages, key);
 
 export function setLocale(next) {
   if (!languages.includes(next)) return;
+  formats.clear();
   language = next;
   try { localStorage.setItem(preference, language); } catch { /* Keep the selection for this session. */ }
 }

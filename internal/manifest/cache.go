@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -25,17 +24,35 @@ type cachedRecord[T any] struct {
 	value   T
 }
 
+// Forget drops decoded records for a disconnected project, including any
+// notes and checkpoints retained by the cache. Nothing on disk is changed.
+func (c *Cache[T]) Forget(dir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.kept, func(key string, _ map[string]cachedRecord[T]) bool { return filepath.Dir(key) == dir })
+}
+
 // Records returns the records in the order of their IDs and reads only new or
 // changed files. It leaves out those that read reports as missing. An error
 // fails the list. Callers share the values and must not change what they point to.
 func (c *Cache[T]) Records(dir, prefix string, read func(id string) (T, bool, error)) ([]T, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	list, err := ReadListing(dir)
+	if err != nil {
 		return nil, err
 	}
-	key := filepath.Join(dir, prefix)
+	return c.From(list, prefix, read)
+}
+
+// From reuses the directory enumeration of the current request.
+func (c *Cache[T]) From(list *Listing, prefix string, read func(id string) (T, bool, error)) ([]T, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries := list.Records(prefix)
+	key := filepath.Join(list.dir, prefix)
+	if len(entries) == 0 {
+		delete(c.kept, key)
+		return nil, nil
+	}
 	kept := c.kept[key]
 	if kept == nil {
 		kept = make(map[string]cachedRecord[T])
@@ -45,12 +62,9 @@ func (c *Cache[T]) Records(dir, prefix string, read func(id string) (T, bool, er
 		c.kept[key] = kept
 	}
 	present := make(map[string]bool, len(entries))
-	var records []T
+	records := make([]T, 0, len(entries))
 	for _, entry := range entries {
-		id, ok := recordID(entry, prefix)
-		if !ok {
-			continue
-		}
+		id := entry.ID
 		info, err := entry.Info()
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

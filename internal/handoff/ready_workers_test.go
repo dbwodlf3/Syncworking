@@ -125,6 +125,103 @@ func TestReadyOffersRequireCurrentEvidence(t *testing.T) {
 	}
 }
 
+func TestClusterReadinessFollowsDispatch(t *testing.T) {
+	now := time.Now()
+	online := map[string]bool{"peer": true}
+	w := WorkerStatus{Worker: Worker{UpdatedAt: now, Available: true, DeviceID: "peer"}, fresh: true}
+	for _, test := range []struct {
+		want string
+		set  func(*WorkerStatus)
+	}{
+		{"ready", func(*WorkerStatus) {}},
+		{"local", func(v *WorkerStatus) { v.Local = true }},
+		{"unknown", func(v *WorkerStatus) { v.DeviceID = "" }},
+		{"disconnected", func(v *WorkerStatus) { v.DeviceID = "other" }},
+		{"stale", func(v *WorkerStatus) { v.fresh = false }},
+		{"busy", func(v *WorkerStatus) { v.PendingJobs = 1 }},
+		{"busy", func(v *WorkerStatus) { v.ExecutionSlot = "busy" }},
+		{"unavailable", func(v *WorkerStatus) { v.Available = false }},
+		{"unavailable", func(v *WorkerStatus) { v.Service = Verify }},
+	} {
+		v := w
+		test.set(&v)
+		if state := v.Readiness(online); state != test.want || (state == "ready") != (v.fresh && !v.Local && v.ready(v.PendingJobs, online, nil)) {
+			t.Errorf("readiness %q, want %q", state, test.want)
+		}
+	}
+	w.Resources = &hostload.Snapshot{SampledAt: now.Add(-offerLifetime * 2)}
+	if w.CurrentResources() != nil || w.Readiness(nil) != "unknown" {
+		t.Fatal("used an expired reading or an unavailable link")
+	}
+	w.Resources.SampledAt = now
+	if w.CurrentResources() == nil {
+		t.Fatal("offered measurements missing")
+	}
+}
+
+func TestPublicProfileLabels(t *testing.T) {
+	for _, label := range []string{"", "login@example.test", "line\nbreak", "bad/path", "trailing ", strings.Repeat("a", 32), strings.Repeat("글", 33)} {
+		if (AgentProfile{Tool: "Claude", AccountAlias: label}).Valid() {
+			t.Errorf("accepted private or invalid label %q", label)
+		}
+	}
+	for _, profile := range []AgentProfile{{}, {Tool: "Claude Code", AccountAlias: "작업실-2"}, {Tool: "Antigravity", AccountAlias: "studio.a_2"}} {
+		if !profile.Valid() {
+			t.Fatalf("rejected public profile %+v", profile)
+		}
+	}
+}
+
+func TestInteractiveWorkersUseHostResourcesAndSeparateQueues(t *testing.T) {
+	a, b := testPeer(t, "sender"), testPeer(t, "worker")
+	b.LocalDeviceID = func() string { return "studio" }
+	a.ConnectedDevices = func() (map[string]bool, error) { return map[string]bool{"studio": true}, nil }
+	free := uint64(1024)
+	b.LocalResources = func() *hostload.Snapshot {
+		return &hostload.Snapshot{AvailableMemoryMiB: &free, TotalMemoryMiB: 16384, SampledAt: time.Now()}
+	}
+	offer := func(key, alias string) Worker {
+		t.Helper()
+		w, err := b.Advertise(t.Context(), Advertise{WorkerKey: strings.Repeat(key, 32), Agent: "Claude",
+			Profile: AgentProfile{Tool: "Claude", AccountAlias: alias}, Capabilities: "Review", Available: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyRecord(t, b, a, "worker", w.ID)
+		return w
+	}
+	one, two := offer("1", "ui"), offer("2", "docs")
+	in := Request{RequestKey: strings.Repeat("3", 32), WorkerID: one.ID, Agent: "Editor", Title: "Review",
+		Instructions: "Review the changes", Requirements: "Memory", IfReady: true, MinResources: &ResourceMinimums{AvailableMemoryMiB: 4096},
+		OutputPaths: []string{"review.txt"}}
+	if _, err := a.Request(t.Context(), in); err == nil {
+		t.Fatal("accepted a request above the agent's available memory")
+	}
+	free = 8192
+	offer("1", "ui")
+	offer("2", "docs")
+	job, err := a.Request(t.Context(), in)
+	if err != nil || job.WorkerID != one.ID {
+		t.Fatal(job, err)
+	}
+	ready, err := a.ListWorkers(t.Context(), WorkerFilter{MinResources: in.MinResources})
+	if err != nil || len(ready.Workers) != 1 || ready.Workers[0].ID != two.ID {
+		t.Fatal("a pending request blocked another account's inbox", ready, err)
+	}
+	copyRecord(t, a, b, "request", job.ID)
+	if _, err := b.Report(t.Context(), Progress{ID: job.ID, WorkerKey: strings.Repeat("2", 32), Status: "working", Note: "Wrong account"}); err == nil {
+		t.Fatal("another account claimed a request")
+	}
+	if _, err := b.Report(t.Context(), Progress{ID: job.ID, WorkerKey: strings.Repeat("1", 32), Status: "working", Note: "Accepted"}); err != nil {
+		t.Fatal(err)
+	}
+	copyRecord(t, b, a, "report", job.ID)
+	ready, err = a.ListWorkers(t.Context(), WorkerFilter{ReadyRemoteOnly: true})
+	if err != nil || len(ready.Workers) != 0 {
+		t.Fatal("two accounts counted the same PC twice", ready, err)
+	}
+}
+
 func TestDiscoveryWithoutRemoteAI(t *testing.T) {
 	a, b := testPeer(t, "requester"), testPeer(t, "peer")
 	b.LocalDeviceID = func() string { return "peer" }

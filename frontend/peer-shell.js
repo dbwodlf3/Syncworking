@@ -64,6 +64,7 @@ export function createPeerShell({ perform, notice, report }) {
   async function check() {
     const device = target;
     clearTimeout(timer);
+    if (!device || document.hidden) return;
     const latest = ++device.checks;
     let result;
     try {
@@ -72,7 +73,7 @@ export function createPeerShell({ perform, notice, report }) {
       if (device !== target || latest !== device.checks) return;
       if (device.login === 'awaiting_approval') { // The request is still open, and the next check may work.
         device.problem = errorText(error);
-        timer = setTimeout(check, 4000);
+        if (!document.hidden) timer = setTimeout(check, 4000);
       } else {
         device.status = device.login = '';
         report(error);
@@ -87,8 +88,13 @@ export function createPeerShell({ perform, notice, report }) {
     Object.assign(device, answer, { status: result.status, clientMissing: result.client_missing, problem: '' });
     if (!device.edited) fill(portField, result.port);
     render();
-    if (device.login === 'awaiting_approval') timer = setTimeout(check, 4000);
+    if (!document.hidden && device.login === 'awaiting_approval') timer = setTimeout(check, 4000);
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (target?.login === 'awaiting_approval' || target?.status === 'checking') check();
+  });
 
   // Installs a missing SSH client, which can take minutes. Returns whether the
   // person still waits here for what follows.

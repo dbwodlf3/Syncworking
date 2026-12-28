@@ -15,6 +15,8 @@
 | Task | Guide |
 | --- | --- |
 | Inspect a changed file or compare two conflict copies | [File activity and conflicts](file-activity-and-conflicts.md) |
+| See who is working, assign a task or receive work on another account | [Agent cluster and inboxes](agent-handoffs.md#coordinate-multiple-accounts) |
+| Let a lead agent start sessions when useful, set call limits and trace delegated work | [Managed AI sessions](agent-handoffs.md#let-the-lead-start-sessions) |
 | Send one secret, such as an access token, to another Windows PC | [Private LAN transfer](peer-secrets.md) |
 | Receive a teammate’s commits alongside synced edits | [Git on each PC](git.md) |
 | Use the CPU and memory of another Windows PC for builds and tests | [Commands on another PC](peer-commands.md) |

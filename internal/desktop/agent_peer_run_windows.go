@@ -283,11 +283,12 @@ func bestPC(checks []agentapi.PCResources, pcs []projectPC, in agentapi.StartPee
 
 // calledPCs returns the PCs that an agent can mean by a name.
 func calledPCs(pcs []projectPC, name string) (found []projectPC) {
+	isID := deviceIDPattern.MatchString(strings.ToUpper(name))
 	for _, pc := range pcs {
 		if strings.EqualFold(pc.id, name) {
 			return []projectPC{pc}
 		}
-		if strings.EqualFold(pc.name, name) || strings.EqualFold(pc.computer, name) {
+		if !isID && (strings.EqualFold(pc.name, name) || strings.EqualFold(pc.computer, name)) {
 			found = append(found, pc)
 		}
 	}
@@ -346,9 +347,8 @@ func agentWaitTime(seconds *int) (time.Duration, error) {
 	if seconds == nil {
 		return agentWait, nil
 	}
-	limit := time.Duration(*seconds) * time.Second
-	if limit < 0 || limit > maxAgentWait {
+	if *seconds < 0 || *seconds > int(maxAgentWait/time.Second) {
 		return 0, fmt.Errorf("wait_seconds must be 0 to %.0f", maxAgentWait.Seconds())
 	}
-	return limit, nil
+	return time.Duration(*seconds) * time.Second, nil
 }

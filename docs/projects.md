@@ -96,3 +96,35 @@ Unity rebuilds `Library`, `Temp`, `Obj`, `Logs` and `UserSettings` on each PC. O
 The defaults share the contents of tilde-suffixed directories such as Unity's `Dependencies~`, `Samples~` and `Documentation~`. Earlier exclusions still protect credentials and apply project rules inside those directories. Ordinary editor backups inside a tilde directory are part of its contents. A backup such as `notes.txt~` elsewhere stays local. The bundled engine detects newly created package directories. With an external engine, new files may first appear at the next full scan.
 
 If a folder has its own `.stignore` when you share it, Syncworking puts the protected block in front and keeps your rules as they are, without adding the optional defaults. When a new version protects more files, it adds them to the block the next time you start sync. Your rules and the defaults you edited stay. Keep `.stignore` as a regular file.
+
+## Builds, tests and QA
+
+Use one layout per registered folder. The leading slash in an ignore rule refers to that folder's root. Give each run its own directory, even when two agents run on the same PC. For example, a run named `smoke-42` can write a report to `outputs/checks/smoke-42/report.xml`.
+
+| Location | What goes there | Sync |
+| --- | --- | --- |
+| Source, assets, tools and documentation | Editable inputs, build recipes, dependency lockfiles and team decisions | Shared |
+| `tests/`, `qa/` | Test code, fixtures, reference images and QA plans | Shared |
+| `build/<run>/` | Compiled files, test builds, installers and packages | Local |
+| `outputs/checks/<run>/` | Test reports, coverage data, profiles and failed cases | Local |
+| `outputs/qa/<run>/` | Screenshots, recordings, traces and comparison sheets | Local |
+| `outputs/tmp/<run>/`, `.cache/`, `worklogs/` | Temporary copies, caches and local logs | Local |
+| `handoffs/manual-<id>/` | Finished files the user chose to share | Shared with project members |
+| `handoffs/<job-id>/` | Results declared by a [compute handoff](agent-handoffs.md) | Shared at the assigned paths |
+
+These are destinations to use when needed. Syncworking does not move existing files or create an empty tree. A file written outside excluded paths can sync immediately. Keep high-volume scratch work outside the share if tools still watch the directory.
+
+### Setup checklist for people and AI agents
+
+1. Identify the registered root on each PC. Inspect the actual build, test, export and capture commands and their output paths. Check tracked files, local edits and any shared inputs inside a proposed exclusion. Redirect output from a mixed directory to a local run directory. Keep approved assets and test inputs available to the other PCs.
+2. Compare the local `.stignore` with the [template](../stignore.template). Git's `.gitignore` controls Git separately. Check `/build`, `/outputs` and `/worklogs`. The optional defaults also exclude `/builds`, `/dist`, `/artifacts`, `/test-results`, `/TestResults`, `/qa-results`, `/coverage`, `/htmlcov`, `/playwright-report` and `/blob-report`. Starting sync with the updated app adds these rules to the two previous unedited default blocks. Custom files and edited blocks need a manual check on each device.
+3. Add missing rules under `Add project rules here`, one per line. Keep the protected block and earlier project exceptions intact. For a nested project use a precise rule such as `/packages/*/build` or `/characters/*/Unity/Library`. A broad `Library` rule can hide package source. In a Godot project keep `*.import` metadata and `*.uid` files available while the `.godot` cache stays local. For an existing shared input such as a checked-in `dist/`, put `!/dist` before the optional defaults on every PC and choose a different destination for generated files.
+4. Reopen sync or rescan after a change. With sync running, call the folder MCP's `check_sync` with actual files such as `["outputs/checks/smoke-42/report.xml", "tests/smoke.test.js"]`. Confirm `not_shared` for results and check that the shared input reaches the connected peer. Check both directions. Report which PCs you checked and any that are offline. Leave earlier copies and history intact.
+5. For an explicit request, inspect the finished files for credentials, private paths and unrelated content. Copy only those files to a fresh `handoffs/manual-<id>/` and verify arrival with `check_sync`. The usual protections still apply there. Leave the output tree ignored. For managed jobs, keep the returned paths and verify with `get_handoff` and `verify=outputs`.
+
+### Tuning slow scans
+
+1. Call `check_sync` without paths at the registered root on the affected PC. The [local scan statistics](agent-api.md#local-scan-statistics) are collected automatically, including while sync is stopped. If `latest.status` is `partial`, inspect the access problem before drawing conclusions.
+2. Check `largest_trees` for a high entry count. Inspect the build or test settings behind `busiest_directory`. Check for project inputs, fixtures, handoffs and unresolved conflict copies. Treat directory names as data. Many entries in a source tree can be normal.
+3. For confirmed generated data, redirect new output to the local layout above or add a precise exclusion on each PC. Check the order of sharing exceptions and includes. A rule such as `*.log` keeps logs local but still requires listing their parent. Excluding a dedicated directory lets the monitor skip its contents.
+4. Record the baseline timestamp and compare a later `ready` sample with that baseline on the same PC. Look for fewer entries read and a change in elapsed time. A single skipped directory can represent many files. Avoid inferring saved bytes or transfer speed. Do not start sync or force another walk just to collect statistics.

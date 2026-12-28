@@ -1392,6 +1392,9 @@ func TestItemFollowsItsDeletion(t *testing.T) {
 		{"no version here", []string{"AAAAAAA:5"}, nil, false},
 		{"an unknown format there", []string{"AAAAAAA=6"}, []string{"AAAAAAA:5"}, false},
 		{"an unknown format here", []string{"AAAAAAA:6"}, []string{"AAAAAAA=5"}, false},
+		{"overflow there", []string{"AAAAAAA:18446744073709551616"}, []string{"AAAAAAA:5"}, false},
+		{"unknown device with zero counter", []string{"BBBBBBB:1"}, []string{"AAAAAAA:0"}, false},
+		{"missing device name", []string{":6"}, []string{":5"}, false},
 	} {
 		if got := includes(test.version, test.deletion); got != test.want {
 			t.Errorf("%s: %t, want %t", test.what, got, test.want)

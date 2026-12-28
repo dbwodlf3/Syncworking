@@ -17,13 +17,21 @@ import (
 type Catalog struct {
 	directory string
 	folderID  string
-	// Entries can hold the content of the directory. The folders of a project
-	// share it, so a pass over all of them reads it once.
-	Entries []os.DirEntry
+	// One listing for all folders of a project during a single read.
+	Entries *manifest.Listing
 }
 
 func OpenCatalog(directory, folderID string) Catalog {
 	return Catalog{directory: directory, folderID: folderID}
+}
+
+// Use on a copy of the catalog for one read. Sessions must see files that
+// arrive between calls.
+func (s *Catalog) listEntries() (err error) {
+	if s.Entries == nil {
+		s.Entries, err = manifest.ReadListing(s.directory)
+	}
+	return err
 }
 
 // Each file has one writing installation. Requests/replies and worker reports
@@ -73,6 +81,19 @@ func (s *Session) ListWorkers(ctx context.Context, in WorkerFilter) (Workers, er
 // WorkerOffers compares the synced offers to the caller's latest authenticated
 // project connections. The same check is used for discovery and desktop launch.
 func (s Catalog) WorkerOffers(ctx context.Context, in WorkerFilter, connected map[string]bool) (Workers, error) {
+	if err := s.listEntries(); err != nil {
+		return Workers{}, err
+	}
+	jobs, err := s.List(ctx, Filter{})
+	if err != nil {
+		return Workers{}, err
+	}
+	return s.OffersFor(jobs, in, connected)
+}
+
+// OffersFor reuses the jobs just listed for this folder, so a board needs
+// neither a second history scan nor its own estimate of the queue.
+func (s Catalog) OffersFor(jobs List, in WorkerFilter, connected map[string]bool) (Workers, error) {
 	list := Workers{Workers: []WorkerStatus{}}
 	if !in.MinResources.Valid() {
 		return list, invalid("minimum idle CPU must be between 0 and 100 percent")
@@ -82,33 +103,34 @@ func (s Catalog) WorkerOffers(ctx context.Context, in WorkerFilter, connected ma
 	if err != nil {
 		return list, err
 	}
-	pending, err := s.pendingWork(ctx)
+	pending, err := s.pendingFrom(jobs)
 	if err != nil {
 		return list, err
 	}
 	now := time.Now()
-	err = s.eachWorker(func(rec storedRecord[Worker]) {
+	for _, rec := range pending.offers {
 		w := rec.Value
 		if in.NoRemoteAI && w.Service != Verify && !isProgramService(w.Service) && !isAppService(w.Service) {
-			return
+			continue
 		}
-		if !s.fresh(w, now) || (isProgramService(w.Service) && !w.Files.valid()) {
+		fresh := s.fresh(w, now)
+		if !fresh || (isProgramService(w.Service) && !w.Files.valid()) {
 			w.Available = false
 		}
-		status := WorkerStatus{Worker: w, Local: rec.Owner == local, PendingJobs: pending.before(rec)}
+		status := WorkerStatus{Worker: w, Local: rec.Owner == local, PendingJobs: pending.before(rec), fresh: fresh}
 		if !readyOnly || (!status.Local && w.ready(status.PendingJobs, connected, in.MinResources)) {
 			list.Workers = append(list.Workers, status)
 		}
-	})
-	return list, err
+	}
+	return list, nil
 }
 
 func (s Catalog) eachWorker(visit func(storedRecord[Worker])) error {
-	ids, err := manifest.RecordIDs(s.directory, s.prefix("worker"))
-	if err != nil {
+	if err := s.listEntries(); err != nil {
 		return err
 	}
-	for _, id := range ids {
+	for _, entry := range s.Entries.Records(s.prefix("worker")) {
+		id := entry.ID
 		rec, found, err := readRecord[Worker](s, "worker", id)
 		if err != nil {
 			if failure := listReadError(err); failure != nil {
@@ -156,6 +178,10 @@ func (d Detail) effective() Detail {
 func (s Catalog) jobDetail(id string, record storedRecord[Job]) (Detail, error) {
 	var detail Detail
 	j := record.Value
+	if (j.Service == ModelSession) != (j.Session != nil) || (j.Session != nil && (!j.Session.valid() || !j.WorkerProfile.Valid() || j.WorkerProfile.Tool == "" ||
+		len(j.OutputPaths) != 1 || path.Dir(j.OutputPaths[0]) != "handoffs/"+j.ID || !(&ProgramFiles{Outputs: []string{path.Base(j.OutputPaths[0])}}).valid())) {
+		return detail, errors.New("invalid agent session")
+	}
 	if isAppService(j.Service) != (j.App != nil) || (j.App != nil && !s.validAppRequest(record)) {
 		return detail, errors.New("invalid app session signature")
 	}
@@ -209,15 +235,16 @@ func (s Catalog) List(ctx context.Context, in Filter) (List, error) {
 	if in.LocalOnly && (err != nil || local == "") {
 		return list, err
 	}
-	ids, files, err := s.jobs()
-	if err != nil {
+	if err := s.listEntries(); err != nil {
 		return list, err
 	}
+	cache := s.cache()
+	ids, files := s.jobs(cache)
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return list, err
 		}
-		found, err := s.summary(id, files[id])
+		found, err := s.summary(cache, id, files[id])
 		if err != nil {
 			return list, err
 		}
@@ -236,8 +263,7 @@ func (s Catalog) List(ctx context.Context, in Filter) (List, error) {
 }
 
 // summary reads one request for the list, or returns nil for a damaged one.
-func (s Catalog) summary(id string, files jobFiles) (*Summary, error) {
-	cache := s.cache()
+func (s Catalog) summary(cache *folderCache, id string, files jobFiles) (*Summary, error) {
 	if row, ok := cache.finishedRow(id, files); ok {
 		return row, nil
 	}
@@ -349,6 +375,8 @@ func (d Detail) summary() Summary {
 		state = reason{code: d.Report.Code}.state()
 	}
 	return Summary{
+		Session: d.Request.Session,
+		Profile: d.Request.Profile, WorkerProfile: d.Request.WorkerProfile,
 		inputs: d.Request.Inputs, createdAt: d.Request.CreatedAt,
 		ID: d.Request.ID, Title: d.Request.Title, Agent: d.Request.Agent, Device: d.Request.Device, WorkerID: d.Request.WorkerID,
 		WorkerAgent: d.Request.WorkerAgent, WorkerDevice: d.Request.WorkerDevice, OutputPaths: d.Request.OutputPaths,

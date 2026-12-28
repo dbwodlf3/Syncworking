@@ -1,4 +1,5 @@
 import { call, errorText } from './desktop.js';
+import { agentName } from './cluster.js';
 import { dateFormat, locale, t, timeAgo, translateError, translates } from './i18n.js';
 import { overlapText } from './project-members.js';
 import { isStopped, projectName } from './project.js';
@@ -118,7 +119,7 @@ export function createProjectTasks({ perform, notice }) {
     const state = row.querySelector('.task-state');
     state.dataset.state = tone;
     setText(state, t(label));
-    const people = [[work.agent, work.device], [work.worker_agent, work.worker_device]];
+    const people = [[agentName(work.agent, work.profile), work.device], [agentName(work.worker_agent, work.worker_profile), work.worker_device]];
     setText(row.querySelector('.task-owner'), people.map((names) => names.filter(Boolean).join(' · ')).filter(Boolean).join(' → '));
     const time = row.querySelector('time');
     time.dateTime = work.updated_at;

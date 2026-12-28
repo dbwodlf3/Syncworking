@@ -22,7 +22,7 @@ const activityCleanupPause = 10 * time.Minute
 var activityCleanupTime = 200 * time.Millisecond
 
 type activityCleanup struct {
-	folders        int // Number of removed folders so far.
+	folders        []string // The removals this cleanup pass is following.
 	due            time.Time
 	texts, batches []string // What is left of the history to clean up.
 	index          *activityIndex
@@ -44,8 +44,8 @@ func (s *syncSession) cleanActivity(indexes *activityIndexes) error {
 			removed = append(removed, record.RemoveID)
 		}
 	}
-	if len(removed) != s.cleanup.folders || s.cleanup.due.IsZero() {
-		s.cleanup = activityCleanup{folders: len(removed), due: time.Now()}
+	if !slices.Equal(removed, s.cleanup.folders) || s.cleanup.due.IsZero() {
+		s.cleanup = activityCleanup{folders: removed, due: time.Now()}
 	}
 	if time.Now().Before(s.cleanup.due) {
 		return nil
@@ -64,7 +64,7 @@ func (s *syncSession) cleanActivity(indexes *activityIndexes) error {
 		}
 	}
 	if finished {
-		s.cleanup = activityCleanup{folders: len(removed), due: time.Now().Add(activityCleanupPause)}
+		s.cleanup = activityCleanup{folders: removed, due: time.Now().Add(activityCleanupPause)}
 	}
 	return err
 }

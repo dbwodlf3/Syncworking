@@ -28,6 +28,7 @@ var agentErrors = map[string]string{
 	"invalid_workspace_paths":     "Supply paths relative to the working directory, for example docs/guide.md, or . for the whole directory. They have to stay inside the shared folder and take up to 1024 UTF-8 bytes in total.",
 
 	"invalid_task":                 "Supply agent and title as single lines of 1 to 100 characters each. A project-wide report also needs a scope of 1 to 1024 UTF-8 bytes.",
+	"invalid_agent_profile":        "Use a short public tool and account_alias in profile. Never use an email or credential. Omit profile if no alias is configured.",
 	"invalid_task_id":              "Supply the task ID as 32 lowercase hex characters.",
 	"invalid_task_key":             "Supply the private task key as a UUID, 32 lowercase hex characters.",
 	"invalid_task_scope":           "Supply paths, optionally the public task_id of your own task, and a conflict_offset of 0 or more.",
@@ -43,6 +44,7 @@ var agentErrors = map[string]string{
 	"task_store_unavailable":       "Syncworking could not read or write the shared records of this project. Retry shortly.",
 	"invalid_question_body":        "The question or answer does not have the expected fields. Check their names and types.",
 	"inbox_unavailable":            "Syncworking could not read the pending work of this folder. Retry shortly.",
+	"cluster_unavailable":          "Syncworking could not read the task and worker records. Retry shortly.",
 
 	"invalid_handoff_body":      "The arguments do not fit this handoff operation. Check their names, types and sizes.",
 	"handoff_store_unavailable": "Syncworking could not read or write the handoff records of this project. Retry shortly.",

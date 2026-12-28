@@ -56,7 +56,10 @@ func (s *Session) prepareReport(in Progress) (Detail, string, bool, error) {
 	// A new clarification can leave the worker blocked on the same issue.
 	// Acknowledge that reply once, even if the issue text is identical. Another
 	// failed copy of the inputs counts too, because it lengthens the next pause.
-	if old.Status == in.Status && old.Note == in.Note && in.code != storageProblem.code &&
+	// A manual worker repeating the current revision has read the answer.
+	// A retry of an older revision must leave that answer visible.
+	repeatedQuestion := in.Status == "issue" && in.observedReply == nil && in.Revision == old.Revision && d.replied()
+	if old.Status == in.Status && old.Note == in.Note && !repeatedQuestion && in.code != storageProblem.code &&
 		(in.observedReply == nil || (old.ObservedReplyRevision != nil && *old.ObservedReplyRevision >= *in.observedReply)) {
 		return d, owner, true, nil
 	}

@@ -21,6 +21,7 @@ export function createRecentChanges({ showHistory }) {
     project = id;
     listed = [];
     try { seen = JSON.parse(localStorage.getItem('seen-changes/' + id)); } catch { seen = null; }
+    if (!Array.isArray(seen)) seen = null;
   }
 
   document.addEventListener('visibilitychange', () => {

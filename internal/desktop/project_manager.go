@@ -901,12 +901,17 @@ func includes(version, earlier []string) bool {
 	known := make(map[string]uint64)
 	for _, change := range version {
 		device, number, _ := strings.Cut(change, ":")
-		known[device], _ = strconv.ParseUint(number, 10, 64)
+		counter, err := strconv.ParseUint(number, 10, 64)
+		if device == "" || err != nil {
+			return false
+		}
+		known[device] = counter
 	}
 	return len(earlier) != 0 && !slices.ContainsFunc(earlier, func(change string) bool {
 		device, number, _ := strings.Cut(change, ":")
 		last, err := strconv.ParseUint(number, 10, 64)
-		return err != nil || last > known[device]
+		counter, found := known[device]
+		return err != nil || !found || last > counter
 	})
 }
 

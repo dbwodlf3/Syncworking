@@ -19,6 +19,7 @@ type workerOffers struct {
 
 func (c *connection) advertise(ctx context.Context, _ *mcp.CallToolRequest, in handoff.Advertise) (*mcp.CallToolResult, handoff.Worker, error) {
 	in.WorkerKey = normalizedKey(in.WorkerKey)
+	in.Profile = c.publicProfile(in.Profile)
 	c.offers.mu.Lock()
 	defer c.offers.mu.Unlock()
 	worker, err := c.sendOffer(ctx, in)

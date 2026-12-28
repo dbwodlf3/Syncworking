@@ -34,7 +34,7 @@ func readRunDecision(profile, device string) (decision runDecision, decided bool
 		return runDecision{}, false
 	}
 	found, err := manifest.Read(filepath.Join(runDecisions(profile), device+".json"), &decision)
-	if err != nil || !found || decision.PC != thisWindows() {
+	if err != nil || !found || decision.PC == "" || decision.PC != thisWindows() {
 		return runDecision{}, false
 	}
 	return decision, true
@@ -44,10 +44,14 @@ func saveRunDecision(peer secretPeer, device string, allowed bool) error {
 	if !deviceIDPattern.MatchString(device) {
 		return errors.New("invalid device ID")
 	}
+	pc := thisWindows()
+	if pc == "" {
+		return errors.New("cannot identify this Windows installation")
+	}
 	if err := os.MkdirAll(runDecisions(peer.profile), 0700); err != nil {
 		return err
 	}
-	return atomicfile.WriteJSON(filepath.Join(runDecisions(peer.profile), device+".json"), runDecision{allowed, time.Now().UTC(), thisWindows(), peer.nearbyID, peer.name})
+	return atomicfile.WriteJSON(filepath.Join(runDecisions(peer.profile), device+".json"), runDecision{allowed, time.Now().UTC(), pc, peer.nearbyID, peer.name})
 }
 
 // thisWindows identifies the installation, so that nobody can run commands on
@@ -55,12 +59,12 @@ func saveRunDecision(peer secretPeer, device string, allowed bool) error {
 var thisWindows = sync.OnceValue(func() string {
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Cryptography`, registry.QUERY_VALUE|registry.WOW64_64KEY)
 	if err != nil {
-		return "unknown"
+		return ""
 	}
 	defer key.Close()
 	id, _, err := key.GetStringValue("MachineGuid")
-	if err != nil {
-		return "unknown"
+	if err != nil || id == "" {
+		return ""
 	}
 	sum := sha256.Sum256([]byte("Syncworking peer runs\x00" + id))
 	return hex.EncodeToString(sum[:])

@@ -97,6 +97,16 @@ func TestTildeDirectorySync(t *testing.T) {
 	const capitalized = "Secrets/token.txt"
 	write(source, capitalized, "local fixture")
 	ignored = append(ignored, capitalized)
+	// Both PCs generate results locally and only publish selected files.
+	for _, name := range []string{"builds/app.zip", "qa-results/frame.png", "handoffs/run/debug.log"} {
+		write(source, name, "local result")
+		ignored = append(ignored, name)
+	}
+	write(source, "tests/fixtures/dist/app.js", "fixture")
+	write(source, "handoffs/run/frame.png", "selected frame")
+	const report = "test-results/report.xml"
+	write(received, report, "local report")
+	write(received, "handoffs/run/"+report, "selected report")
 	host.engine.ignoreTemplate = ignoreTemplateFor("linux", testIgnoreTemplate(t))
 	guest.engine.ignoreTemplate = testIgnoreTemplate(t)
 	if _, err := host.OpenProject(state.Entry.ID, binary); err != nil {
@@ -107,6 +117,12 @@ func TestTildeDirectorySync(t *testing.T) {
 	}
 	for _, name := range shared {
 		waitFor(received, name, "first version")
+	}
+	waitFor(received, "tests/fixtures/dist/app.js", "fixture")
+	waitFor(received, "handoffs/run/frame.png", "selected frame")
+	waitFor(source, "handoffs/run/"+report, "selected report")
+	if err := guest.engine.active.api(http.MethodGet, fileURL+report, nil, nil); err == nil || !strings.Contains(err.Error(), "Syncthing API 404:") {
+		t.Fatalf("expected the local test report to be absent from the guest index: %v", err)
 	}
 	if err := host.engine.active.api(http.MethodGet, fileURL+"keep.tmp", nil, nil); err != nil {
 		t.Fatalf("project exception was ignored: %v", err)

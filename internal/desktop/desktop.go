@@ -44,6 +44,8 @@ type Desktop struct {
 	agentSetupUnavailable   bool
 	supervisedGuest         *App // The single session owned by the headless Linux supervisor.
 	agentMu                 sync.Mutex
+	coordinationMu          sync.Mutex
+	modelPool               sessionPool
 	taskRecords             manifest.Cache[AgentTask]
 	taskClosureRecords      manifest.Cache[taskClosure]
 	questionRecords         manifest.Cache[storedQuestion]
@@ -243,13 +245,14 @@ func (d *Desktop) CreateProjectWithFolders(spaceID, name string, paths, names []
 	if _, err := locateSyncthing(strings.TrimSpace(binary)); err != nil {
 		return DesktopState{}, err
 	}
-	entry, err := d.registry().PrepareHostProject(spaceID, name, paths, names)
+	var created projects.PendingStorage
+	entry, err := created.PrepareHostProject(d.registry(), spaceID, name, paths, names)
 	if err != nil {
 		return DesktopState{}, err
 	}
 	state, err := d.startNewProject(entry, binary)
 	if err != nil {
-		d.registry().DiscardFolders(entry, entry.Project.Folders[len(paths):])
+		created.Discard(d.registry())
 	}
 	return state, err
 }
@@ -433,6 +436,13 @@ func (d *Desktop) RemoveProject(id string) error {
 	delete(d.failures, id)
 	delete(d.fileConflicts, id)
 	d.mu.Unlock()
+	dir := d.projectManifestDir(entry)
+	d.taskRecords.Forget(dir)
+	d.taskClosureRecords.Forget(dir)
+	d.questionRecords.Forget(dir)
+	d.answerRecords.Forget(dir)
+	handoff.ForgetProject(dir)
+	d.activityIndexes.forget(dir)
 	d.forgetLastProject(id)
 	d.CheckAgentClients() // This also withdraws their settings from the folders right away.
 	// The project is gone. An error names only what remains of its access.

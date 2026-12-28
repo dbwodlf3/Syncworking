@@ -3,7 +3,6 @@ package desktop
 import (
 	"cmp"
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,14 +36,19 @@ func (d *Desktop) ProjectWork(id string, finished int) (ProjectWork, error) {
 	if err != nil {
 		return work, err
 	}
-	if work.Tasks, err = d.projectTasks(entry); err != nil {
+	listing, err := d.listWork(entry)
+	if err != nil {
 		return work, err
 	}
-	if work.Handoffs, err = d.projectHandoffs(entry); err != nil {
+	tasks, err := listing.tasks("", "")
+	if err != nil {
+		return work, err
+	}
+	if work.Handoffs, err = listing.projectHandoffs(); err != nil {
 		return work, err
 	}
 	var ends []time.Time
-	for _, task := range work.Tasks {
+	for _, task := range tasks {
 		if task.finished() {
 			ends = append(ends, task.UpdatedAt)
 		}
@@ -57,29 +61,35 @@ func (d *Desktop) ProjectWork(id string, finished int) (ProjectWork, error) {
 	work.Finished = len(ends)
 	if finished = max(finished, 0); finished < len(ends) {
 		slices.SortFunc(ends, func(a, b time.Time) int { return b.Compare(a) })
-		omitted := ends[finished]
-		// The window tells how many ended while somebody was away for less than a
-		// day, and which requests of this PC failed.
-		if yesterday := time.Now().Add(-24 * time.Hour); omitted.After(yesterday) {
-			omitted = yesterday
+		// Keep the last day and the requested number of newest entries.
+		// Several records can share the cutoff time. Consume only the slots
+		// left for them, in the stable order of the two lists.
+		cutoff, yesterday := ends[finished], time.Now().Add(-24*time.Hour)
+		ties := 0
+		for i := finished - 1; i >= 0 && ends[i].Equal(cutoff); i-- {
+			ties++
 		}
-		work.Tasks = slices.DeleteFunc(work.Tasks, func(t ProjectTask) bool { return t.finished() && !t.UpdatedAt.After(omitted) })
-		work.Handoffs = slices.DeleteFunc(work.Handoffs, func(j handoff.Summary) bool { return finishedHandoff(j) && !j.UpdatedAt.After(omitted) })
+		omit := func(at time.Time) bool {
+			if at.Equal(cutoff) && ties > 0 {
+				ties--
+				return false
+			}
+			return !at.After(cutoff) && !at.After(yesterday)
+		}
+		tasks = slices.DeleteFunc(tasks, func(t AgentTask) bool { return t.finished() && omit(t.UpdatedAt) })
+		work.Handoffs = slices.DeleteFunc(work.Handoffs, func(j handoff.Summary) bool { return finishedHandoff(j) && omit(j.UpdatedAt) })
 	}
-	return work, nil
+	// Only construct reports and join questions for the rows the window requested.
+	work.Tasks, err = listing.projectTasks(tasks)
+	return work, err
 }
 
-func (d *Desktop) projectTasks(entry projects.Entry) ([]ProjectTask, error) {
-	tasks, err := d.readProjectTasks(entry, "", "")
+func (w workListing) projectTasks(tasks []AgentTask) ([]ProjectTask, error) {
+	writer, err := manifest.LocalWriterID(w.dir)
 	if err != nil {
 		return nil, err
 	}
-	dir := d.projectManifestDir(entry)
-	writer, err := manifest.LocalWriterID(dir)
-	if err != nil {
-		return nil, err
-	}
-	asked, err := d.taskQuestions(dir, tasks)
+	asked, err := w.taskQuestions(tasks)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +107,7 @@ func (d *Desktop) projectTasks(entry projects.Entry) ([]ProjectTask, error) {
 		report := task.report(now)
 		report.Overlaps = overlapsWith(task, claims)
 		rows = append(rows, ProjectTask{TaskReport: report, Questions: questions[task.ID],
-			CanComplete: task.Status == "working" && task.Writer == writer, CanClose: canClose(entry, writer, report)})
+			CanComplete: task.Status == "working" && task.Writer == writer, CanClose: canClose(w.entry, writer, report)})
 	}
 	return rows, nil
 }
@@ -140,19 +150,25 @@ func overlapsWith(task AgentTask, claims []taskClaim) []agentapi.ScopeMatch {
 			continue
 		}
 		if paths := intersectPaths(files, other.files); len(paths) > 0 {
-			matches = append(matches, agentapi.ScopeMatch{ID: other.ID, Kind: "task", Title: other.Title, Device: other.Device, Paths: paths})
+			matches = append(matches, agentapi.ScopeMatch{ID: other.ID, Kind: "task", Title: other.Title, Device: other.Device, Paths: paths, InUnsharedWorktree: other.InUnsharedWorktree})
 		}
 	}
 	return matches
 }
 
 func (d *Desktop) projectHandoffs(entry projects.Entry) ([]handoff.Summary, error) {
+	w, err := d.listWork(entry)
+	if err != nil {
+		return nil, err
+	}
+	return w.projectHandoffs()
+}
+
+func (w workListing) projectHandoffs() ([]handoff.Summary, error) {
 	rows := []handoff.Summary{}
-	dir := d.projectManifestDir(entry)
-	records, _ := os.ReadDir(dir)
-	for _, folder := range entry.Project.Folders {
-		catalog := handoff.OpenCatalog(dir, folder.ID)
-		catalog.Entries = records
+	for _, folder := range w.entry.Project.Folders {
+		catalog := handoff.OpenCatalog(w.dir, folder.ID)
+		catalog.Entries = w.files
 		list, err := catalog.List(context.Background(), handoff.Filter{})
 		if err != nil {
 			return nil, err

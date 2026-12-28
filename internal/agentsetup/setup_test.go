@@ -137,6 +137,8 @@ func TestTrackedSettingsStayPrivate(t *testing.T) {
 		{name: "own settings without Git", existing: map[string]string{"config.toml": original}, noGit: true, want: "git-unavailable"},
 		{name: "tracked settings", existing: map[string]string{"config.toml": original}, tracked: true, want: "not-ignored"},
 		{name: "own ignore file", existing: map[string]string{".gitignore": "*\n"}, want: "configured"},
+		{name: "custom rule order", existing: map[string]string{".gitignore": "/.gitignore\n/hooks.json\n/config.toml\n"}, want: "configured"},
+		{name: "commented rules without Git", existing: map[string]string{".gitignore": "# /hooks.json /config.toml\n"}, noGit: true, want: "git-unavailable"},
 		{name: "ignore file without the settings", existing: map[string]string{".gitignore": "/other\n"}, want: "not-ignored"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -181,6 +183,28 @@ func TestTrackedSettingsStayPrivate(t *testing.T) {
 				t.Fatal("left generated files behind", left, err)
 			}
 		})
+	}
+}
+
+func TestDisconnectPreservesCustomizedHookSettings(t *testing.T) {
+	for _, client := range []string{"codex", "claude"} {
+		ep := endpoint(t)
+		generated, err := mergedHooks(nil, nil, ep, none, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, edit := range []struct{ before, after string }{
+			{quoted(hookMessage), quoted("my message")},
+			{quoted(toolMatcher(agentapi.EditTools)), quoted("^Write$")},
+			{quoted(toolMatcher(agentapi.EditTools)), `["Write"]`},
+			{`"type": "command"`, `"timeout": 42, "type": "command"`},
+		} {
+			changed := strings.Replace(string(generated), edit.before, edit.after, 1)
+			left, kept := withoutHooks([]byte(changed), ep, client)
+			if !kept || !bytes.Contains(left, []byte(edit.after)) || bytes.Count(left, []byte("-task-hook")) != 1 {
+				t.Errorf("%s lost the user's change %s or kept unmodified hooks: %s", client, edit.after, left)
+			}
+		}
 	}
 }
 

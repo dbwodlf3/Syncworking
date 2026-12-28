@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"slices"
@@ -44,7 +45,7 @@ func FromBytes(data []byte) Preview {
 	if len(data) > MaxTextBytes {
 		return Preview{Mode: "large"}
 	}
-	text, ok := decodeText(data)
+	text, ok := decodeText(data, true)
 	if !ok {
 		return Preview{Mode: "binary"}
 	}
@@ -61,29 +62,44 @@ func Compare(original, copy Preview) Comparison {
 	return compareText(original.Text, copy.Text)
 }
 
-func decodeText(data []byte) (string, bool) {
+// IsText applies the preview rules without building a second copy of the
+// text. Activity recording only needs to know whether a comparison is possible.
+func IsText(data []byte) bool {
+	if len(data) > MaxTextBytes {
+		return false
+	}
+	_, ok := decodeText(data, false)
+	return ok
+}
+
+func decodeText(data []byte, preview bool) (string, bool) {
 	if len(data) >= 2 {
 		switch string(data[:2]) {
 		case "\xff\xfe":
-			return decodeUTF16(data[2:], binary.LittleEndian)
+			return decodeUTF16(data[2:], binary.LittleEndian, preview)
 		case "\xfe\xff":
-			return decodeUTF16(data[2:], binary.BigEndian)
+			return decodeUTF16(data[2:], binary.BigEndian, preview)
 		}
 	}
-	if !utf8.Valid(data) || slices.Contains(data, 0) {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return "", false
+	}
+	if !preview {
+		return "", true
 	}
 	return strings.TrimPrefix(string(data), "\ufeff"), true
 }
 
 // Decoding an unpaired surrogate as U+FFFD could make two different
 // conflict copies appear identical. Preserve a literal U+FFFD in valid text.
-func decodeUTF16(data []byte, order binary.ByteOrder) (string, bool) {
+func decodeUTF16(data []byte, order binary.ByteOrder, preview bool) (string, bool) {
 	if len(data)%2 != 0 {
 		return "", false
 	}
 	var text strings.Builder
-	text.Grow(len(data))
+	if preview {
+		text.Grow(len(data))
+	}
 	for len(data) > 0 {
 		r := rune(order.Uint16(data))
 		data = data[2:]
@@ -100,7 +116,9 @@ func decodeUTF16(data []byte, order binary.ByteOrder) (string, bool) {
 			}
 			data = data[2:]
 		}
-		text.WriteRune(r)
+		if preview {
+			text.WriteRune(r)
+		}
 	}
 	return text.String(), true
 }
@@ -133,42 +151,114 @@ func compareText(original, copyText string) Comparison {
 	return Comparison{Mode: "diff", Hunks: hunks(lines)}
 }
 
-// align keeps as many lines as possible as context, in the order of both sides.
-func align(left, right []string, start int) []Line {
-	// For each pair of positions, the most lines that the rest of both sides
-	// can have in common.
-	width := len(right) + 1
-	common := make([]uint16, (len(left)+1)*width)
-	for i := len(left) - 1; i >= 0; i-- {
-		for j := len(right) - 1; j >= 0; j-- {
-			if at := i*width + j; left[i] == right[j] {
-				common[at] = common[at+width+1] + 1
-			} else {
-				common[at] = max(common[at+width], common[at+1])
-			}
+// The score of a cell depends only on its right, lower and diagonal
+// neighbors. Keep one row of lengths. The return path only needs two
+// bits per cell: prefer the original, prefer the copy, or decide a tie.
+const (
+	preferOriginal = 1
+	preferCopy     = 2
+)
+
+// Matching equal positions gives a longest common subsequence if neither
+// side of any replacement occurs on the other side. Limit full searches
+// for replacements before falling back to the score table.
+func independentReplacements(left, right []string) (int, bool) {
+	if len(left) != len(right) {
+		return 0, false
+	}
+	changes := 0
+	for i, line := range left {
+		if line == right[i] {
+			continue
+		}
+		changes++
+		if changes > 16 || slices.Contains(right, line) || slices.Contains(left, right[i]) {
+			return 0, false
 		}
 	}
-	// Repeated lines can leave a choice. Then the sides take turns, so that an
-	// edited line stays next to its replacement.
-	var lines, removed, added []Line
-	for i, j := 0, 0; i < len(left) || j < len(right); {
-		at := i*width + j
-		switch {
-		case i < len(left) && j < len(right) && left[i] == right[j]:
-			lines = append(append(lines, removed...), added...)
+	return changes, true
+}
+
+func alignment(left, right []string) (choices []byte, matches int) {
+	if changes, ok := independentReplacements(left, right); ok {
+		return nil, len(left) - changes
+	}
+	// Intern lines once instead of comparing their text in every cell.
+	codes := make(map[string]uint16, len(right))
+	rightIDs := make([]uint16, len(right))
+	for j, line := range right {
+		if codes[line] == 0 {
+			codes[line] = uint16(len(codes) + 1) // At most maxLines + 1.
+		}
+		rightIDs[j] = codes[line]
+	}
+	width := len(right)
+	scores := make([]uint16, width+1)
+	for i := len(left) - 1; i >= 0; i-- {
+		id := codes[left[i]]
+		if choices == nil {
+			if id == 0 {
+				continue // No line in this suffix occurs on the other side.
+			}
+			choices = make([]byte, (len(left)*width+3)/4)
+		}
+		var diagonal uint16
+		for j := width - 1; j >= 0; j-- {
+			down, across := scores[j], scores[j+1]
+			at := i*width + j
+			switch {
+			case id == rightIDs[j]:
+				scores[j] = diagonal + 1
+			case down > across:
+				choices[at/4] |= preferOriginal << (2 * (at % 4))
+			case down < across:
+				scores[j] = across
+				choices[at/4] |= preferCopy << (2 * (at % 4))
+			}
+			diagonal = down
+		}
+	}
+	return choices, int(scores[0])
+}
+
+// align keeps as many lines as possible as context, in the order of both sides.
+func align(left, right []string, start int) []Line {
+	choices, matches := alignment(left, right)
+	lines := make([]Line, 0, len(left)+len(right)-matches)
+	fromLeft, fromRight := 0, 0
+	flush := func(i, j int) {
+		for ; fromLeft < i; fromLeft++ {
+			lines = append(lines, Line{start + fromLeft + 1, 0, "original", left[fromLeft]})
+		}
+		for ; fromRight < j; fromRight++ {
+			lines = append(lines, Line{0, start + fromRight + 1, "copy", right[fromRight]})
+		}
+	}
+	for i, j := 0, 0; matches > 0 && i < len(left) && j < len(right); {
+		if left[i] == right[j] {
+			flush(i, j)
 			lines = append(lines, Line{start + i + 1, start + j + 1, "context", left[i]})
-			removed, added = removed[:0], added[:0]
 			i, j = i+1, j+1
-		case i < len(left) && (j == len(right) || common[at+width] > common[at+1] ||
-			common[at+width] == common[at+1] && len(removed) <= len(added)):
-			removed = append(removed, Line{start + i + 1, 0, "original", left[i]})
+			fromLeft, fromRight = i, j
+			matches--
+			continue
+		}
+		if choices == nil { // An isolated replacement. Flush adjacent edits together.
 			i++
-		default:
-			added = append(added, Line{0, start + j + 1, "copy", right[j]})
+			j++
+			continue
+		}
+		// Alternate sides on ties to keep a replacement beside the removed line.
+		at := i*len(right) + j
+		choice := choices[at/4] >> (2 * (at % 4)) & 3
+		if choice == preferOriginal || choice == 0 && i-fromLeft <= j-fromRight {
+			i++
+		} else {
 			j++
 		}
 	}
-	return append(append(lines, removed...), added...)
+	flush(len(left), len(right))
+	return lines
 }
 
 // hunks leaves out what lies between distant changes. The given lines start

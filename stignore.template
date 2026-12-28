@@ -77,6 +77,20 @@ __pycache__
 /build
 /outputs
 /worklogs
+
+// Generated builds, tests and QA at the shared root. Copy only requested
+// deliverables to handoffs/manual-<id>/ after the run finishes.
+/builds
+/dist
+/artifacts
+/test-results
+/TestResults
+/qa-results
+/coverage
+/htmlcov
+/playwright-report
+/blob-report
+
 logs
 *.log
 *.log.*

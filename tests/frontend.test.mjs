@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import test from 'node:test';
 import { appErrors } from '../frontend/app-errors.js';
-import { setLocale, timeAgo, translateError } from '../frontend/i18n.js';
+import { agentName, clusterRows } from '../frontend/cluster.js';
+import { dateFormat, fileSize, setLocale, timeAgo, translateError } from '../frontend/i18n.js';
 import { createLastRunning } from '../frontend/last-running.js';
 import { messages } from '../frontend/messages.js';
 import { canManage, filterProjects, isSyncing, missingAt, projectItems, projectNeeds } from '../frontend/project.js';
@@ -11,6 +12,54 @@ import { countWork, currentWork, lastFinished, workFilters, workState } from '..
 const frontend = new URL('../frontend/', import.meta.url);
 const internal = new URL('../internal/', import.meta.url);
 const read = (name, folder = frontend) => readFile(new URL(name, folder), 'utf8');
+
+test('the cluster distinguishes worker IDs, PCs and public profiles', () => {
+  const profile = { tool: 'Codex', account_alias: 'blue' };
+  const row = { folder_id: 'src', device_id: 'a', device: 'Studio', agent: 'Codex', profile, readiness: 'ready' };
+  const board = {
+    work: [{ ...row, kind: 'task' }, { kind: 'handoff', worker_profile: profile, action: 'reply_handoff', folder_id: 'docs' }],
+    workers: [
+      { ...row, id: '1' }, { ...row, id: '2', profile: { ...profile, account_alias: 'green' } },
+      { ...row, id: '3', device_id: 'b', readiness: 'stale' }, { ...row, id: '4', device_id: 'b', service: 'review' },
+      { ...row, id: '5', device_id: '', local: true }, { ...row, id: '6', service: 'verify' },
+    ],
+  };
+  assert.equal(agentName('Codex', profile), 'Codex · blue');
+  assert.equal(agentName('UI / Codex', profile), 'Codex · blue · UI');
+  assert.equal(agentName('Old client'), 'Old client');
+  const { devices, options } = clusterRows(board, '', '', 'all');
+  assert.deepEqual(devices.map(device => device.offers.length), [3, 2, 1]);
+  assert.deepEqual(options.ready.map(worker => worker.id), ['1', '2']);
+  assert.equal(clusterRows(board, 'src', 'BLUE codex', 'ready').devices[0].offers.length, 1);
+  assert.equal(clusterRows(board, 'docs', 'blue', 'action').work.length, 1);
+  assert.equal(clusterRows(board, 'src', 'blue', 'action').work.length, 0);
+});
+
+test('a filtered agent keeps its host’s latest resource warning, even from another service', () => {
+  const host = { device: 'Workstation', device_id: 'studio', readiness: 'ready' };
+  const board = { work: [], workers: [
+    { ...host, id: 'reader', agent: 'Reviewer', resources: { sampled_at: '2026-01-01T00:01:00Z', available_memory_mib: 8192 } },
+    { ...host, id: 'service', service: 'verify', resources: { sampled_at: '2026-01-01T00:02:00Z', available_memory_mib: 1024 }, short_of: ['memory'] },
+    { ...host, id: 'older', readiness: 'stale', resources: { sampled_at: '2026-01-01T00:03:00Z' }, short_of: ['cpu'] },
+    { ...host, id: 'other', device_id: 'another', resources: { sampled_at: '2026-01-01T00:04:00Z' }, short_of: ['cpu'] },
+  ] };
+  const { devices } = clusterRows(board, '', 'reviewer', 'ready');
+  assert.equal(devices.length, 1);
+  assert.deepEqual(devices[0].shortOf, ['memory']);
+  assert.equal(devices[0].resources.available_memory_mib, 1024);
+  assert.deepEqual(devices[0].offers.map(o => o.id), ['reader']);
+});
+
+test('session branches keep their origin across filtering and incomplete sync', () => {
+  const session = { root_id: 'root', root_title: 'Campaign', parent_id: 'parent', depth: 2 };
+  const board = { work: [], workers: [], sessions: [{ id: 'kid', title: 'Review', session, folder_id: 'a' }] };
+  const view = (folder, query) => clusterRows(board, folder, query, 'tree').work;
+  assert.deepEqual(view('', '').map(row => row.id), ['root', 'kid']);
+  assert.ok(view('a', 'Review')[1].missing);
+  assert.deepEqual(view('b', ''), []);
+  board.sessions.push({ id: 'parent', folder_id: 'a', session: { ...session, parent_id: 'root', depth: 1 } });
+  assert.deepEqual(view('a', 'review').map(row => row.depth), [0, 1, 2]);
+});
 
 const catalog = {
   Spaces: [{ ID: 'one', Name: 'Design' }, { ID: 'two', Name: 'Studio' }],
@@ -142,8 +191,10 @@ test('projects that ran when the app ended are offered again', t => {
   start({ ...all, a: 'current' });
   assert.deepEqual(start().offered(all), ['a', 'b']);
   // A damaged entry in the storage is no reason to show nothing.
-  stored = '{';
-  assert.deepEqual(start().offered(all), []);
+  for (const damaged of ['{', '{}', '"abc"', 'true']) {
+    stored = damaged;
+    assert.deepEqual(start().offered(all), []);
+  }
 });
 
 test('work needs attention where somebody can do something about it', () => {
@@ -245,6 +296,17 @@ test('times read as how long ago something happened', t => {
   // Neither an old time nor one from a clock that is far ahead is "ago".
   for (const time of [[16, 9], [24, 9, 30]]) assert.match(at(...time), /2026/);
   assert.equal(at(24, 9, 1), 'just now');
+});
+
+test('cached formats follow the selected language and time precision', () => {
+  for (const language of ['ko', 'en', 'ja', 'zh-Hans', 'ko']) {
+    setLocale(language);
+    assert.equal(dateFormat().resolvedOptions().locale, new Intl.DateTimeFormat(language).resolvedOptions().locale);
+    assert.equal(dateFormat().resolvedOptions().timeStyle, 'short');
+    assert.equal(dateFormat('medium').resolvedOptions().timeStyle, 'medium');
+    const size = new Intl.NumberFormat(language, { style: 'unit', unit: 'kilobyte', unitDisplay: 'narrow', maximumFractionDigits: 1 });
+    assert.equal(fileSize(1536), size.format(1.5));
+  }
 });
 
 test('all interface messages have four translations and matching placeholders', () => {

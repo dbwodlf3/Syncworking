@@ -30,6 +30,7 @@ type agentDeviceChange struct {
 type activityPage struct {
 	days, offset, limit int
 	history             *fileHistoryTarget
+	rowsOnly            bool // The window does not need the API pagination total.
 }
 
 func readActivityPage(w http.ResponseWriter, r *http.Request) (activityPage, bool) {

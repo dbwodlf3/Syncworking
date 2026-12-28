@@ -1,4 +1,4 @@
-// Package agentworker runs short, read-only reviews with locally installed agents.
+// Package agentworker runs reviews and bounded text sessions with local CLIs.
 package agentworker
 
 import (
@@ -67,18 +67,8 @@ func runCLI(ctx context.Context, name, executable, instruction string, packet an
 	}
 	defer os.RemoveAll(dir)
 	result := filepath.Join(dir, "answer.txt")
-	var args []string
-	switch name {
-	case "codex":
-		args = []string{"exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only",
-			"-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0",
-			"--disable", "shell_tool", "--disable", "unified_exec", "--disable", "hooks", "--disable", "apps", "--disable", "plugins",
-			"--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "view_image", "--disable", "image_generation", "--disable", "goals",
-			"--output-last-message", result, "-"}
-	case "claude":
-		args = []string{"-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-			"--disallowedTools", "mcp__*", "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--disable-slash-commands", "--no-session-persistence", "--max-turns", "1"}
-	default:
+	args := isolatedArgs(name, result)
+	if name != "codex" && name != "claude" {
 		return "", errors.New("unknown local review agent")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)

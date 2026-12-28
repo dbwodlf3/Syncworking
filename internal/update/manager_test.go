@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -29,6 +30,7 @@ func (h *testHost) Quit()                  { h.quit = true }
 
 // releaseServer stands in for GitHub and offers at most one release.
 type releaseServer struct {
+	mu                 sync.Mutex
 	tag                string // Empty while there is no release.
 	image              []byte // What the release announces.
 	served             []byte // What the download delivers, if not the image.
@@ -37,6 +39,8 @@ type releaseServer struct {
 }
 
 func (s *releaseServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	answer := func(code int, body io.Reader) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Body: io.NopCloser(body)}, nil
 	}
@@ -223,7 +227,12 @@ func TestDeferredUpdateCache(t *testing.T) {
 
 func TestPreparedUpdateFollowsTheLatestRelease(t *testing.T) {
 	server := &releaseServer{tag: "v1.2.3", image: []byte("faulty build")}
-	m := testManager(t, &testHost{}, server, "", nil)
+	var m *Manager
+	m = testManager(t, &testHost{}, server, "", func() {
+		if info := m.Info(); info.State == Ready && info.Percent != 100 {
+			t.Errorf("a previous download made a new release look ready: %+v", info)
+		}
+	})
 	prepare := func(want string, downloads int32) {
 		t.Helper()
 		if version, err := m.Prepare(); err != nil || version != want || server.downloads.Load() != downloads {
@@ -245,6 +254,23 @@ func TestPreparedUpdateFollowsTheLatestRelease(t *testing.T) {
 	}
 	if err := m.Restart("v1.2.4", func() error { return nil }); !errors.Is(err, ErrNotReady) {
 		t.Fatal("installed a withdrawn release", err)
+	}
+}
+
+func TestCheckLeavesRestartingUpdateAlone(t *testing.T) {
+	server := &releaseServer{tag: "v1.2.3", image: []byte("first build")}
+	m := testManager(t, &testHost{}, server, "", nil)
+	if _, err := m.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	path := m.engine.DownloadedPath()
+	if err := m.prepareRestart(server.tag, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { m.restarting = false }() // No helper owns the file in this test.
+	server.tag = "v1.2.4"
+	if _, err := m.Prepare(); !errors.Is(err, ErrNotReady) || m.engine.DownloadedPath() != path || server.lookups.Load() != 1 {
+		t.Fatal("replaced an update during restart", err)
 	}
 }
 
@@ -277,9 +303,33 @@ func TestReclaimAfterFailedInstallation(t *testing.T) {
 	}
 }
 
+func TestReclaimKeepsUnrelatedFiles(t *testing.T) {
+	dir := t.TempDir()
+	keep := []string{
+		"Syncworking.exe.old.notes", "wails-update-22/Syncworking-notes.txt",
+		"wails-update-notes/.artifact", "wails-update-22/Syncworking-v1.0.0-backup.exe",
+	}
+	for _, name := range keep {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reclaim(filepath.Join(dir, "Syncworking.exe"), filepath.Join(dir, "Syncworking.pending-update"))
+	for _, name := range keep {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != name {
+			t.Errorf("changed unrelated file %q: %v", name, err)
+		}
+	}
+}
+
 // monitorTest runs Monitor on a fake clock. The plan can change while it waits.
 type monitorTest struct {
 	*Manager
+	stateMu   sync.Mutex
 	automatic bool
 	waiting   string
 	planned   string // The version that was last asked about.
@@ -290,9 +340,13 @@ type monitorTest struct {
 func startMonitor(t *testing.T, server *releaseServer) *monitorTest {
 	m := &monitorTest{Manager: testManager(t, &testHost{}, server, "", nil), automatic: true}
 	go m.Monitor(func(version string) (bool, string) {
+		m.stateMu.Lock()
+		defer m.stateMu.Unlock()
 		m.planned = version
 		return m.automatic, m.waiting
 	}, func(string) error {
+		m.stateMu.Lock()
+		defer m.stateMu.Unlock()
 		m.restarts = append(m.restarts, time.Now())
 		return m.refuse
 	})
@@ -300,10 +354,24 @@ func startMonitor(t *testing.T, server *releaseServer) *monitorTest {
 	return m
 }
 
-func (m *monitorTest) after(d time.Duration) Info {
+func (m *monitorTest) setPlan(automatic bool, waiting string, refuse error) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	m.automatic, m.waiting, m.refuse = automatic, waiting, refuse
+}
+
+type monitorSnapshot struct {
+	Info
+	planned  string
+	restarts []time.Time
+}
+
+func (m *monitorTest) after(d time.Duration) monitorSnapshot {
 	time.Sleep(d)
 	synctest.Wait()
-	return m.Info()
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return monitorSnapshot{m.Info(), m.planned, slices.Clone(m.restarts)}
 }
 
 func TestMonitorAnnouncesEachRestartInFull(t *testing.T) {
@@ -317,36 +385,36 @@ func TestMonitorAnnouncesEachRestartInFull(t *testing.T) {
 		}
 		// Postponing during the notice withdraws it at once.
 		m.after(graceInterval / 2)
-		m.automatic = false
+		m.setPlan(false, "", nil)
 		m.Reconsider()
 		if info := m.Info(); info.RestartAt != 0 {
 			t.Fatalf("postponed restart still announced: %+v", info)
 		}
-		if info := m.after(6 * time.Hour); info.RestartAt != 0 || len(m.restarts) != 0 {
+		if info := m.after(6 * time.Hour); info.RestartAt != 0 || len(info.restarts) != 0 {
 			t.Fatalf("restarted while postponed: %+v", info)
 		}
-		m.automatic = true
-		if info := m.after(graceInterval); !announced(info) || len(m.restarts) != 0 {
+		m.setPlan(true, "", nil)
+		if info := m.after(graceInterval); !announced(info.Info) || len(info.restarts) != 0 {
 			t.Fatalf("restart after a postponement was not announced: %+v", info)
 		}
 		// Something that starts during the notice holds the restart back.
-		m.waiting = "work"
-		if info := m.after(graceInterval); info.RestartAt != 0 || info.Waiting != "work" || len(m.restarts) != 0 {
+		m.setPlan(true, "work", nil)
+		if info := m.after(graceInterval); info.RestartAt != 0 || info.Waiting != "work" || len(info.restarts) != 0 {
 			t.Fatalf("restarted during work: %+v", info)
 		}
-		m.waiting = ""
-		if info := m.after(graceInterval); !announced(info) {
+		m.setPlan(true, "", nil)
+		if info := m.after(graceInterval); !announced(info.Info) {
 			t.Fatalf("no new announcement: %+v", info)
 		}
 		// A PC that slept through the notice gives another one.
 		m.set(func() { m.info.RestartAt -= int64(time.Hour / time.Second) })
-		if info := m.after(graceInterval); !announced(info) || len(m.restarts) != 0 {
+		if info := m.after(graceInterval); !announced(info.Info) || len(info.restarts) != 0 {
 			t.Fatalf("no new announcement after sleeping: %+v", info)
 		}
 		at := m.Info().RestartAt
-		m.after(graceInterval)
-		if len(m.restarts) != 1 || m.restarts[0].Unix() != at {
-			t.Fatalf("restarted at %v, announced for %d", m.restarts, at)
+		restarts := m.after(graceInterval).restarts
+		if len(restarts) != 1 || restarts[0].Unix() != at {
+			t.Fatalf("restarted at %v, announced for %d", restarts, at)
 		}
 	})
 }
@@ -354,12 +422,12 @@ func TestMonitorAnnouncesEachRestartInFull(t *testing.T) {
 func TestMonitorAnnouncesAgainAfterAFailedRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := startMonitor(t, &releaseServer{tag: "v1.2.3", image: []byte("update")})
-		m.refuse = errHelper
-		if info := m.after(graceInterval); info.RestartAt != 0 || len(m.restarts) != 1 || m.planned != "" {
-			t.Fatalf("after a failed restart: %+v, %d attempts, still waiting for %q", info, len(m.restarts), m.planned)
+		m.setPlan(true, "", errHelper)
+		if info := m.after(graceInterval); info.RestartAt != 0 || len(info.restarts) != 1 || info.planned != "" {
+			t.Fatalf("after a failed restart: %+v", info)
 		}
-		if info := m.after(retryInterval); info.RestartAt != time.Now().Add(graceInterval).Unix() || len(m.restarts) != 1 {
-			t.Fatalf("retried without notice: %+v, %d attempts", info, len(m.restarts))
+		if info := m.after(retryInterval); info.RestartAt != time.Now().Add(graceInterval).Unix() || len(info.restarts) != 1 {
+			t.Fatalf("retried without notice: %+v", info)
 		}
 	})
 }
@@ -368,11 +436,14 @@ func TestMonitorChecksForWithdrawnReleaseBeforeRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := &releaseServer{tag: "v1.2.3", image: []byte("update")}
 		m := startMonitor(t, server)
-		m.waiting = "viewer"
+		m.setPlan(true, "viewer", nil)
 		m.after(time.Hour)
-		server.tag, m.waiting = "", ""
-		if info := m.after(2 * graceInterval); info.State != Idle || info.RestartAt != 0 || len(m.restarts) != 0 || m.planned != "" {
-			t.Fatalf("still installs the withdrawn release %q: %+v", m.planned, info)
+		server.mu.Lock()
+		server.tag = ""
+		server.mu.Unlock()
+		m.setPlan(true, "", nil)
+		if info := m.after(2 * graceInterval); info.State != Idle || info.RestartAt != 0 || len(info.restarts) != 0 || info.planned != "" {
+			t.Fatalf("still installs the withdrawn release: %+v", info)
 		}
 	})
 }
@@ -392,7 +463,9 @@ func TestMonitorRetriesLessAndLess(t *testing.T) {
 			m.after(time.Second)
 			wait = min(2*wait, checkInterval)
 		}
+		server.mu.Lock()
 		server.offline = false
+		server.mu.Unlock()
 		if info := m.after(checkInterval); info.State != Ready || server.downloads.Load() != 1 {
 			t.Fatalf("did not resume after reconnecting: %+v", info)
 		}

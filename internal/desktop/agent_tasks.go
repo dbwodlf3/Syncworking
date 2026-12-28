@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
@@ -31,6 +32,8 @@ type taskUpdate struct {
 type AgentTask struct {
 	taskStart
 	taskUpdate
+	Solo             bool                  `json:"solo,omitempty"`
+	Profile          handoff.AgentProfile  `json:"profile,omitzero"`
 	ID               string                `json:"id"`
 	ProjectID        string                `json:"shared_project_id"`
 	FolderID         string                `json:"folder_id,omitempty"`
@@ -51,6 +54,7 @@ type AgentTask struct {
 
 type TaskReport struct {
 	AgentTask
+	Delegation        *agentapi.SessionPolicy  `json:"delegation,omitempty"`
 	NeedsConfirmation bool                     `json:"needs_confirmation,omitempty"`
 	Overlaps          []agentapi.ScopeMatch    `json:"overlaps,omitzero"`
 	FileConflicts     *agentapi.ScopeConflicts `json:"file_conflicts,omitempty"`
@@ -126,8 +130,10 @@ func (s taskStart) valid() bool {
 
 type taskAssignment struct {
 	taskStart
-	FolderID    string `json:"folder_id,omitempty"`
-	Provisional bool   `json:"provisional,omitempty"`
+	Solo        bool                 `json:"solo,omitempty"`
+	Profile     handoff.AgentProfile `json:"profile,omitzero"`
+	FolderID    string               `json:"folder_id,omitempty"`
+	Provisional bool                 `json:"provisional,omitempty"`
 	worktree    bool
 }
 
@@ -150,10 +156,12 @@ func readTaskAssignment(w http.ResponseWriter, r *http.Request, entry projects.E
 		}
 	} else {
 		var input struct {
-			Agent       string   `json:"agent"`
-			Title       string   `json:"title"`
-			Paths       []string `json:"paths"`
-			Provisional bool     `json:"provisional,omitempty"`
+			Solo        bool                 `json:"solo,omitempty"`
+			Profile     handoff.AgentProfile `json:"profile,omitzero"`
+			Agent       string               `json:"agent"`
+			Title       string               `json:"title"`
+			Paths       []string             `json:"paths"`
+			Provisional bool                 `json:"provisional,omitempty"`
 		}
 		if !decodeAgentBody(w, r, manifest.MaxRecordBytes, &input) {
 			writeAgentError(w, http.StatusBadRequest, "invalid_task")
@@ -165,8 +173,14 @@ func readTaskAssignment(w http.ResponseWriter, r *http.Request, entry projects.E
 			return taskAssignment{}, false
 		}
 		assignment.taskStart = taskStart{Agent: input.Agent, Title: input.Title, Scope: scope}
+		assignment.Profile = input.Profile
+		assignment.Solo = input.Solo
 		assignment.FolderID = workspace.folder.ID
 		assignment.Provisional, assignment.worktree = input.Provisional, worktree
+	}
+	if !assignment.Profile.Valid() {
+		writeAgentError(w, http.StatusBadRequest, "invalid_agent_profile")
+		return taskAssignment{}, false
 	}
 	if !assignment.valid() || (assignment.Provisional && workspace == nil) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_task")
@@ -226,7 +240,12 @@ func (d *Desktop) agentTasks(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "invalid_status")
 		return
 	}
-	tasks, err := d.readProjectTasks(entry, status, r.PathValue("folder"))
+	work, err := d.listWork(entry)
+	if err != nil {
+		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
+		return
+	}
+	tasks, err := work.tasks(status, r.PathValue("folder"))
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")
 		return
@@ -305,18 +324,36 @@ func (d *Desktop) CompleteProjectTask(projectID, taskID string, revision uint64,
 	return task, manifest.Write(filepath.Join(dir, "task-"+task.ID+".json"), task)
 }
 
-func (d *Desktop) readProjectTasks(entry projects.Entry, status, folderID string) ([]AgentTask, error) {
+// A work listing lives for one API request or receiver pass. It shares only
+// directory entries. Changes to tasks and permissions still reread their files.
+type workListing struct {
+	desktop *Desktop
+	entry   projects.Entry
+	dir     string
+	files   *manifest.Listing
+}
+
+func (d *Desktop) listWork(entry projects.Entry) (workListing, error) {
 	dir := d.projectManifestDir(entry)
-	records, err := d.taskRecords.Records(dir, "task-", func(id string) (AgentTask, bool, error) { return readAgentTask(dir, entry.Project.ID, id) })
+	files, err := manifest.ReadListing(dir)
+	return workListing{d, entry, dir, files}, err
+}
+
+func (w workListing) tasks(status, folderID string) ([]AgentTask, error) {
+	records, err := w.desktop.taskRecords.From(w.files, "task-", func(id string) (AgentTask, bool, error) {
+		return readAgentTask(w.dir, w.entry.Project.ID, id)
+	})
 	if err != nil {
 		return nil, err
 	}
-	closures, err := d.taskClosures(dir)
+	closures, err := w.taskClosures()
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	tasks := make([]AgentTask, 0, len(records))
+	// The cache returns a fresh slice. Compact it in place instead of copying
+	// the entire task history a second time.
+	tasks := records[:0]
 	for _, task := range records {
 		task = closures[task.ID].apply(task, now)
 		if (status == "" || status == task.Status) && (folderID == "" || task.FolderID == folderID) {
@@ -377,6 +414,15 @@ func (d *Desktop) agentWriteTask(w http.ResponseWriter, r *http.Request) {
 	task, status, code := d.changeTask(entry, workspace, id, start, update)
 	switch code {
 	case "":
+		if workspace != nil && start.Solo && task.Solo && !task.finished() {
+			d.coordinationMu.Lock()
+			err := stopChildren(r.Context(), d.handoffSession(workspace), task.ID)
+			d.coordinationMu.Unlock()
+			if err != nil {
+				writeAgentError(w, http.StatusInternalServerError, "cluster_unavailable")
+				return
+			}
+		}
 		d.writeTaskResult(w, r, status, workspace, task)
 	case "task_not_found":
 		d.writeMissingTask(w, r, entry)
@@ -411,11 +457,15 @@ func (d *Desktop) changeTask(entry projects.Entry, ws *taskWorkspace, id string,
 	}
 	now := time.Now().UTC()
 	status := http.StatusOK
-	same := !task.Provisional && task.taskStart == start.taskStart && task.InUnsharedWorktree == start.worktree
+	if start.Profile == (handoff.AgentProfile{}) {
+		start.Profile = task.Profile // A retry from an older client keeps the public identity.
+	}
+	start.Solo = start.Solo || task.Solo
+	same := !task.Provisional && task.taskStart == start.taskStart && task.Profile == start.Profile && task.Solo == start.Solo && task.InUnsharedWorktree == start.worktree
 	switch {
 	case !found:
 		task = AgentTask{taskStart: start.taskStart, ID: id, ProjectID: entry.Project.ID, FolderID: start.FolderID, PrivateEdit: ws != nil, Provisional: start.Provisional, InUnsharedWorktree: start.worktree,
-			Writer: writer, CreatedAt: now, UpdatedAt: now, taskUpdate: taskUpdate{Status: "working", Revision: 1}}
+			Profile: start.Profile, Solo: start.Solo, Writer: writer, CreatedAt: now, UpdatedAt: now, taskUpdate: taskUpdate{Status: "working", Revision: 1}}
 		status = http.StatusCreated
 	case starting && (start.Provisional || (same && !task.report(now).NeedsConfirmation)):
 		return task, status, "" // A repeated request.
@@ -423,6 +473,8 @@ func (d *Desktop) changeTask(entry projects.Entry, ws *taskWorkspace, id string,
 		return task, http.StatusConflict, "task_id_in_use"
 	case starting: // Its owner resumes it, names a placeholder or changes the title and paths.
 		task.taskStart, task.InUnsharedWorktree, task.Provisional, task.UpdatedAt = start.taskStart, start.worktree, false, now
+		task.Profile = start.Profile
+		task.Solo = start.Solo
 		task.AwaitingReport, task.TurnEndedAt, task.CompletionReview = false, nil, nil
 		task.Revision++
 	case update.Status == "":

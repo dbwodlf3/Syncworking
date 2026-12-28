@@ -4,6 +4,14 @@
 
 Syncworking shares saved edits and keeps `.git` local to each PC. A folder received through sync can be edited as it stands. When a task needs Git history, use this PC's checkout of the team repository or clone the agreed remote outside the shared folder. Check the branch and working tree before pulling into files that peers can also edit. [Git workflow](docs/git.md)
 
+## Local builds and checks
+
+Keep generated files on the PC running the job. Before building or capturing QA, check this checkout's `.stignore` and [folder setup](docs/projects.md#builds-tests-and-qa). Use `build/<run>/`, `outputs/checks/<run>/` or `outputs/qa/<run>/`. The packaging commands also write `/bin`, `/dist`, `/syncthing` and `/internal/desktop/engine-bundle.zip`. Exclude those exact paths on each PC. Keep source assets, test fixtures, documentation and committed resources shared.
+
+Use `check_sync` to verify local outputs and shared inputs. Only copy finished files to `handoffs/manual-<id>/` when explicitly requested. Preserve declared paths for managed jobs and report which devices you verified.
+
+For scan costs, call `check_sync` without paths at the registered root. Read the [cached local statistics](docs/agent-api.md#local-scan-statistics) before changing exclusions. Identify the tool writing the files, preserve shared inputs and compare two complete scheduled scans on the same PC. Leave stopped projects stopped.
+
 ## Before every commit
 
 Run the [tests](docs/build-and-release.md#tests) that cover the change. Some need another program on this PC and skip themselves without it.

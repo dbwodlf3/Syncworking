@@ -1,16 +1,12 @@
 package handoff
 
 import (
-	"errors"
 	"io/fs"
 	"maps"
-	"os"
+	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-
-	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 // folderCache keeps what this process read from one folder's records. Finished
@@ -53,8 +49,23 @@ type sighting struct {
 
 var folderCaches sync.Map
 
+// ForgetProject releases the cached reports of every folder in this
+// manifest, including folders removed before the project was disconnected.
+func ForgetProject(directory string) {
+	folderCaches.Range(func(key, _ any) bool {
+		if filepath.Dir(key.(string)) == directory {
+			folderCaches.Delete(key)
+		}
+		return true
+	})
+}
+
 func (s Catalog) cache() *folderCache {
-	c, _ := folderCaches.LoadOrStore(s.path("", ""), &folderCache{offers: map[string]sighting{}, finished: map[string]finishedJob{}, compared: map[string]comparison{}})
+	key := s.path("", "")
+	if c, ok := folderCaches.Load(key); ok {
+		return c.(*folderCache)
+	}
+	c, _ := folderCaches.LoadOrStore(key, &folderCache{offers: map[string]sighting{}, finished: map[string]finishedJob{}, compared: map[string]comparison{}})
 	return c.(*folderCache)
 }
 
@@ -64,51 +75,35 @@ func versionOf(info fs.FileInfo) fileVersion {
 
 // jobs lists the folder's requests and the versions of their files. It also
 // notices the offers that changed since the previous listing.
-func (s Catalog) jobs() ([]string, map[string]jobFiles, error) {
-	entries := s.Entries
-	if entries == nil {
-		var err error
-		if entries, err = os.ReadDir(s.directory); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, err
-		}
-	}
-	c, now := s.cache(), time.Now()
+func (s Catalog) jobs(c *folderCache) ([]string, map[string]jobFiles) {
+	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var ids []string
 	files := map[string]jobFiles{}
-	for _, entry := range entries {
-		name, ok := strings.CutSuffix(entry.Name(), ".json")
-		kind, id, scoped := strings.Cut(name, s.prefix(""))
-		if !ok || !scoped || !projects.ValidID(id) || !entry.Type().IsRegular() {
-			continue
+	for _, entry := range s.Entries.Records(s.prefix("worker")) {
+		if info, err := entry.Info(); err == nil {
+			c.sight(entry.ID, versionOf(info), now)
 		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		part := -1
-		switch kind {
-		case "worker":
-			c.sight(id, versionOf(info), now)
-		case "request":
-			part = 0
-			ids = append(ids, id)
-		case "report":
-			part = 1
-		case "delivery":
-			part = 2
-		}
-		if part >= 0 {
-			versions := files[id]
+	}
+	for part, kind := range [...]string{"request", "report", "delivery"} {
+		for _, entry := range s.Entries.Records(s.prefix(kind)) {
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			if part == 0 {
+				ids = append(ids, entry.ID)
+			}
+			versions := files[entry.ID]
 			versions[part] = versionOf(info)
-			files[id] = versions
+			files[entry.ID] = versions
 		}
 	}
 	c.listed = true
 	maps.DeleteFunc(c.finished, func(id string, _ finishedJob) bool { return files[id] == jobFiles{} })
 	maps.DeleteFunc(c.compared, func(id string, _ comparison) bool { return files[id] == jobFiles{} })
-	return ids, files, nil
+	return ids, files
 }
 
 func (c *folderCache) sight(id string, file fileVersion, now time.Time) {

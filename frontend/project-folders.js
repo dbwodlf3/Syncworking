@@ -20,7 +20,7 @@ export function createProjectFolders({ attempt, perform, notice, openGit }) {
   }
 
   function paintInstructions(row) {
-    const { instructions } = row.dataset;
+    const instructions = row.item.folder.Path && row.dataset.instructions;
     const control = row.querySelector('[data-action="instructions"]');
     setText(control, (instructions === 'missing' && t('addAgentInstructions')) || (instructions === 'outdated' && t('updateAgentInstructions')));
     nameActions(row, row.item.folder.Name);
@@ -35,19 +35,22 @@ export function createProjectFolders({ attempt, perform, notice, openGit }) {
     on('manage', (_, control) => {
       const details = row.querySelector('.record-details');
       toggleDetails(control, details);
-      if (!details.hidden) inspect(row);
+      if (!details.hidden && row.item.folder.Path) inspect(row);
     });
     on('git', openGit);
     on('relocate', async ({ entry, folder, status }, control) => {
       let path, moved;
       await perform(control, async () => {
         // The folder that is there now can be the one to go on with.
-        path = await call('ChooseFolder', status?.State === 'missing' ? '' : folder.Path);
-        moved = path && await call('IsMovedFolder', entry.ID, folder.ID, path);
+        const chosen = await call('ChooseFolder', status?.State === 'missing' ? '' : folder.Path ?? '');
+        if (!chosen) return;
+        moved = await call('IsMovedFolder', entry.ID, folder.ID, chosen);
+        path = chosen;
       });
+      if (!path || !row.isConnected) return;
       // The files of any other directory reach all devices.
       const change = { action: t('relocateHere'), name: folder.Name, identifier: path, effect: t('relocateEffect') };
-      if (path && (moved || await confirmChange(change))) perform(control, () => call('RelocateFolder', entry.ID, folder.ID, path));
+      if (moved || await confirmChange(change)) perform(control, () => call('RelocateFolder', entry.ID, folder.ID, path));
     });
     on('instructions', ({ entry, folder }, control) => perform(control, async () => {
       const renewed = row.dataset.instructions === 'outdated';
@@ -77,15 +80,16 @@ export function createProjectFolders({ attempt, perform, notice, openGit }) {
     const { folder, git, status, profileProblems } = item;
     setText(row.querySelector('strong'), folder.Name);
     setState(row.querySelector('.state'), ...stateOf(item));
-    setPath(row.querySelector('.record-main .path'), folder.Path);
+    setPath(row.querySelector('.record-main .path'), folder.Path ?? '');
     setText(row.querySelector('.record-details .path'), folder.Path);
     setText(row.querySelector('.folder-git'), git && `Git ${git.Remote}/${git.RemoteBranch}`);
     const programs = profileProblems?.map(profileProblem) ?? [];
     const problems = [translateError(status?.Error || status?.Warning), programs.length && t('programsNotOffered'), ...programs];
     setText(row.querySelector('.record-problem'), problems.filter(Boolean).join('\n'));
-    const missing = status?.State === 'missing';
+    const missing = !folder.Path || status?.State === 'missing';
     row.querySelector('[data-action="relocate"]').hidden = !missing && status?.State !== 'unrecognized';
     row.querySelector('[data-action="open"]').hidden = missing;
+    row.querySelector('[data-action="git"]').hidden = !folder.Path;
     renderAgentConnections(row.querySelector('.agent-connections'), item, perform);
     setText(row.querySelector('.device-id'), folder.ID);
     paintInstructions(row);

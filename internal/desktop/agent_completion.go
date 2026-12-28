@@ -137,34 +137,42 @@ func (d *Desktop) completionTarget(entryID string, task AgentTask) (completionTa
 	return target, true
 }
 
-func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entry) ([]incomingWork, error) {
-	d := r.desktop
-	dir := d.projectManifestDir(entry)
-	writer, err := manifest.LocalWriterID(dir)
-	if err != nil {
-		return nil, err
+// Read the local tasks and their questions once per project. Completion
+// checks are project-wide. Other questions go only to the matching folder.
+func (r *folderReceiver) taskWork(ctx context.Context, listing workListing) ([]incomingWork, map[string][]agentapi.TaskQuestion, error) {
+	d, entry := r.desktop, listing.entry
+	writer, err := manifest.LocalWriterID(listing.dir)
+	if err != nil || writer == "" {
+		return nil, nil, err
 	}
-	tasks, err := d.readProjectTasks(entry, "working", "")
+	tasks, err := listing.tasks("", "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	// Every PC checks its own reports. No other PC can answer for them.
 	tasks = slices.DeleteFunc(tasks, func(t AgentTask) bool { return t.Writer != writer })
-	questions, err := d.taskQuestions(dir, tasks)
+	questions, err := listing.taskQuestions(tasks)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	inbox := make(map[string][]agentapi.TaskQuestion)
 	checks := make(map[string]agentapi.TaskQuestion)
-	for _, q := range slices.Backward(questions) { // The oldest one of a revision wins.
-		if q.Kind == "completion" && q.TaskRevision == q.task.Revision {
-			checks[q.TaskID] = q.TaskQuestion
+	for _, q := range slices.Backward(questions) { // The oldest check of a revision wins.
+		if q.Kind == "completion" {
+			if q.TaskRevision == q.task.Revision {
+				checks[q.TaskID] = q.TaskQuestion
+			}
+		} else if needsOwnerAnswer(q.TaskQuestion, q.task) {
+			inbox[q.task.FolderID] = append(inbox[q.task.FolderID], q.TaskQuestion)
 		}
 	}
 	now := time.Now()
 	var work []incomingWork
 	for _, task := range tasks {
+		if task.finished() {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		id := entry.ID + "/completion/" + task.ID
 		if task.placeholder() {
@@ -198,5 +206,5 @@ func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entr
 			return r.reviewCompletion(ctx, entry.ID, task, check)
 		}})
 	}
-	return work, nil
+	return work, inbox, nil
 }

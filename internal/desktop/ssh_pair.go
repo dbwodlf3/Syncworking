@@ -229,7 +229,7 @@ func dedicatedSSHKey(name string) (string, error) {
 			return "", err
 		}
 		private = pem.EncodeToMemory(block)
-		if err := atomicfile.Create(name, private); errors.Is(err, os.ErrExist) {
+		if err := atomicfile.CreatePrivate(name, private); errors.Is(err, os.ErrExist) {
 			private, err = atomicfile.ReadRegular(name, 8192)
 			if err != nil {
 				return "", err

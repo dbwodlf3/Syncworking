@@ -116,7 +116,7 @@ func TestAwaitFolder(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				const arrival = 3 * time.Second
-				looks := 0
+				var looks atomic.Int32
 				session := scriptedEngine(func(endpoint string, r *http.Request) any {
 					var need []file
 					passed := time.Since(start) - arrival
@@ -157,7 +157,7 @@ func TestAwaitFolder(t *testing.T) {
 					state := folderState{State: "idle", NeedTotalItems: items, RemoteSequence: map[string]int64{device: sequence - 1}}
 					if time.Since(start) >= arrival {
 						state.RemoteSequence[device] = sequence
-						if looks++; looks == 1 && tc.early {
+						if tc.early && looks.Add(1) == 1 {
 							state.NeedTotalItems = 0
 						}
 					}
@@ -314,12 +314,13 @@ func TestRulesOfANewFolder(t *testing.T) {
 
 func TestIgnoredNames(t *testing.T) {
 	rules := []string{"// Dependencies", "node_modules", "(?i)(?d).DS_Store", "/build", "/packages/*/out", "/docs/generated", "*.log", "cache?", "outputs{,~*}", "[ab].txt", "nested/names", "", "(?i)!keep.tmp", "*.tmp"}
-	skip := ignoredNames(rules)
+	skip := projects.ScanExclusions(rules)
 	for name, want := range map[string]bool{
 		"node_modules": true, "src/node_modules": true, ".DS_Store": true, "build": true, "src/build": false, "docs/generated": true, "generated": false,
 		"src/error.log": true, "cache1": true, "caches1": false, "outputs": true, ".stfolder": true, ".stignore": true, "src/.stignore": false,
+		"packages/a/out": true, "packages/a/src/out": false, "other/packages/a/out": false,
 		// The engine has to decide about these.
-		"a.txt": false, "nested/names": false, "packages/a/out": false, "keep.tmp": false, "other.tmp": false,
+		"a.txt": false, "nested/names": false, "keep.tmp": false, "other.tmp": false,
 	} {
 		if skip(filepath.FromSlash(name)) != want {
 			t.Errorf("%s: %v", name, !want)

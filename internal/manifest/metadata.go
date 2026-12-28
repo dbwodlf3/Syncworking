@@ -45,7 +45,8 @@ func ReadIntactUpTo[T any](path string, limit int64) (value T, found bool, err e
 	if err != nil {
 		return value, false, err
 	}
-	if json.Unmarshal(data, &value) != nil {
+	// Unmarshalling JSON null into a struct silently leaves its zero value.
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, &value) != nil {
 		var none T
 		return none, false, nil
 	}

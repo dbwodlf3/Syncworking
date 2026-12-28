@@ -14,6 +14,7 @@ import { createOperations } from './operations.js';
 import { createPeerCommands } from './peer-commands.js';
 import { createPeerShell } from './peer-shell.js';
 import { createProjectActivity } from './project-activity.js';
+import { createCluster } from './project-cluster.js';
 import { createRecentChanges } from './project-changes.js';
 import { createProjectFolders } from './project-folders.js';
 import { createProjectHome } from './project-home.js';
@@ -114,7 +115,7 @@ function leaveProject(id, page = 'welcome') {
 // Another change of a project can hold back its state, for minutes with a busy
 // engine. Somebody who opens the page then can still end a command.
 function goOnWithoutAnswer() {
-  if (!selected || state || statusError) return;
+  if (document.hidden || !selected || state || statusError) return;
   state = stateWithoutAnswer();
   paint();
   now.load();
@@ -180,9 +181,11 @@ function loadProjects() {
     if (complete) lastRunning.begin();
     const first = !catalog && result;
     catalog = result;
+    if (catalog && !failure) now.retain((catalog.Projects ?? []).map(({ ID }) => ID));
     catalogError = failure;
     if (statusError || state?.State === 'unknown') state = stateWithoutAnswer();
-    paint();
+    if (document.hidden) paintTray();
+    else paint();
     if (first) now.loadAll();
     else now.loadNewWork();
   }
@@ -205,7 +208,7 @@ function stateWithoutAnswer() {
 function loadSelected() {
   clearTimeout(nextReading);
   const id = selected;
-  const reading = id ? readSelected() : null;
+  const reading = id && !document.hidden ? readSelected() : null;
   statusReading = reading;
   return reading;
 
@@ -234,8 +237,23 @@ function refresh(target) {
   return Promise.all([loadProjects(), nearby.load(), target === selected && reading]);
 }
 
-// Painting only changes what differs, so every answer can paint the whole page.
+// Work, recent files and delivery counts often arrive together. Paint them
+// once before the next frame, leaving user actions and navigation synchronous.
+let pendingFrame = 0;
+function readingsChanged() {
+  if (document.hidden) return paintTray();
+  if (!pendingFrame) pendingFrame = requestAnimationFrame(paint);
+}
+
+function paintTray() {
+  if (!catalog) return;
+  items = projectItems(catalog, t('joiningProject'), t('unreadableProject'), now.get);
+  paintOverview(catalog.Spaces ?? [], true);
+}
+
 function paint() {
+  if (pendingFrame) cancelAnimationFrame(pendingFrame);
+  pendingFrame = 0;
   const focused = document.activeElement;
   for (const [name, id] of [['welcome', 'welcome'], ['create', 'create-panel'], ['join', 'join-panel'], ['project', 'project-view']]) {
     el(id).hidden = view !== name;
@@ -316,16 +334,20 @@ main.addEventListener('scroll', () => {
 }, { passive: true });
 
 // Home, the sidebar and the strip agree on what needs somebody.
-function paintOverview(spaces) {
-  const waiting = paintRequests();
+function paintOverview(spaces, trayOnly = false) {
+  const waiting = trayOnly ? (catalog.Requests?.length ?? 0) + nearby.pendingInvitations() : paintRequests();
   const open = projectNeeds(items, (id) => countWork(now.get(id).work, 'issue'));
-  const needs = (item) => item.requests + open.filter((need) => need.item.id === item.id && need.kind !== 'error').length;
   const status = renderHome({
-    projects: projectList.sort(spaces, items), open, requests: waiting, stopped: lastRunning.update(items), nowOf: now.get,
+    projects: trayOnly ? items : projectList.sort(spaces, items), open, requests: waiting, stopped: lastRunning.update(items), nowOf: now.get, trayOnly,
     outdated: outdated || Boolean(catalogError), searching: catalog.SearchingConflicts,
   });
   if (status !== trayStatus) call('SetTrayStatus', trayStatus = status).catch(report);
-  projectList.render(spaces, items.map((item) => ({ ...item, needs: needs(item) })), selected);
+  if (trayOnly) return;
+  const counts = new Map();
+  for (const { item, kind } of open) {
+    if (kind !== 'error') counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
+  }
+  projectList.render(spaces, items.map((item) => ({ ...item, needs: item.requests + (counts.get(item.id) ?? 0) })), selected);
 }
 
 const binaryField = el('binary');
@@ -348,7 +370,7 @@ const remoteScreen = createRemoteScreen({ perform, notice, install: setupTools.i
 const peerShell = createPeerShell({ perform, notice, report });
 const sshApproval = createSSHApproval({ attempt, perform, notice, install: setupTools.install });
 const nearby = createNearby({
-  perform, onChange: paint,
+  perform, onChange: readingsChanged,
   accept: (control, offer) => accept(control, offer.id, () => call('RespondDirectInvitation', offer.id, true, binary()), () => confirmInvitation(offer)),
 });
 const conflicts = createFileConflicts({ attempt, report });
@@ -365,8 +387,9 @@ const spaceDialog = createSpaceDialog({
 const removal = createProjectRemoval({ perform, paintControls, notice, leave: leaveProject });
 const projectSettings = createProjectSettings({ attempt, perform, notice, report, removal });
 const tasks = createProjectTasks({ perform, notice });
+const cluster = createCluster({ getProject, tasks, perform, notice, attempt });
 const activity = createProjectActivity({ attempt, notice });
-const now = createProjectNow({ getProject, onChange: paint, getRunning: () => items.filter(isSyncing).map(({ id }) => id) });
+const now = createProjectNow({ getProject, onChange: readingsChanged, getRunning: () => items.filter(isSyncing).map(({ id }) => id) });
 const renderChanges = createRecentChanges({ showHistory: activity.showHistory });
 const invitations = createInvitations({ getProject, attempt, perform, notice, nearby });
 const openConflicts = (id) => conflicts.open(id, catalog);
@@ -420,6 +443,7 @@ el('add-space').addEventListener('click', () => spaceDialog.open());
 el('project-file-conflicts').addEventListener('click', () => openConflicts(selected));
 el('show-project-activity').addEventListener('click', () => activity.open(state));
 el('show-project-tasks').addEventListener('click', () => tasks.open(getProject()));
+el('show-cluster').addEventListener('click', cluster.open);
 el('show-project-settings').addEventListener('click', () => projectSettings.open(getProject()));
 el('open-guide').addEventListener('click', () => attempt(() => call('OpenGuide')));
 
@@ -538,27 +562,55 @@ document.addEventListener('visibilitychange', async () => {
   outdated = !document.hidden && items.length > 0;
   now.forget();
   paint();
-  if (document.hidden) return;
-  const needs = [loadProjects(), now.loadAllWork()];
+  if (document.hidden) {
+    clearTimeout(nextReading);
+    statusReading = null; // A late answer must not restart polling in the tray.
+    return;
+  }
+  const projects = loadProjects();
+  const work = now.loadAllWork();
   loadSelected();
+  if (selected && !state) {
+    clearTimeout(stateDue);
+    stateDue = setTimeout(goOnWithoutAnswer, 2000);
+  }
   nearby.load();
   now.load();
-  if (view === 'welcome') now.loadAll();
-  await Promise.all(needs);
+  tasks.load();
+  cluster.load();
+  if (view === 'welcome') now.loadAll(work);
+  await Promise.all([projects, work]);
   if (look !== looks) return;
   outdated = false;
   paint();
 });
 
-async function repeat(action, delay) {
-  await action();
-  setTimeout(repeat, delay, action, delay);
+// Hidden windows only maintain the tray. Native notifications keep running
+// independently. On return, resume the normal cadence after the fresh reads above.
+function repeat(action, delay, hiddenDelay = 0) {
+  let timer, running = false;
+  function schedule() {
+    clearTimeout(timer);
+    const wait = document.hidden ? hiddenDelay : delay;
+    if (wait && !running) timer = setTimeout(run, wait);
+  }
+  async function run() {
+    if (document.hidden && !hiddenDelay) return;
+    running = true;
+    try { await action(); } finally {
+      running = false;
+      schedule();
+    }
+  }
+  document.addEventListener('visibilitychange', schedule);
+  run();
 }
-repeat(loadProjects, 1800);
-repeat(nearby.load, 2000);
+repeat(loadProjects, 1800, 10000);
+repeat(nearby.load, 2000, 10000);
 repeat(updates.reportInput, 1800);
 repeat(tasks.load, 1800);
+repeat(cluster.load, 4000);
 repeat(now.loadWork, 3000);
-repeat(now.loadNext, 3000);
+repeat(now.loadNext, 3000, 3000);
 repeat(now.loadUnsent, 5000);
 repeat(now.loadChanges, 1000);

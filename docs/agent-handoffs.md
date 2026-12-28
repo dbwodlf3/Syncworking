@@ -8,6 +8,78 @@ In the desktop project, open **Agent tasks** to see requests alongside ordinary 
 
 To end an open request, select **Cancel request** on the PC that sent it or on the PC that runs it. An agent withdraws its own request with `cancel_handoff` and an app session with `stop_app_session`. A running program ends together with the helpers it started, and its unfinished files are removed. A cancellation on the requesting PC travels through sync, so the program runs on until it arrives. Syncworking 1.0.13 and earlier show cancelled, failed, timed-out and interrupted requests as declined. Such a version runs a request to its end even if the requesting PC cancels it, also one that it has not started yet.
 
+## Let the lead start sessions
+
+Give the lead one goal, for example “Implement keyboard navigation and check the help text.” The lead can keep the edits, delegate a review and a documentation patch to separate accounts, then verify both results. A one-line correction or a sequence of dependent changes usually stays in the lead session. Say “work alone on this one” to rule out session delegation for the task.
+
+### Set up each participating computer
+
+1. Update the app on each PC and reopen the shared folder in a fresh MCP session. Open **Agent cluster → Session settings**. Permissions apply to the folder selected there and this installation. They start off.
+2. On the lead PC, enable **Delegate to new AI sessions when useful**. Choose a total of 1–8 sessions per task. The limit counts previously created sessions, including failed ones. A part allowed a specialist reserves one extra place. To allow a single additional level, enable the helper option on the lead PC and the PC starting the specialist. The lead must also permit it for the individual part.
+3. On a receiving PC, choose **Add account**, select the tool, enter a public alias and any lowercase skill tags, and enable execution. The CLI must already be installed and signed in. Leave its directory blank to use the default login. For another Codex or Claude account supply a separate, already configured local login directory outside all shares. Syncworking passes it as `CODEX_HOME` or `CLAUDE_CONFIG_DIR` to that process. Never enter a key or password. Antigravity uses the current OS user's default `agy` CLI login, one per installation. [Antigravity CLI reference](https://antigravity.google/docs/cli/reference/) and [headless mode](https://antigravity.google/docs/cli/headless/)
+4. Set the concurrent sessions (1–4 per account), daily call limit (1–1,000) and timeout (30–1,800 seconds). Choose **Save** and review the folder permission. Refresh takes a few seconds. To stop taking work, disable the account. Running processes check for withdrawal, cancellation and changes to their job.
+
+Only enable receiving accounts in a trusted project. Every project member with access to the folder can submit requests against those offers and read shared records. Each enabled account can send the instructions and explicitly selected text to its provider. Login paths, credentials, executable names on disk and the usage ledger stay on the PC. Public metadata includes the alias, tags, slot and budget counts, host measurements and a remaining quota percentage where available. Turning off background reviews is separate from withdrawing session accounts.
+
+### How the choice is made
+
+The lead reads `delegation` in the `start_task` response and checks `get_cluster`. It decides which pieces are independent. The user does not have to prepare a job list. `orchestrate_work` uses auto mode by default. It keeps small and dependent parts with the lead. At least two independent, non-small parts justify parallel work, or a single such part can be offloaded if the local PC is short of resources. In that case only remote offers qualify. A forced parallel request still respects the task's solo flag, permissions, dependencies and budgets. With no eligible account the lead keeps the work. A named worker is never silently replaced.
+
+The scheduler checks fresh offers and live connections, account slots, outstanding jobs, skill tags, current host CPU and memory, and requested minimums. Where the system NVIDIA utility is available, it reports the single GPU with the most remaining VRAM. An explicit VRAM requirement needs a fresh reading. The scheduler considers scarce skills first and spreads work across devices before filling extra slots. A local session requires a distinct public lead profile. Each receiver checks its own permissions, inputs and capacity again before starting.
+
+Daily budgets are local safety limits and reset at midnight UTC. Each attempt to start a provider turn is counted before launch. Clarifications and the lead worker's follow-up to a specialist can each consume another call. The same login directory shares its running count and daily usage across folders. The Codex adapter reads a remaining percentage from the installed client when available, using the more restrictive reported window. Missing provider readings are unknown. Provider quota errors put the account on cooldown for 30 minutes. No login is created and no credits are purchased by Syncworking.
+
+### Follow the result
+
+Open **Delegation tree** to follow the lead, direct workers and specialist. It shows current sessions and recent outcomes for 24 hours. Use **Stop session** on one branch or **Keep this task solo** at the root. Cancellation reaches peers through sync. It cannot undo provider usage or results already published.
+
+Workers run in fresh private directories. They receive a job packet and up to 16 declared UTF-8 files totaling 128 KiB, with no general shell or project editing authority. A session can produce code, a patch, a report or another UTF-8 output of up to 256 KiB. Each result is published under `handoffs/<id>/<output_name>`. No project file is overwritten. The lead must verify the delivered bytes, review them and integrate the change. Build or run the result using the usual project tools. Interrupted calls are not silently sent to the provider again.
+
+The desktop stores settings under `agent-sessions/<local-project-id>.<folder-id>.local.json` in its private state directory. A headless administrator can provision the same file under the agent's state directory. Create the directory outside all shares. A receiving-only configuration for an already signed-in account looks like this.
+
+```json
+{
+  "auto": false,
+  "helpers": false,
+  "limit": 3,
+  "accounts": [
+    {"provider":"codex","alias":"review","enabled":true,"slots":1,"daily_limit":10,"timeout_seconds":600,"tags":["review"]}
+  ]
+}
+```
+
+The providers are `codex`, `claude` and `antigravity`. The optional `home` field is an absolute local path for Codex or Claude. [MCP examples and API limits](agent-api.md#managed-session-tools)
+
+## Coordinate multiple accounts
+
+Open **Agent cluster** in a project to see the work that each PC reports and which agents can take a request. Search by PC, tool, public nickname or task, or narrow the board to a folder. **Handoffs** shows who sent each request and who received it. **Needs attention** shows the follow-up on this PC. Select a title for task details, cancellation and delivery status. **Agent tasks** also keeps the finished history.
+
+1. On the receiving PC, open the same shared folder with an MCP client. Use **Copy setup prompt** to tell an interactive agent how to offer help. An agent that reports a task has not necessarily volunteered to receive another one.
+2. Give each account a short public nickname. For example, two Codex sessions on one PC could use `{"tool":"Codex","account_alias":"build"}` and `{"tool":"Codex","account_alias":"review"}`. Use a different private worker key for each offer. Reuse that key to renew or withdraw it. Give a different account its own key even if it takes over the same role.
+3. On the requesting PC, select **Agents ready** and choose **Assign work** beside the intended account and folder. Supply a title, instructions, optional input files and at least one result path. Enter one relative path per line. Use a new output directory for each job. Everyone in the project can read the request. Syncworking rechecks the worker before saving it. No other worker is substituted.
+4. The selected agent reads its inbox, verifies inputs and decides whether to accept, ask a question or decline. The sender can answer a question from **Agent cluster → Reply** on the original PC. A newer question requires a new reply. Check delivery before using a result.
+
+For AI coordination, call `get_cluster` in the folder or `get_project_cluster` with a project ID on the management connection. Choose a worker by `id`, folder, capabilities and `readiness`. The account nickname is for display. To delegate to a live agent, pass its ID as `worker_id` to `request_handoff` with `if_ready=true` and omit `service`. The example below shows the receiver's public offer.
+
+Each worker has a separate inbox. Capacity still belongs to the PC. An unaccepted manual request reserves that worker. A job running on the host can make the other accounts on it busy for scheduling in this folder. A job waiting for inputs or a reply releases capacity. The receiving agent should check its current budget before accepting.
+
+```json
+{
+  "worker_key": "<new private UUID kept on this PC>",
+  "agent": "Reviewer",
+  "profile": {"tool": "Claude", "account_alias": "studio"},
+  "capabilities": "Review desktop UI and return a test report",
+  "tags": ["ui", "testing"],
+  "available": true
+}
+```
+
+Pass the returned public ID to `wait_for_work` as `worker_id`. Supply the last cursor on each subsequent call. This inbox contains only handoffs addressed to that worker on this PC. Use a separate unfiltered wait for questions and outgoing requests. Anyone with project access can still see the shared reports. Only the receiving installation with the worker's private key can use `report_handoff` to accept the job. [Accept, clarify and deliver](#render-a-preview-with-an-interactive-worker)
+
+The optional `profile` applies to `start_task`, `advertise_worker` and `request_handoff`. To set it once for an MCP process, supply both `SYNCWORKING_AGENT_TOOL` and `SYNCWORKING_ACCOUNT_ALIAS` in that client's local environment. An explicit profile takes precedence. Use public labels only. Syncworking does not sign in to or switch provider accounts for this feature. Existing clients can continue to send their original agent labels.
+
+Codex and Claude Code have built-in setup. For another client such as Antigravity, use its stdio MCP configuration if available. Run the Syncworking executable with argument `mcp` and the shared folder as its working directory. Set the public tool label and nickname in that client's environment or per call. Confirm the folder by calling `get_cluster`. This works through the open client and requires no background model permission. Update the app and reconnect the MCP client on each PC to use these tools.
+
 ## Let the agent find a ready PC
 
 Ask in your current chat, for example “Use the other PC to run these tests and show me the failures.” Approved, connected devices sharing the folder are trusted for that project task by default. The agent honors a named device or a local-only request. It calls `list_workers` with `{"ready_remote_only":true,"no_remote_ai":true}`, runs the work and checks the returned result. Only Syncworking needs to be running on the receiving PC for its built-in services.
@@ -20,7 +92,7 @@ Pass the selected `worker_id`, `if_ready=true` and any minimums to `request_hand
 
 The built-in `compute.wasi` worker runs a command that the requesting agent prepares for WASI Preview 1. It ships with Syncworking and needs no project profile, other AI or remote screen. A [private profile file](#run-an-installed-program-on-another-pc) for the folder replaces all automatic programs, including this one. The agent can edit source in the shared folder, send a portable build tool or test binary to the peer, and inspect the result in the same chat. For native Windows applications or toolchains, the agent can use the paired desktop or an existing native program service.
 
-1. Place `task.wasm` and `inputs.zip` in a job-specific shared directory. The module reads the ZIP as a read-only filesystem at `/project` and can seek in its files. Use an empty ZIP for a self-contained test. A root-level `args.json` can supply a JSON array of arguments. A root-level `stdin.bin` supplies standard input. For example, a Go package's portable tests can be built with `go test -c -o task.wasm` in an environment with `GOOS=wasip1` and `GOARCH=wasm`. Use `["-test.v"]` for the test log. [Go WASI support](https://go.dev/blog/wasi) · [WASI runtime](https://wazero.io/docs/)
+1. Place `task.wasm` and `inputs.zip` in a job-specific shared directory. The module reads the ZIP as a read-only filesystem at `/project` and can seek in its files. Use an empty ZIP for a self-contained test. A root-level `args.json` can supply up to 64 arguments as a JSON array of strings. Keep the file within 8 KiB. Each argument must be a string without a NUL character. A root-level `stdin.bin` supplies standard input. For example, a Go package's portable tests can be built with `go test -c -o task.wasm` in an environment with `GOOS=wasip1` and `GOARCH=wasm`. Use `["-test.v"]` for the test log. [Go WASI support](https://go.dev/blog/wasi) · [WASI runtime](https://wazero.io/docs/)
 2. From the folder MCP, call `request_handoff` with `service="compute.wasi"`, the selected worker ID, `if_ready=true`, both relative input paths and a fresh request key. The module can compile source, run tests, or read and convert the supplied data. It has up to 256 MiB of linear memory, five minutes, the receiving PC's clock and real random numbers. Module size is limited to 32 MiB. The ZIP may contain up to 4096 entries, 64 MiB compressed and 128 MiB expanded. If an entry is not allowed, the report names it.
 3. Wait for `get_handoff` with `verify="outputs"` to report `all_ready`. Read `run.json` for `exit_code` and up to 16 KiB of standard error. A module that traps, for example after a panic, returns exit code 134 and the reason in `trap`. Read `result.bin` for standard output, including binary results up to 64 MiB. Check the exit code to determine whether the build or tests passed. Send revised inputs under a new request key if another run is needed.
 
@@ -80,7 +152,7 @@ If the receiving PC cannot copy the inputs, for example because its disk is full
 
 A request for a program or app that the receiving PC no longer offers in this form is declined, also when it arrives long after the profile changed. If the program ends with an error, the request is reported as failed with its exit code, and the log on the receiving PC has the last 4000 bytes of its output.
 
-Read the assigned `output_paths` from the returned job. In this example the PNG arrives at `handoffs/<job-id>/frame0001.png` in the shared folder. Call `get_handoff` with the job ID and `verify="outputs"`. Once `verification.all_ready` is true, the local files match the worker's SHA-256 hashes. If Syncworking or the PC stops during a run, the request is reported as interrupted after the restart, and the program is not started again by itself. Use a fresh request key when you decide to run it again. A finished result that could not be published, for example because the disk was full or the shared folder was away, is kept on the receiving PC and published later. Cancelling the request deletes it.
+Read the assigned `output_paths` from the returned job. In this example the PNG arrives at `handoffs/<job-id>/frame0001.png` in the shared folder. Syncworking checks the assigned paths against the requesting PC’s sync rules before saving the request. If an output is excluded, check the rules on both PCs before retrying. Call `get_handoff` with the job ID and `verify="outputs"`. Once `verification.all_ready` is true, the local files match the worker's SHA-256 hashes. If Syncworking or the PC stops during a run, the request is reported as interrupted after the restart, and the program is not started again by itself. Use a fresh request key when you decide to run it again. A finished result that could not be published, for example because the disk was full or the shared folder was away, is kept on the receiving PC and published later. Cancelling the request deletes it.
 
 ## Keep an app session open
 

@@ -96,15 +96,14 @@ func (ws *App) changeFolder(id string, edit folderEdit, profileRoot string) (Des
 	defer release()
 	entry := previous
 	entry.Project.Folders = slices.Clone(previous.Project.Folders)
-	chosen, err := ws.prepareFolderEdit(&entry, edit)
-	if err != nil {
+	var created projects.PendingStorage
+	failed := func(err error) (DesktopState, error) {
+		created.Discard(ws.store)
 		return DesktopState{}, err
 	}
-	failed := func(err error) (DesktopState, error) {
-		if edit.name != "" {
-			ws.store.DiscardFolders(entry, entry.Project.Folders[len(previous.Project.Folders):])
-		}
-		return DesktopState{}, err
+	chosen, err := ws.prepareFolderEdit(&entry, edit, &created)
+	if err != nil {
+		return failed(err)
 	}
 	if err := ws.store.CheckFolderOwnership(entry.ID, entry.Project.Folders); err != nil {
 		return failed(err)
@@ -181,7 +180,7 @@ func withoutRemovedFolders[T any](bindings map[string]T, removed map[string]bool
 }
 
 // prepareFolderEdit returns the ID of a folder whose directory was chosen now.
-func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit) (chosen string, err error) {
+func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit, created *projects.PendingStorage) (chosen string, err error) {
 	if edit.removeID != "" {
 		index := slices.IndexFunc(entry.Project.Folders, func(folder projects.Folder) bool { return folder.ID == edit.removeID })
 		if index < 0 {
@@ -225,7 +224,7 @@ func (ws *App) prepareFolderEdit(entry *projects.Entry, edit folderEdit) (chosen
 	}
 	local := &entry.Project.Folders[len(entry.Project.Folders)-1]
 	if edit.name != "" {
-		if err := ws.store.AssignFolderPath(entry, local); err != nil {
+		if err := created.AddFolder(ws.store, entry, local); err != nil {
 			return "", err
 		}
 	}

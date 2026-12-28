@@ -44,7 +44,11 @@ func (d *Desktop) checkScope(ctx context.Context, ws *taskWorkspace, scope, excl
 			matches = append(matches, match)
 		}
 	}
-	tasks, err := d.readProjectTasks(ws.entry, "working", ws.folder.ID)
+	work, err := d.listWork(ws.entry)
+	if err != nil {
+		return agentapi.ScopeResult{}, err
+	}
+	tasks, err := work.tasks("working", ws.folder.ID)
 	if err != nil {
 		return agentapi.ScopeResult{}, err
 	}
@@ -53,7 +57,9 @@ func (d *Desktop) checkScope(ctx context.Context, ws *taskWorkspace, scope, excl
 			add(agentapi.ScopeMatch{ID: t.ID, Kind: "task", Title: t.Title, Device: t.Device, InUnsharedWorktree: t.InUnsharedWorktree}, t.claims())
 		}
 	}
-	jobs, err := d.handoffSession(ws).List(ctx, handoff.Filter{})
+	session := d.handoffSession(ws)
+	session.Entries = work.files
+	jobs, err := session.List(ctx, handoff.Filter{})
 	if err != nil {
 		return agentapi.ScopeResult{}, err
 	}
@@ -92,6 +98,8 @@ func (d *Desktop) agentCheckScope(w http.ResponseWriter, r *http.Request) {
 func (d *Desktop) writeTaskResult(w http.ResponseWriter, r *http.Request, status int, ws *taskWorkspace, t AgentTask) {
 	result := t.report(time.Now())
 	if ws != nil && r.Method == http.MethodPut && t.Status == "working" && !t.Provisional {
+		settings, _ := d.readSessionSettings(ws.entry.ID, ws.folder.ID)
+		result.Delegation = &agentapi.SessionPolicy{FolderID: ws.folder.ID, Auto: settings.Auto && !t.Solo && !t.InUnsharedWorktree && decisionOf(d.projectManifestDir(ws.entry), t) != "solo", Limit: settings.Limit, Helpers: settings.Helpers}
 		scope, err := d.checkScope(r.Context(), ws, t.Scope, t.ID, 0)
 		if err != nil {
 			writeAgentError(w, http.StatusInternalServerError, "task_store_unavailable")

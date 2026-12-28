@@ -160,6 +160,11 @@ func (session *syncSession) forgetFolder(id string) {
 	session.published.Delete(id)
 	session.blocked.Delete(id)
 	delete(session.folderProblems, id)
+	delete(session.conflictChanges, id)
+	delete(session.activitySeedRoots, id)
+	session.activitySeedQueue = slices.DeleteFunc(session.activitySeedQueue, func(item activitySeedItem) bool {
+		return item.folder == id
+	})
 }
 
 // lastPublished returns nil for a folder that is new or now in another place.
@@ -449,7 +454,7 @@ func shareRules(folder string) (rules []string) {
 // differences compares the folder with the index. count is the number of files
 // and directories.
 func (session *syncSession) differences(ctx context.Context, folder projects.Folder, rules []string) (found map[string]difference, count int, err error) {
-	c := folderComparison{skip: ignoredNames(rules), found: make(map[string]difference)}
+	c := folderComparison{skip: projects.ScanExclusions(rules), found: make(map[string]difference)}
 	asked := 0
 	c.known = func(relative string, here *folderEntry) bool {
 		if asked++; asked > 200 {
@@ -489,41 +494,6 @@ func (session *syncSession) scan(ctx context.Context, folder string, paths []str
 		}
 	}
 	return nil
-}
-
-// ignoredNames recognizes most of what the project does not share, such as
-// node_modules, without reading it. The engine applies all rules itself.
-func ignoredNames(rules []string) func(relative string) bool {
-	names, rooted := map[string]bool{}, map[string]bool{".stfolder": true, ".stversions": true, ".stignore": true}
-	var patterns []string
-	for _, rule := range rules {
-		for strings.HasPrefix(rule, "(?d)") || strings.HasPrefix(rule, "(?i)") {
-			rule = rule[len("(?d)"):]
-		}
-		if strings.HasPrefix(rule, "!") || strings.HasPrefix(rule, "#") {
-			break // A later rule can apply to a part of what this one shares.
-		}
-		rule = strings.TrimSuffix(rule, "{,~*}")
-		path, fromRoot := strings.CutPrefix(rule, "/")
-		switch {
-		case rule == "" || strings.HasPrefix(rule, "//") || strings.ContainsAny(rule, `[]{}\()`):
-		case strings.ContainsAny(rule, "*?"):
-			if !strings.Contains(rule, "/") {
-				patterns = append(patterns, rule)
-			}
-		case fromRoot:
-			rooted[filepath.FromSlash(path)] = true
-		case !strings.Contains(rule, "/"):
-			names[rule] = true
-		}
-	}
-	return func(relative string) bool {
-		name := filepath.Base(relative)
-		return names[name] || rooted[relative] || slices.ContainsFunc(patterns, func(pattern string) bool {
-			matches, _ := filepath.Match(pattern, name)
-			return matches
-		})
-	}
 }
 
 // neededFile is a file or directory whose latest version is not here yet.

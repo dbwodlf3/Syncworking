@@ -9,7 +9,12 @@ export function createLastRunning() {
   let recorded = '';
 
   function read() {
-    try { return JSON.parse(localStorage.getItem(key)); } catch { return []; }
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored === null) return null; // Upgrading from a version without a record.
+      const ids = JSON.parse(stored);
+      return Array.isArray(ids) ? ids : [];
+    } catch { return []; }
   }
 
   function record(ids) {

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/projects"
@@ -234,13 +235,32 @@ func TestFailedAttemptsLeaveNoDirectories(t *testing.T) {
 	if err := d.registry().Save(entry); err != nil {
 		t.Fatal(err)
 	}
-	openFakeSession(t, d, fake, entry)
-	fake.Close()
+	fake.failing = "PUT config/folders"
+	ws := openFakeSession(t, d, fake, entry)
+	// The edit first reads the open project's manifest. Reach the engine
+	// only after the directory and its catalog entry have been created.
+	if err := os.MkdirAll(ws.engine.active.manifestDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.AddProjectFolder(entry.ID, "Docs"); err == nil {
-		t.Fatal("added a folder without the engine")
+		t.Fatal("added a folder after the engine refused it")
+	}
+	if requests := fake.sent(); !slices.Contains(requests, fake.failing) {
+		t.Fatalf("failed before sending the new folder to the engine: %v", requests)
+	}
+	if restored, err := d.registry().Read(entry.ID); err != nil || restored.StorageDirectory != "" ||
+		len(restored.Project.Folders)+len(restored.PendingFolderAdds)+len(restored.LocalFolders) != 0 {
+		t.Fatalf("left a registration behind: %+v, %v", restored, err)
 	}
 	if _, err := os.Lstat(storage); !os.IsNotExist(err) {
 		t.Fatal("left a directory of a folder that was not added", err)
+	}
+	// The engine also refused the rollback, leaving the project stopped.
+	// Adding the folder offline should get the original name.
+	state, err := d.AddProjectFolder(entry.ID, "Docs")
+	if err != nil || state.Entry == nil || len(state.Entry.Project.Folders) != 1 ||
+		state.Entry.Project.Folders[0].Path != filepath.Join(storage, "Docs") {
+		t.Fatalf("could not retry the same folder: %+v, %v", state.Entry, err)
 	}
 }
 

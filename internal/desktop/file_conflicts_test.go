@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -66,36 +65,128 @@ func TestConflictScansRest(t *testing.T) {
 	if got := listed(); !slices.Equal(got, []string{"b"}) {
 		t.Fatalf("after a folder was removed: %q", got)
 	}
-	for i := range 300 {
-		if err := os.MkdirAll(filepath.Join(folder, "many", strconv.Itoa(i)), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The first scan reads everything, a later one only what has changed.
-	for _, times := range []time.Duration{10, 100} {
-		var took, rest time.Duration
-		// On a busy PC the time around a scan can be longer than the scan.
-		for range 20 {
-			if times == 10 {
-				delete(d.fileConflicts, entry.ID)
-			}
-			delete(due, entry.ID)
-			start := time.Now()
-			d.scanDueConflicts(due)
-			if took, rest = time.Since(start), due[entry.ID].Sub(start); rest >= times/4*took {
-				break
-			}
-		}
-		if rest < times/4*took || rest > (times+1)*took {
-			t.Errorf("a scan of at most %v rests until %v later, want %d times as long", took, rest, times)
-		}
+	// A small, fast project used to walk every directory on every tick.
+	delete(due, entry.ID)
+	start := time.Now()
+	d.scanDueConflicts(due)
+	if due[entry.ID].Before(start.Add(5*time.Minute)) || due[entry.ID].After(time.Now().Add(10*time.Minute)) {
+		t.Fatalf("unexpected safety interval %v", due[entry.ID].Sub(start))
 	}
 	if err := d.registry().Remove(entry.ID); err != nil {
 		t.Fatal(err)
 	}
 	d.scanDueConflicts(due)
-	if _, listed := d.conflictSnapshot(entry.ID); listed {
+	if _, listed := d.conflictSnapshot(entry.ID); listed || len(due) != 0 {
 		t.Fatal("kept the conflicts of a removed project")
+	}
+}
+
+func TestConflictAuditBatches(t *testing.T) {
+	a := startActivity(t, 2)
+	d, id := a.d, a.entry.ID
+	engine := &syncEngine{active: a.syncSession}
+	d.sessions[id] = &App{engine: engine}
+	t.Cleanup(func() { delete(d.sessions, id) })
+	due := make(map[string]time.Time)
+	d.scanDueConflicts(due)
+	firstDeadline := due[id]
+
+	const first = "docs/notes.sync-conflict-20261204-101000-AAAAAAA.md"
+	const second = "docs/notes.sync-conflict-20261204-102000-BBBBBBB.md"
+	a.save(0, "docs/notes.md", "ours")
+	a.publish()
+	if len(a.conflictChanges) != 0 {
+		t.Fatal("ordinary saves queued a conflict scan")
+	}
+	// The other directory and second share have no notifications yet.
+	folder := a.project.Folders[0]
+	for _, name := range []string{filepath.Join(folder.Path, "other", filepath.Base(first)), filepath.Join(a.project.Folders[1].Path, filepath.Base(second))} {
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		putFixture(t, name, "missed")
+	}
+	a.save(0, first, "first")
+	a.save(0, second, "second")
+	a.log(changeEvent("RemoteChangeDetected", folder.ID, first, "modified", a.editTime()))
+	a.publish()
+	if dirs := a.conflictChanges[folder.ID]; len(dirs) != 1 || !dirs["docs"] {
+		t.Fatalf("did not combine notifications: %v", dirs)
+	}
+	engine.mu.Lock()
+	d.scanDueConflicts(due)
+	engine.mu.Unlock()
+	if len(a.conflictChanges) == 0 {
+		t.Fatal("dropped hints while the engine was busy")
+	}
+	d.scanDueConflicts(due)
+	files, _ := d.projectConflicts(id)
+	if len(files) != 1 || len(files[0].Copies) != 2 || files[0].Missing || len(a.conflictChanges) != 0 {
+		t.Fatalf("expected only the notified directory: %v", files)
+	}
+	if err := os.Remove(filepath.Join(folder.Path, first)); err != nil {
+		t.Fatal(err)
+	}
+	a.log(changeEvent("RemoteChangeDetected", folder.ID, first, "deleted", a.editTime()))
+	a.publish()
+	d.scanDueConflicts(due)
+	now, _ := d.projectConflicts(id)
+	if len(now) != 1 || len(now[0].Copies) != 1 || len(files[0].Copies) != 2 {
+		t.Fatalf("deletion changed the wrong snapshot: %v, %v", files, now)
+	}
+	if err := os.Remove(now[0].Original); err != nil {
+		t.Fatal(err)
+	}
+	d.scanDueConflicts(due)
+	if files, _ := d.projectConflicts(id); len(files) != 1 || !files[0].Missing {
+		t.Fatalf("an original was deleted before its notification: %v", files)
+	}
+	if due[id] != firstDeadline {
+		t.Fatal("notifications postponed the safety scan")
+	}
+	due[id] = time.Now()
+	d.scanDueConflicts(due)
+	if files, _ := d.projectConflicts(id); len(files) != 3 {
+		t.Fatalf("missed notifications were not recovered: %v", files)
+	}
+}
+
+func TestConflictHintsFromSyncthing(t *testing.T) {
+	binary := os.Getenv("SYNCWORKING_TEST_SYNCTHING")
+	if binary == "" {
+		t.Skip("set SYNCWORKING_TEST_SYNCTHING to a Syncthing 2.x executable")
+	}
+	d := testDesktop(t)
+	root := t.TempDir()
+	state, err := createTestProject(d, "Notes", []string{root}, binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := state.Entry.ID
+	ws := d.lookup(id)
+	folder := state.Entry.Project.Folders[0]
+	due := make(map[string]time.Time)
+	d.scanDueConflicts(due)
+	deadline := due[id]
+	session := ws.engine.active
+	const copyName = "notes.sync-conflict-20261204-101000-AAAAAAA.md"
+	for _, dir := range []string{"docs", "notes & drafts"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		putFixture(t, filepath.Join(root, dir, copyName), "copy")
+		session.scanHandoff(folder.ID, dir+"/"+copyName)
+	}
+	awaitPeer(t, "conflict hints from the engine", func() bool {
+		if err := ws.refresh(); err != nil {
+			t.Fatal(err)
+		}
+		d.scanDueConflicts(due)
+		files, _ := d.projectConflicts(id)
+		return len(files) == 2
+	})
+	if deadline != due[id] {
+		t.Fatal("had to walk the tree to find notified copies")
 	}
 }
 

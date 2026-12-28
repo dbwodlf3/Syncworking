@@ -9,7 +9,9 @@ import (
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
+	"github.com/dbwodlf3/Syncworking/internal/hostload"
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
+	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
 func (d *Desktop) registerHandoffRoutes(mux *http.ServeMux) {
@@ -49,6 +51,14 @@ func (d *Desktop) handoffSession(ws *taskWorkspace) *handoff.Session {
 	session := catalog.Bind(ws.folder.Path, ws.relative, &d.agentMu, d.activityDeviceName, func() error { return d.stillShared(ws) })
 	session.SharedPaths = d.registeredProgramRoots
 	session.State = d.stateDir
+	session.LocalResources = func() *hostload.Snapshot { return d.load.Recent(time.Now()) }
+	if d.modelPool.load != nil {
+		session.LocalResources = d.modelPool.load
+	}
+	session.SessionPolicy = func(link *handoff.SessionLink) bool {
+		settings, err := d.readSessionSettings(ws.entry.ID, ws.folder.ID)
+		return err == nil && settings.Auto && (link.Depth == 1 && !link.AllowHelper || settings.Helpers)
+	}
 	session.LocalDeviceID = func() string {
 		engine := d.projectEngine(ws.entry.ID)
 		if engine == nil {
@@ -154,22 +164,77 @@ func (d *Desktop) agentProjectHandoffs(w http.ResponseWriter, r *http.Request) {
 	writeListPage(w, r, entry.ID, "handoffs", rows)
 }
 
-// CancelAgentHandoff ends a request, for the PC that sent it or the one that
-// runs it. A running program or app session ends with its helpers.
-func (d *Desktop) CancelAgentHandoff(projectID, folderID, requestID string) error {
+func (d *Desktop) projectHandoffSession(projectID, folderID string) (*handoff.Session, error) {
 	entry, err := d.registry().Read(projectID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	folder, ok := entry.Project.FolderByID(folderID)
 	if !ok {
-		return errors.New("현재 프로젝트의 공유 폴더를 선택하세요")
+		return nil, errors.New("현재 프로젝트의 공유 폴더를 선택하세요")
 	}
 	ws, problem := d.resolveTaskWorkspace(folder.Path)
 	if problem != nil || ws.entry.ID != projectID || ws.folder.ID != folderID {
-		return errors.New("폴더를 찾을 수 없습니다. 드라이브 연결과 경로를 확인하세요")
+		return nil, errors.New("폴더를 찾을 수 없습니다. 드라이브 연결과 경로를 확인하세요")
 	}
-	err = d.handoffSession(ws).CancelLocal(requestID)
+	return d.handoffSession(ws), nil
+}
+
+// The window targets an interactive worker explicitly. It cannot use this
+// route to start an automatic program, a model review or a different worker.
+type AgentAssignment struct {
+	RequestKey   string   `json:"request_key"`
+	WorkerID     string   `json:"worker_id"`
+	Title        string   `json:"title"`
+	Instructions string   `json:"instructions"`
+	InputPaths   []string `json:"input_paths"`
+	OutputPaths  []string `json:"output_paths"`
+}
+
+func (d *Desktop) RequestAgentWork(projectID, folderID string, in AgentAssignment) (string, error) {
+	if !projects.ValidID(in.WorkerID) {
+		return "", errors.New("작업을 받을 수 있는 에이전트를 다시 선택하세요")
+	}
+	s, err := d.projectHandoffSession(projectID, folderID)
+	if err != nil {
+		return "", err
+	}
+	job, err := s.Request(context.Background(), handoff.Request{RequestKey: in.RequestKey, WorkerID: in.WorkerID, IfReady: true,
+		Agent: "Syncworking Desktop", Title: in.Title, Instructions: in.Instructions, Requirements: "Interactive agent",
+		InputPaths: in.InputPaths, OutputPaths: in.OutputPaths})
+	var rejection *handoff.Rejection
+	if errors.As(err, &rejection) {
+		switch rejection.Kind {
+		case handoff.Conflict:
+			return "", errors.New("요청 상태가 바뀌었거나 에이전트가 지금 작업을 받을 수 없습니다. 목록에서 기존 요청과 연결 상태를 확인하세요")
+		case handoff.Invalid:
+			return "", errors.New("입력 파일과 결과 경로를 확인하세요. 동기화되는 폴더 안의 상대 경로를 사용하세요" + "\n" + rejection.Message)
+		}
+	}
+	return job.ID, err
+}
+
+func (d *Desktop) ReplyAgentWork(projectID, folderID, id string, report, reply uint64, note string) error {
+	s, err := d.projectHandoffSession(projectID, folderID)
+	if err != nil {
+		return err
+	}
+	err = s.ReplyLocal(id, report, reply, note)
+	var rejection *handoff.Rejection
+	if errors.As(err, &rejection) && (rejection.Kind == handoff.Conflict || rejection.Kind == handoff.Missing) {
+		return errors.New("요청이나 질문이 바뀌었습니다. 요청한 PC에서 최신 질문을 확인하세요")
+	}
+	return err
+}
+
+// CancelAgentHandoff ends a request, for the PC that sent it or the one that
+// runs it. A running program or app session ends with its helpers.
+func (d *Desktop) CancelAgentHandoff(projectID, folderID, requestID string) error {
+	s, err := d.projectHandoffSession(projectID, folderID)
+	if err != nil {
+		return err
+	}
+	err = s.CancelLocal(requestID)
 	var rejection *handoff.Rejection
 	if !errors.As(err, &rejection) {
 		return err

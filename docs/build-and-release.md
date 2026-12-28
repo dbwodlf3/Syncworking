@@ -6,6 +6,8 @@ Install Go 1.26 or later. For the desktop app, also install the Wails v3 build d
 
 Run the build from the repository root. The desktop executable embeds `frontend/` and `stignore.template` and registers the desktop service with Wails.
 
+For a synchronized checkout, check each PC's `.stignore` before the first build. Keep `/bin`, `/dist`, `/syncthing` and `/internal/desktop/engine-bundle.zip` local in this repository. Keep the checked-in icon resource shared. Save test reports in `outputs/checks/<run>/` and set `UI_SCREENSHOTS` to a fresh `outputs/qa/<run>/` directory. [Sharing selected results](projects.md#builds-tests-and-qa)
+
 | Platform | Command |
 | --- | --- |
 | Windows x64 | `go build -tags production -ldflags "-H windowsgui" -o bin/Syncworking.exe .` |
@@ -27,6 +29,14 @@ Place the Syncthing 2.x executable in a `syncthing/` directory next to the built
 Run `node --test tests/frontend.test.mjs` with Node.js 22.7 or later to check project filtering, status, translations and control references. The browser smoke test, `node tests/desktop-ui.cjs`, uses an installed Playwright package and Chrome. It simulates the Wails bridge and exercises the four languages at the default and minimum window sizes without touching a desktop profile. Set `UI_BROWSER` to a different installed Chromium channel or `UI_SCREENSHOTS` to an output directory to save screenshots.
 
 Run `go test -mod=readonly ./...` from the repository root. On Windows use a normal local temporary directory for `TEMP` and `TMP`. The suite exercises hard links, directory renames, loopback sockets and a helper process that restarts the test executable.
+
+To compare background work, window refreshes and long text comparisons, run the benchmarks on the same machine and drive. They use temporary projects without a running sync engine.
+
+```sh
+go test -mod=readonly -run '^$' -bench '^Benchmark(WorkRefresh|ActivityRefresh|LongComparison)$' -benchmem -benchtime=10x -count=3 ./internal/desktop ./internal/diff
+```
+
+The work fixture has four folders, 400 task reports and 4,000 history files. The activity fixture indexes 10,000 edits in 400 batches and asks for the latest six. An unchanged pass over those batches should report zero SQLite rows written. The comparison changes the first and last lines of a 4,000-line file. `B/op` measures the bytes allocated during one operation, including temporary objects.
 
 After a change to `internal/desktop/agent-instructions.md`, add the digest that `TestReleasesRecogniseTheSections` prints to `internal/desktop/released-instructions.txt`. The app uses that list to renew the sections that nobody edited.
 
