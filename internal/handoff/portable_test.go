@@ -32,6 +32,8 @@ func TestPortableCommand(t *testing.T) {
 		{"archive path", "0a040102000b", "../file.txt", "", false, false},
 		{"private path", "0a040102000b", ".git/config", "", false, false},
 		{"arguments", "0a040102000b", "args.json", "null", false, false},
+		{"null argument", "0a040102000b", "args.json", `["build", null]`, false, false},
+		{"oversize arguments", "0a040102000b", "args.json", `["` + strings.Repeat("a", 8<<10) + `"]`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, err := os.OpenRoot(t.TempDir())
@@ -288,6 +290,8 @@ func TestRefusedArchiveNamesItsEntry(t *testing.T) {
 		entries     []zipEntry
 	}{
 		{"declined.zip-name", "src/aux.c", []zipEntry{{name: "src/main.c"}, {name: "src/aux.c"}}},
+		{"declined.zip-name", "src/COM¹.txt", []zipEntry{{name: "src/COM¹.txt"}}},
+		{"declined.zip-name", "NUL .txt", []zipEntry{{name: "NUL .txt"}}},
 		{"declined.zip-private", "app/.env", []zipEntry{{name: "app/.env"}}},
 		{"declined.zip-duplicate", "read.me", []zipEntry{{name: "Read.me"}, {name: "read.me"}}},
 		{"declined.zip-type", "link", []zipEntry{{name: "link", content: "/etc/passwd", mode: fs.ModeSymlink | 0777}}},

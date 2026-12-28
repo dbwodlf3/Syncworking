@@ -1,6 +1,10 @@
 package agentapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/dbwodlf3/Syncworking/internal/conflicts"
+)
 
 type CheckSync struct {
 	Paths []string `json:"paths,omitempty" jsonschema:"Up to 20 files relative to the bound working directory."`
@@ -13,6 +17,8 @@ type FolderSync struct {
 	Remaining int        `json:"remaining" jsonschema:"Items that this PC has yet to receive."`
 	OtherPCs  []PeerSync `json:"other_pcs"`
 	Files     []FileSync `json:"files,omitempty"`
+
+	ScanStats *conflicts.ScanStats `json:"scan_stats,omitempty" jsonschema:"Cached local conflict scans at the registered root, returned without paths even while sync is stopped. Excludes engine scans and transfers."`
 }
 
 type PeerSync struct {

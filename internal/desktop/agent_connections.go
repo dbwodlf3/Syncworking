@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -83,14 +84,15 @@ func newConnectionMonitor(d *Desktop, state string) (*connectionMonitor, error) 
 }
 
 func (m *connectionMonitor) run(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for ctx.Err() == nil {
 		m.scan(ctx, time.Now())
+		timer.Reset(5 * time.Second)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		case <-m.wake:
 			m.mu.Lock()
 			m.probeAt, m.interval = time.Time{}, 0
@@ -112,7 +114,7 @@ func (m *connectionMonitor) pass(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
-	roots := catalog.SharedPaths()
+	roots := m.desktop.programRoots(catalog)
 	former := sync.OnceValue(func() []setupReceipt { return m.unregistered(roots) })
 	due := !now.Before(m.probeAt) || !slices.Equal(roots, m.roots)
 	clients := m.clients
@@ -187,10 +189,28 @@ func (m *connectionMonitor) reviewers(roots []string) []agentworker.Agent {
 	}
 	for _, name := range []string{"codex", "claude"} {
 		if i, ok := m.clients[name]; ok && i.login == "signed-in" && i.Outside(roots) {
-			active = append(active, i.Agent())
+			active = append(active, m.desktop.backgroundReviewer(i.Installation))
 		}
 	}
 	return active
+}
+
+// A review can wait in the receiver after the person has withdrawn consent
+// or registered another folder. Check again before the CLI sees any text.
+func (d *Desktop) backgroundReviewer(client agentworker.Installation) agentworker.Agent {
+	agent := client.Agent()
+	run := agent.Run
+	agent.Run = func(ctx context.Context, instruction string, packet any) (string, error) {
+		if !d.modelReviewAllowed() {
+			return "", errors.New("background model review is disabled")
+		}
+		roots, err := d.registeredProgramRoots()
+		if err != nil || !client.Outside(roots) {
+			return "", errors.New("cannot verify the local review client")
+		}
+		return run(ctx, instruction, packet)
+	}
+	return agent
 }
 
 func (m *connectionMonitor) setUp(ctx context.Context, entryID string, folder projects.Folder, name string, client detectedClient, roots []string, former []setupReceipt) string {

@@ -11,7 +11,7 @@ const shortID = (deviceID) => deviceID.slice(0, 7);
 // that happened and which device made the version that took its place.
 function originOf(path) {
   const [, year, month, day, hour, minute, second, device] =
-    path.match(/\.sync-conflict-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)(?:-([A-Z2-7]{7}))?/) ?? [];
+    baseName(path).match(/^.*\.sync-conflict-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-([A-Z2-7]{7})(?:\.[^.]*)?$/s) ?? [];
   return { device, time: year && new Date(year, month - 1, day, hour, minute, second) };
 }
 
@@ -26,7 +26,6 @@ export function createFileConflicts({ attempt, report }) {
   let own = ''; // This PC and the names of the others, by the start of their IDs.
   let names = null;
 
-  const isCopy = (path) => Boolean(originOf(path).time);
   const show = (path) => attempt(() => call('ShowConflictFile', project, path));
 
   async function loadNames() {
@@ -51,7 +50,7 @@ export function createFileConflicts({ attempt, report }) {
   function setupCopy(row) {
     const on = (action, handler) => row.querySelector(`[data-action="${action}"]`).addEventListener('click', handler);
     on('compare', () => compare(row.item.original, row.item.id));
-    on('copy', () => openFile(row.item.id));
+    on('copy', () => openFile(row.item.id, true));
     on('show', () => show(row.item.id));
   }
 
@@ -93,16 +92,16 @@ export function createFileConflicts({ attempt, report }) {
     on('show', () => show(row.item.id));
   }
 
-  function paintFile(row, { id, version }) {
-    const label = t(isCopy(id) ? 'conflictCopy' : 'originalFile');
+  function paintFile(row, { id, version, copy }) {
+    const label = t(copy ? 'conflictCopy' : 'originalFile');
     const name = row.querySelector('strong');
     setText(name, label);
-    name.dataset.kind = isCopy(id) ? 'copy' : 'original';
+    name.dataset.kind = copy ? 'copy' : 'original';
     setText(row.querySelector('.file-version'), version && [
       t('modifiedAt', { time: dateFormat('medium').format(new Date(version.Modified)) }), fileSize(version.Size),
     ].join(' · '));
     setText(row.querySelector('.path'), id);
-    row.querySelector('[data-action="show"]').hidden = !isCopy(id);
+    row.querySelector('[data-action="show"]').hidden = !copy;
     for (const [action, key] of [['open', 'openInSystem'], ['show', 'showInFolder']]) {
       setLabel(row.querySelector(`[data-action="${action}"]`), t(key), label);
     }
@@ -110,35 +109,35 @@ export function createFileConflicts({ attempt, report }) {
 
   const renderFiles = (rows) => updateRows(files, rows, 'conflict-file-row', setupFile, paintFile);
 
-  function openDetail(kind, paths) {
+  function openDetail(kind, rows) {
     setText(el('conflict-detail-kind'), t(kind));
-    setText(el('conflict-detail-title'), baseName(paths[0]));
+    setText(el('conflict-detail-title'), baseName(rows[0].id));
     setText(el('conflict-detail-message'), '');
-    files.classList.toggle('versions', paths.length > 1);
+    files.classList.toggle('versions', rows.length > 1);
     content.replaceChildren();
-    renderFiles(paths.map((id) => ({ id })));
+    renderFiles(rows);
     openDialog(detail);
   }
 
   // Shows a text file here and hands anything else to its own program.
-  async function openFile(path) {
+  async function openFile(path, copy = false) {
     const latest = ++request;
     await attempt(async () => {
       const result = await call('OpenConflictFile', project, path, false);
       if (latest !== request || !dialog.open || result?.Mode !== 'text') return;
-      openDetail('filePreview', [path]);
+      openDetail('filePreview', [{ id: path, copy }]);
       content.replaceChildren(plainText(result.Text));
     });
   }
 
   async function compare(original, copy) {
     const latest = ++request;
-    openDetail('compareFiles', [original, copy]);
+    openDetail('compareFiles', [{ id: original }, { id: copy, copy: true }]);
     setText(el('conflict-detail-message'), t('loadingComparison'));
     try {
       const { Mode, Hunks, Original, Copy } = await call('CompareConflictFiles', project, original, copy);
       if (latest !== request || !detail.open) return;
-      renderFiles([{ id: original, version: Original }, { id: copy, version: Copy }]);
+      renderFiles([{ id: original, version: Original }, { id: copy, copy: true, version: Copy }]);
       setText(el('conflict-detail-message'), modes[Mode] && t(modes[Mode]));
       if (Mode === 'diff') content.replaceChildren(...diffHunks(Hunks, versionMarks));
     } catch (error) {
@@ -148,6 +147,7 @@ export function createFileConflicts({ attempt, report }) {
     }
   }
 
+  dialog.addEventListener('close', () => { request++; });
   detail.addEventListener('close', () => {
     request++;
     content.replaceChildren();

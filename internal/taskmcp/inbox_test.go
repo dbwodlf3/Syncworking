@@ -2,12 +2,70 @@ package taskmcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 )
+
+func BenchmarkUnchangedInbox(b *testing.B) {
+	var c connection
+	notices := make([]agentapi.WorkNotice, 500)
+	for i := range notices {
+		notices[i] = agentapi.WorkNotice{Kind: "answer", ID: fmt.Sprintf("%032x", i)}
+	}
+	c.unseen("", "cursor", notices)
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := c.unseen("cursor", "cursor", notices); got == nil || len(got) != 0 {
+			b.Fatal("unchanged inbox returned news")
+		}
+	}
+}
+
+func BenchmarkOneChangedNotice(b *testing.B) {
+	var c connection
+	before, after := make([]agentapi.WorkNotice, 500), make([]agentapi.WorkNotice, 500)
+	for i := range before {
+		before[i] = agentapi.WorkNotice{Kind: "handoff", ID: fmt.Sprintf("%032x", i), AppStep: &handoff.AppStepSummary{Sequence: 2}}
+		after[i] = before[i]
+		after[i].AppStep = &handoff.AppStepSummary{Sequence: 2}
+	}
+	after[250].AppStep.Sequence++
+	c.unseen("", "before", before)
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := c.unseen("before", "after", after); len(got) != 1 || got[0].ID != after[250].ID {
+			b.Fatal("did not isolate the one changed step")
+		}
+	}
+}
+
+func TestUnseenMatchesAfterInsertionsAndRemovals(t *testing.T) {
+	var c connection
+	before := []agentapi.WorkNotice{
+		{Kind: "answer", ID: "a"}, {Kind: "handoff", ID: "a", Role: "worker"},
+		{Kind: "handoff", ID: "c", AppStep: &handoff.AppStepSummary{Sequence: 1}},
+		{Kind: "handoff", ID: "d"},
+		{Kind: "handoff", ID: "e", AppStep: &handoff.AppStepSummary{Sequence: 1}},
+		{Kind: "question", ID: "a"},
+	}
+	after := []agentapi.WorkNotice{
+		{Kind: "handoff", ID: "a", Role: "worker", Revision: 2},
+		{Kind: "handoff", ID: "b"},
+		{Kind: "handoff", ID: "c", AppStep: &handoff.AppStepSummary{Sequence: 1}},
+		{Kind: "handoff", ID: "d", AppStep: &handoff.AppStepSummary{Sequence: 1}},
+		{Kind: "handoff", ID: "e", AppStep: &handoff.AppStepSummary{Sequence: 2}},
+		{Kind: "question", ID: "a"},
+	}
+	c.unseen("", "before", before)
+	got := c.unseen("before", "after", after)
+	if len(got) != 3 || got[0].ID != "b" || got[1].ID != "d" || got[2].ID != "e" {
+		t.Fatalf("new notices: %+v", got)
+	}
+}
 
 func TestWaitReturnsOnlyNews(t *testing.T) {
 	var question, answer agentapi.TaskQuestion

@@ -47,6 +47,13 @@ func (d *Desktop) agentCheckSync(w http.ResponseWriter, r *http.Request) {
 	for i := range result.Files {
 		result.Files[i].Path = filepath.ToSlash(in.Paths[i])
 	}
+	// A subdirectory client must not see a sibling's paths. Reuse the
+	// published snapshot even if the project's sync engine is stopped.
+	if len(files) == 0 && ws.relative == "." {
+		registered, _ := ws.entry.Project.FolderByID(ws.folder.ID)
+		snapshot, _ := d.conflictSnapshot(ws.entry.ID)
+		result.ScanStats = snapshot.StatsForFolder(registered, ws.folder.Path)
+	}
 	writeAgentJSON(w, http.StatusOK, result)
 }
 

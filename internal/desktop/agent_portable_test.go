@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -150,7 +149,8 @@ func buildPortableFixture(t *testing.T, name, source string, command ...string) 
 	putFixture(t, filepath.Join(dir, "go.mod"), "module example.org/fixture\n\ngo 1.26\n")
 	file := filepath.Join(dir, "task.wasm")
 	args := append(command, "-o", file, ".")
-	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"), args...)
+	// go test places its own toolchain at the start of PATH.
+	cmd := exec.CommandContext(t.Context(), "go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0", "GOPROXY=off", "GOWORK=off", "GOTOOLCHAIN=local")
 	if buf, err := cmd.CombinedOutput(); err != nil {

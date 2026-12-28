@@ -1,6 +1,9 @@
 // Match service messages at the UI boundary so logs and protocol errors keep their original text.
 // Translations are in English, Japanese and Simplified Chinese.
 export const appErrors = {
+  '계정 별칭, 도구, 경로와 실행 한도를 확인하세요': ['Check account aliases, tools, paths and limits.', 'アカウントの別名、ツール、パス、実行上限を確認してください。', '请检查账号别名、工具、路径和运行限制。'],
+  '세션 설정은 공유 폴더 밖에 보관하세요': ['Keep session settings outside shared folders.', 'セッション設定は共有フォルダーの外に保存してください。', '请将会话设置保存在共享文件夹之外。'],
+  '계정마다 공유 폴더 밖의 서로 다른 로그인 폴더를 지정하세요': ['Choose a separate login folder outside shared folders for each account.', 'アカウントごとに共有フォルダー外の異なるログインフォルダーを指定してください。', '请为每个账号指定不同的登录文件夹，且不得位于共享文件夹中。'],
   'SSH 계정 이름과 포트(1–65535)를 확인하세요': ['Check the SSH username and port (1–65535).', 'SSH のユーザー名とポート（1–65535）を確認してください。', '请检查 SSH 用户名和端口（1–65535）。'],
   'Windows 선택적 기능에서 이 PC에 OpenSSH 클라이언트를 설치하세요': ['Install the OpenSSH Client in Windows Optional Features on this PC.', 'この PC の Windows オプション機能から OpenSSH クライアントをインストールしてください。', '请在本机的 Windows 可选功能中安装 OpenSSH 客户端。'],
   'OpenSSH 설정의 관리자 승인이 취소됐습니다': ['Administrator approval for OpenSSH setup was cancelled.', 'OpenSSH 設定の管理者承認がキャンセルされました。', '已取消 OpenSSH 设置的管理员授权。'],
@@ -211,6 +214,10 @@ export const appErrors = {
   '이 PC의 에이전트 연결 서비스를 시작하지 못했습니다. Syncworking을 다시 시작하세요': ['The agent connection service on this PC did not start. Restart Syncworking.', 'この PC のエージェント接続サービスを開始できませんでした。Syncworking を再起動してください。', '无法启动本机的智能体连接服务。请重新启动 Syncworking。'],
   '이 설정은 데스크톱 앱에서 바꿀 수 있습니다': ['This setting can be changed in the desktop app.', 'この設定はデスクトップアプリで変更できます。', '此设置可在桌面应用中更改。'],
   '요청을 찾을 수 없습니다. 목록을 새로 고치세요': ['Request not found. Refresh the list.', '依頼が見つかりません。一覧を更新してください。', '找不到该请求。请刷新列表。'],
+  '작업을 받을 수 있는 에이전트를 다시 선택하세요': ['Select a ready agent.', '依頼可能なエージェントを選び直してください。', '请重新选择可接单的智能体。'],
+  '요청 상태가 바뀌었거나 에이전트가 지금 작업을 받을 수 없습니다. 목록에서 기존 요청과 연결 상태를 확인하세요': ['The request changed or the agent is no longer ready. Check existing requests and connections on the board.', '依頼が変更されたか、エージェントが受付できません。一覧で依頼と接続を確認してください。', '请求已变更或智能体当前无法接单。请在列表中检查已有请求和连接状态。'],
+  '입력 파일과 결과 경로를 확인하세요. 동기화되는 폴더 안의 상대 경로를 사용하세요': ['Check inputs and outputs. Use relative paths inside the synced folder.', '入出力ファイルを確認し、同期フォルダー内の相対パスを使用してください。', '请检查输入和输出文件，使用同步文件夹内的相对路径。'],
+  '요청이나 질문이 바뀌었습니다. 요청한 PC에서 최신 질문을 확인하세요': ['The request or question changed. Check the latest question on the requesting PC.', '依頼または質問が変更されました。依頼元の PC で最新の質問を確認してください。', '请求或问题已更改。请在发出请求的电脑上查看最新问题。'],
   '이 PC에서는 이 요청을 취소할 수 없습니다. 요청한 PC나 실행 중인 PC에서 취소하세요': ['This PC cannot cancel this request. Cancel it on the PC that sent it or on the one that runs it.', 'この PC ではこの依頼をキャンセルできません。依頼元の PC か、実行中の PC でキャンセルしてください。', '无法在本机取消此请求。请在发出请求的电脑或正在执行的电脑上取消。'],
   'Git 작업을 취소했습니다': ['The Git transfer was cancelled.', 'Git の転送をキャンセルしました。', '已取消 Git 传输。'],
   'Git 커밋을 가져오거나 보내고 있습니다. 지금 재시작하면 중단됩니다': ['Git commits are being pulled or pushed. Restarting now stops this.', 'Git のコミットを取得または送信しています。今再起動すると中断されます。', '正在拉取或推送 Git 提交。现在重启会中断传输。'],

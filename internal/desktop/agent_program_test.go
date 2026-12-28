@@ -87,6 +87,10 @@ func testProgramPeers(t *testing.T, mode string) {
 	host := &Desktop{root: a.engine.root, library: a.store.Directory, sessions: map[string]*App{created.Entry.ID: a}}
 	guest := &Desktop{root: b.engine.root, library: b.store.Directory, sessions: map[string]*App{joined.Entry.ID: b}}
 	client := mcpSession(t, host, aDir)
+	if mode == "sessions" {
+		verifyManagedPeers(t, host, guest, *created.Entry, *joined.Entry, client)
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

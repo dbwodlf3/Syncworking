@@ -21,6 +21,7 @@ import (
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -241,16 +242,27 @@ func readPortableProject(input io.ReaderAt, size int64) (*zip.Reader, error) {
 }
 
 func portableArgs(project *os.Root) ([]string, error) {
-	data, err := project.ReadFile("args.json")
+	data, _, err := atomicfile.ReadRegularAt(project, "args.json", 8<<10)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
+	}
+	if errors.Is(err, atomicfile.ErrTooLarge) || errors.Is(err, fs.ErrInvalid) {
+		return nil, argsInvalid
 	}
 	if err != nil {
 		return nil, portableStorage
 	}
-	var args []string
-	if len(data) > 8<<10 || json.Unmarshal(data, &args) != nil || args == nil || len(args) > 64 {
+	// Decoding directly into []string turns a JSON null into an empty argument.
+	var values []*string
+	if json.Unmarshal(data, &values) != nil || values == nil || len(values) > 64 {
 		return nil, argsInvalid
+	}
+	args := make([]string, len(values))
+	for i, value := range values {
+		if value == nil || strings.ContainsRune(*value, 0) {
+			return nil, argsInvalid
+		}
+		args[i] = *value
 	}
 	return args, nil
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 	"github.com/dbwodlf3/Syncworking/internal/realpath"
 )
@@ -76,12 +77,16 @@ func (a *localAPI) open() (*http.Client, int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.client == nil || !a.roots.Equal(config.RootCAs) {
+		if a.client != nil {
+			a.client.CloseIdleConnections()
+		}
 		a.roots = config.RootCAs
 		a.client = &http.Client{
 			Transport: &http.Transport{
 				DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 				TLSClientConfig:     config,
 				TLSHandshakeTimeout: 5 * time.Second,
+				IdleConnTimeout:     90 * time.Second,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -204,12 +209,17 @@ type connection struct {
 	workspace      string
 	expectedFolder string
 	clientName     string
+	profile        handoff.AgentProfile
 
 	mu      sync.Mutex
 	contact string // the component that this client has proved to run
 	folder  *folderBinding
 	seen    []seenInbox
 	offers  workerOffers
+}
+
+func (c *connection) publicProfile(in handoff.AgentProfile) handoff.AgentProfile {
+	return cmp.Or(in, c.profile)
 }
 
 // bind finds the shared folder once. Every request names that folder, so a

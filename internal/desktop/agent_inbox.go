@@ -33,7 +33,13 @@ func (d *Desktop) folderInbox(ctx context.Context, ws *taskWorkspace) (agentapi.
 	if err != nil || writer == "" {
 		return inbox, err
 	}
-	jobs, err := d.handoffSession(ws).List(ctx, handoff.Filter{LocalOnly: true})
+	work, err := d.listWork(ws.entry)
+	if err != nil {
+		return inbox, err
+	}
+	session := d.handoffSession(ws)
+	session.Entries = work.files
+	jobs, err := session.List(ctx, handoff.Filter{LocalOnly: true})
 	if err != nil {
 		return inbox, err
 	}
@@ -44,11 +50,11 @@ func (d *Desktop) folderInbox(ctx context.Context, ws *taskWorkspace) (agentapi.
 			inbox.AddHandoff(j)
 		}
 	}
-	tasks, err := d.readProjectTasks(ws.entry, "", ws.folder.ID)
+	tasks, err := work.tasks("", ws.folder.ID)
 	if err != nil {
 		return inbox, err
 	}
-	questions, err := d.taskQuestions(dir, tasks)
+	questions, err := work.taskQuestions(tasks)
 	for _, q := range questions {
 		if q.task.Writer == writer && needsOwnerAnswer(q.TaskQuestion, q.task) {
 			inbox.AddQuestion("question", q.TaskQuestion)

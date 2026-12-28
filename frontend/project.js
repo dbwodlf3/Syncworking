@@ -57,6 +57,8 @@ export function isSyncing({ state, devices }) {
 export function projectItems(catalog, joinName, unreadableName, nowOf = () => ({})) {
   const spaces = new Map(catalog.Spaces?.map((space) => [space.ID, space.Name]));
   const joins = new Map(catalog.Joins?.map((join) => [join.ID, join]));
+  const requests = new Map();
+  for (const { ProjectID } of catalog.Requests ?? []) requests.set(ProjectID, (requests.get(ProjectID) ?? 0) + 1);
   const items = (catalog.Projects ?? []).map((entry) => {
     joins.delete(entry.ID);
     return {
@@ -76,7 +78,7 @@ export function projectItems(catalog, joinName, unreadableName, nowOf = () => ({
     state: item.file ? 'error' : syncState(catalog.States?.[item.id] || 'stopped', nowOf(item.id)),
     reason: item.reason || catalog.Reasons?.[item.id] || '', // Of an error or, while the project syncs, of a delay.
     devices: catalog.Devices?.[item.id],
-    requests: catalog.Requests?.filter((request) => request.ProjectID === item.id).length ?? 0,
+    requests: requests.get(item.id) ?? 0,
     conflicts: projectConflicts(catalog, item.id).length,
   }));
 }
@@ -104,6 +106,7 @@ export function searchTerms(query, language) {
 
 export function filterProjects(items, query, language) {
   const terms = searchTerms(query, language);
+  if (!terms.length) return items;
   return items.filter((item) => {
     const text = searchText([item.space, item.name, ...item.folders].join(' '), language);
     return terms.every((term) => text.includes(term));

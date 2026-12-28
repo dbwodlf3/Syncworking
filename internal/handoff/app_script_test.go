@@ -118,6 +118,10 @@ func TestAppLogKeepsTheEnd(t *testing.T) {
 	if text := log.String(); !strings.HasSuffix(text, ".the reason") || len(text) > 4100 {
 		t.Fatalf("kept %d bytes of one long line", len(text))
 	}
+	log.Write([]byte("\r\n"))
+	if text := log.String(); !strings.HasSuffix(text, ".the reason") {
+		t.Fatal("lost the final line when the program terminated it with a newline")
+	}
 	log = appLog{}
 	log.Write([]byte("short\noutput\n"))
 	if text := log.String(); text != "short\noutput" {

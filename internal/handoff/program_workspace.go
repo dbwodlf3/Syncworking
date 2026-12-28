@@ -17,6 +17,7 @@ import (
 // open throughout. Each transfer opens the shared folder anew, because its drive
 // can be away for a while in the meantime.
 type programWorkspace struct {
+	revoked func() bool
 	session *Session
 	program *Program
 	work    *os.Root
@@ -173,6 +174,9 @@ const stagingSuffix = ".local"
 // The work was allowed when it started. Discard its result only if the program
 // is certainly not offered any more.
 func (w *programWorkspace) withdrawn() bool {
+	if w.revoked != nil {
+		return w.revoked()
+	}
 	return errors.Is(w.session.checkOffered(w.program), programWithdrawn)
 }
 

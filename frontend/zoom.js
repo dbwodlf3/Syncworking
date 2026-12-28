@@ -14,6 +14,7 @@ export function createZoom({ report }) {
   }
 
   try { size = Number(localStorage.getItem('zoom')) || 0; } catch { /* Start at the normal size. */ }
+  if (!Number.isInteger(size)) size = 0;
   if (size) set(size);
 
   document.addEventListener('keydown', (event) => {

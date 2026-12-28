@@ -35,8 +35,13 @@ export function createProjectList({ openProject, editSpace }) {
   }
 
   function group(spaces, items) {
+    const bySpace = new Map();
+    for (const item of items) {
+      if (!bySpace.has(item.spaceID)) bySpace.set(item.spaceID, []);
+      bySpace.get(item.spaceID).push(item);
+    }
     const groups = spaces.map(({ ID: id, Name: name }) => {
-      const members = items.filter((item) => item.spaceID === id);
+      const members = bySpace.get(id) ?? [];
       return { id, name, items: order.sort('space-projects-' + id, members), removable: id !== 'default' && !members.length };
     });
     return order.sort(root.id, groups);
@@ -45,7 +50,8 @@ export function createProjectList({ openProject, editSpace }) {
   return {
     sort(spaces, items) {
       const sorted = group(spaces, items).flatMap((space) => space.items);
-      return [...sorted, ...items.filter((item) => !sorted.includes(item))];
+      const placed = new Set(sorted);
+      return [...sorted, ...items.filter((item) => !placed.has(item))];
     },
     render(spaces, items, selected) {
       updateRows(root, group(spaces, items), 'sidebar-space', setupSpace, (row, space) => {

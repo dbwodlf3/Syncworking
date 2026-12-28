@@ -2,13 +2,60 @@ package taskmcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 )
+
+// The first check asks for approval. The next one never answers.
+type stalledApproval struct{ checks int }
+
+func (p *stalledApproval) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.checks++
+	if p.checks == 1 {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"login":"awaiting_approval"}`))}, nil
+	}
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestPeerApprovalDeadlineIncludesPendingCheck(t *testing.T) {
+	state := t.TempDir()
+	startApp(t, state, http.NewServeMux())
+	c := testConnection(t, state, agentapi.ManagementTokenFile)
+	if _, err := c.bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.api.client.CloseIdleConnections()
+	synctest.Test(t, func(t *testing.T) {
+		check := func(limit time.Duration) error {
+			t.Helper()
+			c.api.client.Transport = new(stalledApproval)
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			start := time.Now()
+			_, err := c.peerCLIAction(ctx, "git-status", "two", io.Discard, io.Discard)
+			if elapsed := time.Since(start); elapsed != min(limit, 2*time.Minute) {
+				t.Fatalf("waited %s with a %s caller deadline", elapsed, limit)
+			}
+			return err
+		}
+		if err := check(3 * time.Minute); err == nil || !strings.Contains(err.Error(), "approval is still pending") {
+			t.Errorf("lost the approval timeout: %v", err)
+		}
+		if err := check(time.Second); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("lost the caller's earlier deadline: %v", err)
+		}
+	})
+}
 
 func TestPeerCLIUsesBoundSSHFolder(t *testing.T) {
 	peers := agentapi.DesktopPeers{Peers: []agentapi.DesktopPeer{{DeviceID: "one", Name: "Studio"}, {DeviceID: "two", Name: "studio"}}}

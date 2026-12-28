@@ -170,10 +170,15 @@ func (d *Desktop) RecentChanges(id string, limit int) (RecentChangesReport, erro
 	}
 	changes, indexing, err := d.readActivity(source, activityPage{days: 7, limit: min(max(limit, 0), 100)})
 	report.Indexing = indexing
+	names := make(map[string]string)
 	for _, change := range changes {
 		// The list of the devices shows their present names too.
-		name := cmp.Or(recordedDeviceName(source.directory, change.DeviceID), change.Device)
-		report.Changes = append(report.Changes, RecentChange{ActivityFile(change.agentFileChange), change.DeviceID, name})
+		name, found := names[change.DeviceID]
+		if !found {
+			name = recordedDeviceName(source.directory, change.DeviceID)
+			names[change.DeviceID] = name
+		}
+		report.Changes = append(report.Changes, RecentChange{ActivityFile(change.agentFileChange), change.DeviceID, cmp.Or(name, change.Device)})
 	}
 	return report, err
 }
@@ -208,6 +213,7 @@ func (d *Desktop) readActivity(source activitySource, page activityPage) (change
 	if !validActivityDays(page.days) {
 		return nil, false, errors.New("파일 활동 기간을 확인하세요")
 	}
+	page.rowsOnly = true
 	result, err := d.queryActivity(context.Background(), source, page)
 	for until := time.Now().Add(5 * time.Second); errors.Is(err, errActivityBusy); {
 		if time.Now().After(until) {

@@ -123,16 +123,21 @@ func (c *connection) peerCLIAction(ctx context.Context, action, id string, stdou
 		if !status.PairingAdvertised {
 			fmt.Fprintln(stderr, "The peer has not advertised SSH pairing yet. Check its Syncworking version and sync status.")
 		}
-		wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		pending := errors.New("SSH approval is still pending. Retry git-status after approval.")
+		wait, cancel := context.WithTimeoutCause(ctx, 2*time.Minute, pending)
 		defer cancel()
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
 		for status.Login == "awaiting_approval" {
 			select {
 			case <-wait.Done():
-				return 1, errors.New("SSH approval is still pending; retry git-status after approval")
+				return 1, context.Cause(wait)
 			case <-ticker.C:
-				if err := call("check_peer_ssh", &status); err != nil {
+				// Bind the request itself to the approval deadline too.
+				if err := c.request(wait, "POST", "/ssh/check_peer_ssh", "", "", target, &status); err != nil {
+					if cause := context.Cause(wait); cause != nil {
+						return 1, cause
+					}
 					return 1, err
 				}
 			}

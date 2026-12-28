@@ -63,6 +63,11 @@ func TestFolderInstructionsAreRead(t *testing.T) {
 	folder := &folderBinding{PeerDesktop: true, PeerSSH: true, PeerSecret: true}
 	for _, folder.PeerRun = range []bool{false, true} {
 		text := c.folderInstructions(folder)
+		for _, rule := range []string{".stignore", "/build", "/outputs/checks", "/outputs/qa", "check_sync", "scan_stats", "handoffs/"} {
+			if !strings.Contains(text, rule) {
+				t.Errorf("missing folder guidance for %s", rule)
+			}
+		}
 		if len(text) > 2048 || !strings.Contains(text, "send_peer_secret") || strings.Contains(text, "run_on_peer") != folder.PeerRun {
 			t.Error(len(text), text)
 		}

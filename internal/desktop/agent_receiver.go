@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -20,6 +19,7 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/agentworker"
 	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/dbwodlf3/Syncworking/internal/hostload"
+	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -41,6 +41,7 @@ const (
 	modelLane
 	programLane
 	appLane
+	sessionLane
 )
 
 type incomingWork struct {
@@ -51,6 +52,8 @@ type incomingWork struct {
 
 func serviceLane(p handoff.LocalService) receiverLane {
 	switch {
+	case p.Model != nil:
+		return sessionLane
 	case p.Program != nil && p.Program.Adapter != "":
 		return appLane
 	case p.Program != nil:
@@ -131,16 +134,25 @@ func (r *folderReceiver) collect(ctx context.Context) ([]incomingWork, error) {
 		return nil, err
 	}
 	var work []incomingWork
+	if len(view.catalog.Projects) == 0 {
+		r.desktop.setProfileProblems(nil)
+		return nil, nil
+	}
 	services := r.services()
-	loader := handoff.NewProgramLoader(r.state, r.desktop.programRoots(view.catalog))
+	loaderRoots := r.desktop.programRoots(view.catalog)
+	loader := handoff.NewProgramLoader(r.state, loaderRoots)
 	rejected := map[string][]handoff.ProfileProblem{}
 	for _, entry := range view.catalog.Projects {
-		checks, err := r.completionWork(ctx, entry)
+		listing, err := r.desktop.listWork(entry)
+		if err != nil {
+			log.Printf("project work: %v", err)
+			continue
+		}
+		checks, inbox, err := r.taskWork(ctx, listing)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("task completion checks: %v", err)
 		}
 		work = append(work, checks...)
-		records, _ := os.ReadDir(r.desktop.projectManifestDir(entry))
 		for _, folder := range entry.Project.Folders {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -153,7 +165,11 @@ func (r *folderReceiver) collect(ctx context.Context) ([]incomingWork, error) {
 			if len(problems) != 0 {
 				rejected[folder.ID] = problems
 			}
-			items, err := r.folderWork(ctx, ws, records, slices.Concat(services, programs), r.state != "" && err == nil)
+			accounts, accountErr := r.desktop.sessionServices(ctx, ws, loaderRoots)
+			if accountErr != nil {
+				log.Printf("agent session settings unavailable for %s", folder.ID)
+			}
+			items, err := r.folderWork(ctx, ws, listing.files, inbox[folder.ID], slices.Concat(services, programs, accounts), r.state != "" && err == nil, accountErr == nil)
 			work = append(work, items...)
 			if err != nil && ctx.Err() == nil {
 				log.Printf("agent receiver: %v", err)
@@ -234,18 +250,21 @@ func (r *folderReceiver) occupied() bool {
 	return r.desktop.receiving.isClosed()
 }
 
-// folderWork offers the services and lists what is due for them. allPrograms
-// tells that a compute service missing here is certainly not offered any more.
+// folderWork offers the services and lists what is due for them. Only a
+// complete reading of the programs or accounts can confirm their removal.
 // The caller has just found the folder.
-func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, records []os.DirEntry, services []handoff.LocalService, allPrograms bool) ([]incomingWork, error) {
+func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, records *manifest.Listing, inbox []agentapi.TaskQuestion, services []handoff.LocalService, allPrograms, allAccounts bool) ([]incomingWork, error) {
 	session := r.desktop.handoffSession(ws)
 	session.Entries, session.State = records, r.state
 	local := map[string]handoff.LocalService{}
 	for _, p := range services {
 		p.Busy = r.occupied()
 		p.Resources = r.resources
+		if p.Model != nil {
+			p.Resources = session.LocalResources()
+		}
 		p.Indexed = func(f handoff.File) bool {
-			return r.desktop.indexedArtifact(ws.entry, ws.folder, f, p.Kind == handoff.Review)
+			return r.desktop.indexedArtifact(ws.entry, ws.folder, f, p.Kind == handoff.Review || p.Model != nil)
 		}
 		local[p.WorkerID(ws.folder.ID, r.secret)] = p
 		if _, err := session.OfferLocal(r.secret, p); err != nil {
@@ -256,6 +275,12 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, reco
 	if err != nil {
 		return nil, err
 	}
+	if err := session.WithdrawAbsentSessions(local); err != nil {
+		return nil, err
+	}
+	// A queued job may outlive this entire pass. Release the project listing
+	// before capturing the session and let later operations see new arrivals.
+	session.Entries = nil
 	prefix := ws.entry.ID + "/" + ws.folder.ID + "/"
 	var work []incomingWork
 	for _, job := range jobs.Handoffs {
@@ -271,11 +296,18 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, reco
 			item.run = func(context.Context) error { return session.ConfirmCancelled(job.ID) }
 		case ended || !job.LocalWorker || !(job.Due() || job.AppStopping):
 			continue
+		case p.Model != nil && (p.Model.Seat.Status == "checking" || p.Model.Seat.Status == "paused"):
+			continue
 		case offered:
 			if !job.AppStopping || job.Status == "working" {
 				item.lane = serviceLane(p)
 			}
-			item.run = func(ctx context.Context) error { return session.Receive(ctx, r.secret, p, job.ID) }
+			item.run = func(ctx context.Context) error {
+				current := *session
+				return current.Receive(ctx, r.secret, p, job.ID)
+			}
+		case allAccounts && job.Service == handoff.ModelSession:
+			item.run = func(context.Context) error { return session.DeclineSession(job.ID) }
 		case job.Service == handoff.Review && job.Status == "working" && r.agents != nil:
 			item.run = func(context.Context) error { return session.SuspendReview(job.ID) }
 		case allPrograms && job.NeedsProgram():
@@ -285,8 +317,7 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, reco
 		}
 		work = append(work, item)
 	}
-	inbox, err := r.desktop.listTaskQuestions(ws.entry, ws.folder.ID, agentapi.QuestionFilter{Inbox: true})
-	for _, q := range inbox.Questions {
+	for _, q := range inbox {
 		if q.Kind == "status" || ((q.Kind == "" || q.Kind == "agent") && len(r.agents) > 0) {
 			lane := checkLane
 			if q.Kind != "status" {
@@ -295,7 +326,7 @@ func (r *folderReceiver) folderWork(ctx context.Context, ws *taskWorkspace, reco
 			work = append(work, incomingWork{id: prefix + q.ID, lane: lane, run: func(ctx context.Context) error { return r.answer(ctx, ws, q) }})
 		}
 	}
-	return work, err
+	return work, nil
 }
 
 // removeLeftovers runs once, before anything else uses the private directory. A
@@ -336,55 +367,96 @@ func (a attempt) failed() attempt {
 // attempted jobs go first, so a missing input never starves another folder.
 func (r *folderReceiver) monitor(ctx context.Context) {
 	r.removeLeftovers()
-	ticker := time.NewTicker(receiverInterval)
-	defer ticker.Stop()
+	r.dispatch(ctx, r.collect)
+}
+
+func (r *folderReceiver) dispatch(ctx context.Context, collect func(context.Context) ([]incomingWork, error)) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	type finished struct {
-		work incomingWork
+		id   string
+		lane receiverLane
 		err  error
 	}
-	results := make(chan finished, 8)
+	results := make(chan finished)
 	r.busy = make(map[receiverLane]bool)
+	var modelSessions int
 	running := map[string]bool{}
 	last := map[string]attempt{}
-	for {
+	for ctx.Err() == nil {
 		r.resources = r.desktop.load.Read(time.Now())
-		work, err := r.collect(ctx)
+		work, err := collect(ctx)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("agent receiver: %v", err)
 		}
-		slices.SortStableFunc(work, func(a, b incomingWork) int { return last[a.id].at.Compare(last[b.id].at) })
-		if err == nil {
-			maps.DeleteFunc(last, func(id string, _ attempt) bool {
-				return !running[id] && !slices.ContainsFunc(work, func(item incomingWork) bool { return item.id == id })
-			})
+		// A slow pass must not leave another tick waiting behind it.
+		next := time.NewTimer(receiverInterval)
+		var queues [sessionLane + 1][]incomingWork
+		present := make(map[string]bool, len(work))
+		for _, item := range work {
+			if running[item.id] || present[item.id] {
+				continue
+			}
+			present[item.id] = true
+			queues[item.lane] = append(queues[item.lane], item)
 		}
-		// Each item runs at most once per scan. A finished one makes room for
-		// the next without another scan.
-		start := func() {
-			work = slices.DeleteFunc(work, func(item incomingWork) bool {
-				if ctx.Err() != nil || r.busy[item.lane] || running[item.id] || time.Since(last[item.id].at) < last[item.id].delay || !r.desktop.receiving.enter(item.lane) {
-					return false
+		if err == nil {
+			maps.DeleteFunc(last, func(id string, _ attempt) bool { return !running[id] && !present[id] })
+		}
+
+		// A completion frees just its own lane. Do not walk all remaining
+		// requests again after each short operation.
+		start := func(lane receiverLane) {
+			for len(queues[lane]) > 0 && ctx.Err() == nil {
+				if lane == sessionLane && modelSessions >= 8 || lane != sessionLane && r.busy[lane] {
+					return
 				}
-				r.busy[item.lane] = true
+				item := queues[lane][0]
+				queues[lane][0] = incomingWork{}
+				queues[lane] = queues[lane][1:]
+				if time.Since(last[item.id].at) < last[item.id].delay {
+					continue
+				}
+				if !r.desktop.receiving.enter(lane) {
+					return
+				}
+				r.busy[lane] = true
+				if lane == sessionLane {
+					modelSessions++
+				}
 				running[item.id] = true
 				last[item.id] = attempt{time.Now(), last[item.id].delay}
-				wg.Go(func() { results <- finished{item, item.run(ctx)} })
-				return true
-			})
+				wg.Go(func() {
+					err := item.run(ctx)
+					r.desktop.receiving.leave(lane)
+					// On shutdown there is no reader. Every worker must still
+					// be able to release its slot and finish before Wait returns.
+					select {
+					case results <- finished{item.id, lane, err}:
+					case <-ctx.Done():
+					}
+				})
+			}
 		}
-		start()
+		for i, queue := range queues {
+			slices.SortStableFunc(queue, func(a, b incomingWork) int { return last[a.id].at.Compare(last[b.id].at) })
+			start(receiverLane(i))
+		}
 		for scanned := true; scanned; {
 			select {
 			case <-ctx.Done():
+				next.Stop()
 				return
-			case <-ticker.C:
+			case <-next.C:
 				scanned = false
 			case result := <-results:
-				id := result.work.id
-				delete(r.busy, result.work.lane)
-				r.desktop.receiving.leave(result.work.lane)
+				id, lane := result.id, result.lane
+				if lane == sessionLane {
+					modelSessions--
+				}
+				if lane != sessionLane || modelSessions == 0 {
+					delete(r.busy, lane)
+				}
 				delete(running, id)
 				var rejection *handoff.Rejection
 				if result.err != nil && !errors.As(result.err, &rejection) && ctx.Err() == nil {
@@ -393,7 +465,7 @@ func (r *folderReceiver) monitor(ctx context.Context) {
 				} else {
 					last[id] = attempt{at: last[id].at}
 				}
-				start()
+				start(lane)
 			}
 		}
 	}

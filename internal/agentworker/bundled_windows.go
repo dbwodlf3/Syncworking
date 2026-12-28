@@ -23,8 +23,12 @@ func nativeCandidates(dir, name string) []string {
 	}
 	root := filepath.Join(dir, "node_modules", "@openai")
 	native := "codex-win32-" + npmArch
-	bin := filepath.Join("vendor", target+"-pc-windows-msvc", "codex", file)
-	return append(candidates, filepath.Join(root, native, bin), filepath.Join(root, "codex", "node_modules", "@openai", native, bin), filepath.Join(root, "codex", bin))
+	for _, pkg := range []string{filepath.Join(root, native), filepath.Join(root, "codex", "node_modules", "@openai", native), filepath.Join(root, "codex")} {
+		vendor := filepath.Join(pkg, "vendor", target+"-pc-windows-msvc")
+		// Older packages used a codex directory in place of bin.
+		candidates = append(candidates, filepath.Join(vendor, "bin", file), filepath.Join(vendor, "codex", file))
+	}
+	return candidates
 }
 
 // The Store desktop app includes the native Codex CLI even when its

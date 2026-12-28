@@ -4,33 +4,80 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
+// Listing belongs to one read of a project. Tasks, questions and handoffs
+// share a directory with the entire file history. Keep only agent records
+// and sort each group by ID so that equal timestamps have a stable order.
+type Listing struct {
+	dir    string
+	groups map[string][]Record
+}
+
+type Record struct {
+	ID string
+	fs.DirEntry
+}
+
+func ReadListing(dir string) (*Listing, error) {
+	list := &Listing{dir: dir, groups: make(map[string][]Record)}
+	f, err := os.Open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return list, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	for {
+		entries, err := f.ReadDir(256)
+		for _, entry := range entries {
+			name, json := strings.CutSuffix(entry.Name(), ".json")
+			const idLength = 32
+			if !json || len(name) < idLength || !entry.Type().IsRegular() {
+				continue
+			}
+			prefix, id := name[:len(name)-idLength], name[len(name)-idLength:]
+			if projects.ValidID(id) {
+				list.groups[prefix] = append(list.groups[prefix], Record{id, entry})
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, records := range list.groups {
+		slices.SortFunc(records, func(a, b Record) int { return strings.Compare(a.ID, b.ID) })
+	}
+	return list, nil
+}
+
+// Records returns a read-only slice. A later request takes a new listing,
+// even if an in-place modification left the directory timestamp unchanged.
+func (l *Listing) Records(prefix string) []Record { return l.groups[prefix] }
+
 func RecordIDs(dir, prefix string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	list, err := ReadListing(dir)
+	if err != nil {
 		return nil, err
 	}
 	var ids []string
-	for _, entry := range entries {
-		if id, ok := recordID(entry, prefix); ok {
-			ids = append(ids, id)
-		}
+	for _, record := range list.Records(prefix) {
+		ids = append(ids, record.ID)
 	}
 	return ids, nil
-}
-
-func recordID(entry fs.DirEntry, prefix string) (string, bool) {
-	id, ok := strings.CutPrefix(entry.Name(), prefix)
-	id, suffix := strings.CutSuffix(id, ".json")
-	return id, ok && suffix && projects.ValidID(id) && entry.Type().IsRegular()
 }
 
 // The private key is known only to the caller. Peers receive the derived public

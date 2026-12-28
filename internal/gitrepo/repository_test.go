@@ -102,6 +102,59 @@ func TestGitWarningIsNotAChange(t *testing.T) {
 	}
 }
 
+func TestLocalBranchWithMatchingTag(t *testing.T) {
+	client, binding := testCheckout(t)
+	run(t, client, binding.Path, "tag", "main")
+	checkout, err := client.Inspect(binding.Path)
+	if err != nil || checkout.Branch != "main" {
+		t.Fatalf("branch with matching tag: %q, %v", checkout.Branch, err)
+	}
+	if pushed, err := new(Operations).Transfer(client, binding, true); err != nil || pushed {
+		t.Fatalf("expected an unchanged branch, got %v, %v", pushed, err)
+	}
+}
+
+func TestPullRechecksCheckoutAfterFetch(t *testing.T) {
+	for _, change := range []string{"switched branch", "edited file"} {
+		t.Run(change, func(t *testing.T) {
+			client, binding := testCheckout(t)
+			dir := binding.Path
+			local := filepath.Join(dir, "local.txt")
+			if err := os.WriteFile(local, []byte("original\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run(t, client, dir, "add", "local.txt")
+			run(t, client, dir, "commit", "-m", "local file")
+			before := run(t, client, dir, "rev-parse", "HEAD")
+			run(t, client, dir, "branch", "other")
+			run(t, client, dir, "commit", "--allow-empty", "-m", "incoming")
+			run(t, client, dir, "push", "origin", "main")
+			run(t, client, dir, "reset", "--keep", before)
+
+			// The remote helper runs between the initial check and the merge.
+			edit := "echo edited > '" + filepath.ToSlash(local) + "'"
+			if change == "switched branch" {
+				edit = "git -C '" + filepath.ToSlash(dir) + "' symbolic-ref HEAD refs/heads/other"
+			}
+			helper := testScript(t, "set -e\n"+edit+"\nexec git-upload-pack \"$@\"\n")
+			run(t, client, dir, "config", "remote.origin.uploadpack", helper)
+			if pulled, err := new(Operations).Transfer(client, binding, false); err == nil || pulled {
+				t.Errorf("updated a checkout that changed during fetch: %v, %v", pulled, err)
+			}
+			if got := run(t, client, dir, "rev-parse", "HEAD"); got != before {
+				t.Errorf("updated HEAD to %s", got)
+			}
+			if change == "switched branch" {
+				if head := run(t, client, dir, "symbolic-ref", "HEAD"); head != "refs/heads/other" {
+					t.Fatalf("branch = %q", head)
+				}
+			} else if got, err := os.ReadFile(local); err != nil || strings.TrimSpace(string(got)) != "edited" {
+				t.Fatalf("local change = %q, %v", got, err)
+			}
+		})
+	}
+}
+
 // An ignored file can be the only copy of its content, for example an .env file.
 func TestPullKeepsIgnoredFiles(t *testing.T) {
 	client, binding := testCheckout(t)

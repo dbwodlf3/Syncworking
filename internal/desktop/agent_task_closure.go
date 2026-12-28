@@ -19,10 +19,14 @@ type taskClosure struct {
 	Writer string `json:"writer_id"`
 }
 
-func (d *Desktop) taskClosures(dir string) (map[string]taskClosure, error) {
-	records, err := d.taskClosureRecords.Records(dir, "closure-", func(id string) (taskClosure, bool, error) {
-		c, found, err := manifest.ReadIntact[taskClosure](filepath.Join(dir, "closure-"+id+".json"))
-		return c, found && c.TaskID == id && c.Outcome == "closed" && !c.AnsweredAt.IsZero(), err
+func readTaskClosure(dir, id string) (taskClosure, bool, error) {
+	c, found, err := manifest.ReadIntact[taskClosure](filepath.Join(dir, "closure-"+id+".json"))
+	return c, found && c.TaskID == id && c.Outcome == "closed" && !c.AnsweredAt.IsZero(), err
+}
+
+func (w workListing) taskClosures() (map[string]taskClosure, error) {
+	records, err := w.desktop.taskClosureRecords.From(w.files, "closure-", func(id string) (taskClosure, bool, error) {
+		return readTaskClosure(w.dir, id)
 	})
 	closures := make(map[string]taskClosure, len(records))
 	for _, c := range records {

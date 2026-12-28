@@ -15,6 +15,8 @@ For the desktop app on macOS or Linux, build it from source with the Go and Wail
 
 ## Connect the shared folder
 
+Before linking a folder, check [where builds, tests and QA write files](https://github.com/dbwodlf3/Syncworking/blob/main/docs/projects.md#builds-tests-and-qa). Use `build/` and `outputs/` for local runs and copy only requested results to `handoffs/manual-<id>/`. Each PC has its own `.stignore`. Check the rules on every PC, including for nested projects and folders with custom rules.
+
 1. Open Syncworking on the same IPv4 LAN. On the first computer, choose **New project → Add folder → Link existing folder**, select the team's working folder and create the project. Sync starts automatically. For an existing project, open it on its Manager and select **Start sync** if it is stopped.
 2. On the Manager, open the project and select **Create connection code** under **Project devices**. If it is not shown, select **Invite PC** there first. On the joining computer, select **Join with a code**, enter the code, and choose **Request to join**. The Manager enters the first seven characters of the device ID shown there and selects **Approve access**. [Invitation guide](https://github.com/dbwodlf3/Syncworking/blob/main/docs/sharing.md)
 3. With sync running, check that the devices are connected and the expected files have arrived. Point each agent at that computer's local project folder. Later saves and deletions propagate to peers. If two devices edit the same file offline, select **Review conflicts** in the project and then **Compare** to see both versions. Agents can also inspect conflict copies and read the project's shared task list. [Local agent API](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md)
@@ -47,6 +49,18 @@ Syncworking adds, renews and removes only its own entries and leaves the rest of
 The connection and the hooks stay in place while Syncworking is closed. The tools then answer that it is not running, and the hooks let the client continue. Both work again as soon as Syncworking runs.
 
 On connection, the folder MCP tells the agent how to register an assignment, check overlapping edits and report a verified result. If this PC has a Syncthing conflict copy for a planned edit, the agent can compare it with the original before editing. The connector includes SSH and remote desktop instructions when those tools are available. The task hook checks the local folder inbox when you submit a prompt and points the agent to pending questions or handoffs. These instructions also reach sessions in projects with custom `AGENTS.md` files.
+
+### Work with several agent accounts
+
+To let one lead agent decide when to start other sessions, run the updated app and reconnect the updated folder MCP on the participating computers. Open **Agent cluster → Session settings** and select the folder. On the sending PC, turn on delegation and set the maximum sessions per task. On each receiving PC, add the locally signed-in accounts you want to offer. Enable each account deliberately. Both choices start off. Enabling sessions allows the selected providers to receive the instructions and declared text files and may consume paid usage.
+
+Users can give the lead one goal. It keeps simple or dependent work, and can dispatch independent parts through `orchestrate_work`. A user request to work alone wins. **Keep this task solo** stops that task's branches and prevents further session creation for it. [Capacity, account directories and limits](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md#let-the-lead-start-sessions)
+
+### Offer an already open session
+
+Open **Agent cluster** in the project. **Copy setup prompt** gives an interactive agent instructions to receive work. Paste it into the receiving session with the same shared folder open. Choose a public nickname for each account, for example `build` and `review`. Each session can supply its own `profile` with `tool` and `account_alias` or set `SYNCWORKING_AGENT_TOOL` and `SYNCWORKING_ACCOUNT_ALIAS` for its MCP process. Keep account credentials private.
+
+On the sending PC, select **Agents ready → Assign work**. To check the same offers from an AI client, call `get_cluster` for the current folder, or `get_project_cluster` through the management connection for the whole project. Use the public worker ID to target the correct session. [Account profiles, dedicated inboxes and other stdio clients](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-handoffs.md#coordinate-multiple-accounts)
 
 ### Disconnect a client
 
@@ -145,7 +159,7 @@ The task list shows **Awaiting owner verification** while the request is pending
 
 The PC that sent a request and the PC that received it can end it with **Cancel request** or, for an app session, **Stop app session**. This also ends the program that runs for the request.
 
-1. **Start.** Call `list_tasks` for active work and coordinate overlapping edits. Call `start_task` with your contributor/tool label, assignment and intended paths. Keep its private task key on this PC and save the returned revision. Call `start_task` again with the same key when the planned paths change.
+1. **Start.** Check `get_cluster` for open work and `list_tasks` for detailed reports. Coordinate overlapping edits. Call `start_task` with your contributor/tool label, assignment and intended paths. Keep its private task key on this PC and save the returned revision. Call `start_task` again with the same key when the planned paths change.
 2. **Update.** Call `update_task` for meaningful progress or blockers. Other agents see the latest report once the folder's project metadata syncs.
 3. **Finish.** Call `complete_task` with the result and any commit hash. For a designated committer, include the paths and a summary. Reports made while disconnected travel after sync resumes. [API requests and examples](https://github.com/dbwodlf3/Syncworking/blob/main/docs/agent-api.md#task-reporting)
 

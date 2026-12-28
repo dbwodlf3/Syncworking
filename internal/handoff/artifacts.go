@@ -25,15 +25,7 @@ func artifactPath(name string) bool {
 		return false
 	}
 	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
-		if projects.IsPrivateName(part) {
-			return false
-		}
-		base, _, _ := strings.Cut(part, ".")
-		switch base {
-		case "aux", "con", "nul", "prn", "conin$", "conout$":
-			return false
-		}
-		if len(base) == 4 && (strings.HasPrefix(base, "com") || strings.HasPrefix(base, "lpt")) && base[3] >= '1' && base[3] <= '9' {
+		if projects.IsPrivateName(part) || projects.IsWindowsDeviceName(part) {
 			return false
 		}
 		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {

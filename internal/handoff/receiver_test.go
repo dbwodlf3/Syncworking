@@ -266,8 +266,10 @@ func TestAgentQuestionsFollowRepliesAcrossClockSkew(t *testing.T) {
 			t.Fatal(err)
 		}
 		copyRecord(t, requester, worker, "request", job.ID)
-		for turn := range uint64(2) {
-			question := Progress{ID: job.ID, WorkerKey: workerKey, Status: "issue", Note: fmt.Sprint("Question ", turn), Revision: turn}
+		for i, note := range []string{"Which file?", "Which revision?", "Which revision?"} {
+			// A reply can lead to a different question or leave the same one open.
+			turn := uint64(i)
+			question := Progress{ID: job.ID, WorkerKey: workerKey, Status: "issue", Note: note, Revision: turn}
 			if _, err := worker.Report(ctx, question); err != nil {
 				t.Fatal(err)
 			}

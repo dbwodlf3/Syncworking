@@ -122,6 +122,17 @@ func newCompletionFixture(t *testing.T, note string) completionFixture {
 	return completionFixture{d, entry, task, dir}
 }
 
+// completionWork runs the same project pass as the receiver, without the
+// separate per-folder questions.
+func (r *folderReceiver) completionWork(ctx context.Context, entry projects.Entry) ([]incomingWork, error) {
+	listing, err := r.desktop.listWork(entry)
+	if err != nil {
+		return nil, err
+	}
+	checks, _, err := r.taskWork(ctx, listing)
+	return checks, err
+}
+
 func (f completionFixture) runChecks(t *testing.T, r *folderReceiver) int {
 	t.Helper()
 	work, err := r.completionWork(t.Context(), f.entry)

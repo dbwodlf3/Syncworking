@@ -88,7 +88,7 @@ export function createNearby({ perform, accept, onChange }) {
       if (latest !== request) return;
       failure = errorText(error);
     }
-    render();
+    if (!document.hidden) render();
     onChange();
   }
 
@@ -102,6 +102,7 @@ export function createNearby({ perform, accept, onChange }) {
 
   return {
     load, render, renderInvitations,
+    pendingInvitations: () => (current?.Invitations ?? []).filter((offer) => !offer.Ended).length,
     ownName: () => current?.Self.Name,
     names: () => devices().map(({ Name }) => Name),
     problem,

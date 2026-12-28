@@ -97,6 +97,8 @@ function fixtures(language) {
       const today = done.filter(task => task.updated_at > hoursAgo(24));
       return { tasks: [...open, ...done.slice(0, Math.max(finished, today.length))], handoffs: work.handoffs, finished: done.length };
     },
+    ProjectCluster: () => window.cluster,
+    SessionSettings: (_, id) => window.modelAccounts?.[id] ?? { auto: false, helpers: false, limit: 3, accounts: [] },
     RecentChanges: () => ({ Changes: window.recent, Indexing: Boolean(window.indexing) }), UnreceivedChanges: () => window.unsent,
     ProjectActivity: () => window.activity, ProjectFileHistory: () => window.versions,
     ActivityVersionPreview: () => ({ Mode: 'text', Text: 'Before' }),
@@ -210,6 +212,10 @@ function fixtures(language) {
     SaveGitFolder(id, folder, Path, Remote, RemoteBranch) { find(id).GitFolders[folder] = { Path, Remote, LocalBranch: window.checkout.Branch, RemoteBranch }; },
     SetModelReview(allowed) { window.review = { Allowed: allowed }; },
     CancelAgentHandoff() { work.handoffs = []; },
+    RequestAgentWork() { return 'new-job'; },
+    ReplyAgentWork() {},
+    SetSessionSettings(_, id, settings) { (window.modelAccounts ??= {})[id] = settings; },
+    KeepTaskSolo() { Object.assign(window.cluster.work[0], { decision: 'solo', can_keep_solo: false }); },
     CloseProjectTask(project, id) { Object.assign(work.tasks.find(task => task.id === id), { status: 'completed', can_close: false }); },
     CompleteProjectTask(project, id) { Object.assign(work.tasks.find(task => task.id === id), { status: 'completed', can_complete: false }); },
   };
@@ -257,6 +263,284 @@ async function openWindow(browser, language) {
 }
 
 const flows = {
+  async 'recover from malformed local display preferences'(page) {
+    await page.evaluate(() => {
+      localStorage.setItem('zoom', '1.5');
+      localStorage.setItem('seen-changes/b', '{}');
+    });
+    await page.reload();
+    await page.waitForSelector('#home-project-b');
+    await page.keyboard.press('Control+=');
+    assert.equal(await page.evaluate(() => window.zoom), 1.1);
+    await page.evaluate(() => {
+      window.recent = [{ FolderID: 'b0', Folder: 'Artwork', Path: 'example.txt', Time: new Date().toISOString(), DeviceID: 'NOTEBOOK' }];
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.click('#home-project-b');
+    await page.waitForSelector('#recent-changes button');
+    assert.equal(await page.locator('.new-change').count(), 0);
+  },
+
+  async 'release the control after a refresh fails'(page) {
+    const result = await page.evaluate(async () => {
+      const { createOperations } = await import('/operations.js');
+      const button = document.getElementById('create-project');
+      const errors = [];
+      let calls = 0;
+      const ops = createOperations({
+        selected: () => '', clearNotice() {}, report: error => errors.push(error.message),
+        refresh: async () => { if (calls === 1) throw new Error('refresh failed'); },
+      });
+      for (let i = 0; i < 2; i++) await ops.perform(button, () => { calls++; });
+      return { calls, errors, busy: button.hasAttribute('aria-busy') };
+    });
+    assert.deepEqual(result, { calls: 2, errors: ['refresh failed'], busy: false });
+  },
+
+  async 'keep a new draft while a project starts'(page) {
+    await page.click('#show-create');
+    await page.fill('#name', 'First project');
+    await page.click('#choose-folder');
+    await page.fill('#new-folder-name', 'Drafts');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => { window.hold.CreateProjectWithFolders = []; });
+    await page.click('#create-project:not([aria-disabled])');
+    await page.waitForFunction(() => window.hold.CreateProjectWithFolders.length === 1);
+    await page.fill('#name', 'Second project');
+    await page.evaluate(() => window.release('CreateProjectWithFolders'));
+    await page.waitForSelector('#create-project:not([aria-disabled])', { state: 'attached' });
+    assert.equal(await page.inputValue('#name'), 'Second project');
+    assert.ok(await page.isVisible('#create-panel'));
+    assert.equal(await page.locator('#selected-folders > li').count(), 1);
+    assert.equal(await page.evaluate(() => window.changes[0][2]), 'First project');
+  },
+
+  async 'keep edits made at the same time distinct'(page) {
+    await page.evaluate(() => {
+      const file = { FolderID: 'b0', Folder: 'Artwork', Path: 'notes.md', AuthorVerified: true, Time: new Date().toISOString() };
+      const original = { ...file, Comparison: 'baseline', After: 'first' };
+      const next = { ...file, Comparison: 'text', Before: 'first', After: 'second' };
+      window.versions = { Versions: [next, original] };
+      window.activity = { Contributors: [{ DeviceID: 'NOTEBOOK', Name: 'Notebook', Files: [next] }] };
+    });
+    await page.click('#home-project-b');
+    await page.click('#show-project-activity');
+    await page.click('#activity-devices .activity-files button');
+    await page.waitForSelector('#activity-history-diff .diff-line');
+    const select = '#activity-history-version';
+    const labels = await page.locator(select + ' option').allTextContents();
+    assert.equal(new Set(labels).size, 2);
+    await page.selectOption(select, { index: 1 });
+    await page.waitForSelector('#activity-history-diff pre');
+    await page.click('#refresh-activity-history');
+    await page.waitForSelector('#activity-history-diff pre');
+    assert.equal(await page.$eval(select, s => s.selectedIndex), 1);
+    await page.snap('history-same-time');
+  },
+
+  async 'read the conflict marker from the file name'(page) {
+    await page.evaluate(() => {
+      const path = '/archive.sync-conflict-20260101-123400-AAAAAAA/report';
+      window.catalog.FileConflicts.b = [{
+        Original: path + '.md', Copies: [path + '.sync-conflict-20260202-120000-NOTEBOO.md'],
+      }];
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.click('#project-needs [data-id="conflicts/b"] button');
+    await page.waitForFunction(() => document.querySelector('.conflict-reason')?.textContent.includes('Notebook'));
+    await page.click('#file-conflict-list [data-action="compare"]');
+    await page.waitForSelector('#conflict-detail-content .diff-line');
+    assert.deepEqual(await page.locator('#conflict-detail-files strong').evaluateAll(nodes => nodes.map(n => n.dataset.kind)), ['original', 'copy']);
+  },
+
+  async 'retry an unsaved input report before a restart'(page) {
+    await page.click('#show-join');
+    await page.evaluate(() => { window.fail.SetUnsavedInput = 'not delivered'; });
+    await page.fill('#code', 'draft');
+    await page.waitForFunction(() => document.getElementById('join-notice').textContent === 'not delivered');
+    await page.evaluate(() => { delete window.fail.SetUnsavedInput; });
+    await page.waitForFunction(() => window.unsaved === true);
+  },
+
+  async 'follow a delegation tree and configure local accounts'(page) {
+    await page.evaluate(() => {
+      const at = new Date().toISOString();
+      const lead = { tool: 'Codex', account_alias: 'lead' };
+      const ui = { tool: 'Claude', account_alias: 'ux' };
+      const test = { tool: 'Antigravity', account_alias: 'qa' };
+      const copy = { tool: 'Codex', account_alias: 'docs' };
+      const base = { updated_at: at, folder_id: 'a0', state: 'working' };
+      const root = { ...base, kind: 'task', title: 'Improve keyboard navigation', id: 't1', profile: lead, agent: 'Codex', device: 'Main PC', decision: 'parallel', can_keep_solo: true, revision: 4 };
+      const link = { root_id: root.id, root_title: root.title, parent_id: root.id, ref: 'layout', depth: 1, reason: 'parallel' };
+      const one = { ...base, id: 'h1', kind: 'handoff', title: 'Review keyboard focus', profile: lead, agent: 'Codex', device: 'Main PC',
+        worker_agent: 'Claude', worker_profile: ui, worker_device: 'Studio PC', service: 'agent.session', local: true,
+        session: link, code: 'working.helper' };
+      const child = { ...one, id: 'child', local: false, title: 'Verify narrow layouts', profile: ui, agent: 'Claude', device: 'Studio PC',
+        worker_agent: 'Antigravity', worker_profile: test, worker_device: 'Notebook', code: 'working.agent',
+        session: { ...link, depth: 2, parent_id: one.id, ref: 'specialist', reason: 'helper' } };
+      const two = { ...one, id: 'h2', title: 'Write shortcut guide', worker_agent: 'Codex', worker_profile: copy, state: 'completed', code: '',
+        session: { ...link, ref: 'copy' }, output: 'handoffs/example/keys.md', delivered: true };
+      const seat = { status: 'ready', slots: 2, running: 1, remaining: 8, daily_limit: 10 };
+      const worker = { id: 'acbd1234', updated_at: at, folder_id: 'a0', profile: ui, agent: 'Claude', device_id: 'STUDIO1-PC', device: 'Studio PC',
+        service: 'agent.session', readiness: 'ready', tags: ['ui', 'review'], seat: { ...seat, gpu: { idle_percent: 75, free_mib: 8192, sampled_at: at } },
+        resources: { cpu_idle_percent: 68, available_memory_mib: 18432, sampled_at: at } };
+      window.cluster = { checked_at: at, connections_known: true, sessions: [child, one, two], work: [root, one, child],
+        session_policies: [{ folder_id: 'a0', auto: true, max_sessions: 3, helpers: true }],
+        workers: [worker, { ...worker, profile: copy, tags: ['docs'], agent: 'Codex', id: 'babefeed', seat: { ...seat, running: 0 } },
+          { ...worker, profile: test, agent: 'Antigravity', id: 'd6ad274a', device: 'Notebook', device_id: 'MOBILE1-PC',
+            tags: ['qa'], readiness: 'busy', seat: { ...seat, slots: 1, status: 'busy' } }] };
+    });
+    await page.click('#home-project-a');
+    await page.click('#show-cluster');
+    await page.waitForSelector('#cluster-work [data-depth="2"]');
+    const ids = () => page.locator('#cluster-work > li').evaluateAll(rows => rows.map(r => r.dataset.id));
+    assert.deepEqual(await ids(), ['t1', 'h1', 'child', 'h2']);
+    assert.equal(await page.textContent('#cluster-filters label:has([value="tree"]) strong'), '3');
+    assert.match(await page.textContent('#cluster-devices'), /8\/10/);
+    assert.match(await page.textContent('#cluster-devices'), /75%/);
+    assert.equal(await page.locator('#cluster-work [data-action="stop"]:visible').count(), 1);
+    await page.snap('sessions');
+    await page.fill('#cluster-search', 'narrow');
+    assert.deepEqual(await ids(), ['t1', 'h1', 'child', 'h2']);
+    await page.fill('#cluster-search', '');
+    await page.click('#cluster-settings');
+    await page.waitForSelector('#session-options:enabled');
+    assert.equal(await page.isChecked('#session-auto'), false);
+    assert.equal(await page.isEnabled('#session-limit'), false);
+    await page.check('#session-auto');
+    await page.check('#session-helpers');
+    await page.click('#session-add');
+    const account = '#session-accounts li:first-child';
+    await page.fill(account + ' [name="alias"]', 'review');
+    await page.fill(account + ' [name="tags"]', 'ui, code');
+    await page.check(account + ' [name="enabled"]');
+    await page.snap('session-settings');
+    await page.click('#session-save');
+    await page.click('#confirm-dialog [value="cancel"]');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.click('#session-save');
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.changed(1);
+    const [action, project, folder, settings] = await page.evaluate(() => window.changes[0]);
+    assert.deepEqual([action, project, folder, settings.auto, settings.limit, settings.helpers], ['SetSessionSettings', 'a', 'a0', true, 3, true]);
+    assert.deepEqual(settings.accounts[0], { provider: 'codex', alias: 'review', home: '', enabled: true, tags: ['ui', 'code'], slots: 1, daily_limit: 10, timeout_seconds: 600 });
+    await page.click('#cluster-settings');
+    await page.waitForSelector(account);
+    await page.selectOption(account + ' [name="provider"]', 'antigravity');
+    assert.ok(await page.isDisabled(account + ' [name="home"]'));
+    await page.setViewportSize({ width: 320, height: 256 });
+    await page.snap('session-settings-small');
+    assert.ok(await page.evaluate(() => document.getElementById('session-settings').scrollWidth <= document.getElementById('session-settings').clientWidth));
+    await page.keyboard.press('Escape');
+    await page.snap('session-tree-small');
+    await page.setViewportSize({ width: 1130, height: 800 });
+    await page.click('#cluster-work [data-action="stop"]:visible');
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.changed(2);
+    assert.deepEqual(await page.evaluate(() => window.changes[1]), ['CancelAgentHandoff', 'a', 'a0', 'h1']);
+    await page.click('#cluster-work [data-action="solo"]:visible');
+    await page.click('#confirm-dialog [value="confirm"]');
+    await page.changed(3);
+    assert.deepEqual(await page.evaluate(() => window.changes[2]), ['KeepTaskSolo', 'a', 'a0', 't1', 4]);
+    assert.equal(await page.locator('#cluster-work [data-action="solo"]:visible').count(), 0);
+  },
+
+  async 'coordinate agents across PCs and accounts'(page) {
+    await page.evaluate(() => {
+      const at = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+      const profile = (tool, account_alias) => ({ tool, account_alias });
+      const editor = profile('Codex', 'product');
+      const atlas = profile('Claude', 'atlas');
+      const studio = { device: 'Studio PC', device_id: 'STUDIO-PC', folder_id: 'a0', updated_at: at(1), readiness: 'ready' };
+      window.cluster = {
+        checked_at: at(0), connections_known: true,
+        workers: [
+          { ...studio, id: '11223344' + 'a'.repeat(24), agent: 'Claude', profile: atlas, capabilities: 'UI review · accessibility', tags: ['web', 'qa'] },
+          { ...studio, id: '55667788' + 'b'.repeat(24), agent: 'Claude', profile: profile('Claude', 'draft'), readiness: 'busy', pending_jobs: 1, capabilities: 'Documentation' },
+          { ...studio, id: 'aabbccdd' + 'c'.repeat(24), agent: 'wasi', service: 'compute.wasi', capabilities: 'WASI Preview 1',
+            resources: { sampled_at: at(1), cpu_idle_percent: 76, available_memory_mib: 1024 }, short_of: ['memory'] },
+          { ...studio, id: '22334455' + 'd'.repeat(24), device: 'Notebook', device_id: 'NOTEBOOK', folder_id: 'a1', agent: 'Codex', profile: editor, readiness: 'disconnected', capabilities: 'Build tests' },
+        ],
+        work: [
+          { id: 'h1', kind: 'handoff', title: 'Check the navigation', device: 'My PC', agent: 'Codex', profile: editor, worker_device: 'Studio PC', worker_agent: 'Claude',
+            worker_profile: profile('Claude', 'draft'), state: 'issue', action: 'reply_handoff', revision: 3, reply_revision: 1, note: 'Include the mobile layout?', updated_at: at(2), folder_id: 'a0' },
+          { id: 't1', kind: 'task', title: 'Polish the texts', agent: 'Codex', profile: editor, device: 'My PC', note: 'Updated the workspace labels.', next_step: 'Check the small window.', state: 'working', updated_at: at(4), folder_id: 'a0' },
+          { id: 't2', kind: 'task', title: 'Sort the icons', agent: 'Antigravity', profile: profile('Antigravity', 'design'), device: 'Notebook', state: 'unconfirmed', updated_at: at(1600), folder_id: 'a1' },
+        ],
+      };
+    });
+    await page.click('#home-project-a');
+    await page.click('#show-cluster');
+    await page.waitForSelector('#cluster-work > li');
+    const counts = () => page.locator('#cluster-filters label:not(:has([value="tree"])) strong').allTextContents();
+    assert.deepEqual(await counts(), ['3', '1', '1', '1']);
+    assert.equal(await page.locator('#cluster-devices > li').count(), 2);
+    assert.match(await page.textContent('#cluster-devices'), /76%/);
+    assert.equal(await page.locator('#cluster-devices [data-low="true"]').count(), 1);
+    assert.match(await page.textContent('#cluster-work'), /product.*→.*draft/);
+    await page.snap('cluster');
+    await page.click('#cluster-devices .cluster-services:not([hidden]) summary');
+    assert.ok(await page.isVisible('#cluster-devices .cluster-services [data-action="copy"]'));
+    assert.equal(await page.locator('#cluster-devices .cluster-services [data-action="assign"]:visible').count(), 0);
+    await page.click('#cluster-copy-guide');
+    await page.waitForFunction(() => window.clipboard?.includes('wait_for_work'));
+    await page.fill('#cluster-search', 'Claude atlas');
+    assert.deepEqual(await counts(), ['0', '0', '0', '1']);
+    await page.click('#cluster-devices [data-action="copy"]');
+    await page.waitForFunction(() => window.clipboard === window.cluster.workers[0].id);
+    await page.fill('#cluster-search', '');
+    await page.selectOption('#cluster-folder', 'a1');
+    assert.deepEqual(await counts(), ['1', '0', '0', '0']);
+    await page.selectOption('#cluster-folder', '');
+    await page.click('#cluster-filters label:has([value="ready"])');
+    assert.equal(await page.locator('#cluster-devices [data-action="assign"]:visible').count(), 1);
+    await page.click('#cluster-devices [data-action="assign"]:visible');
+    assert.ok(await page.isVisible('#assignment-warning'));
+    await page.fill('#assignment-title', 'Check the sidebar');
+    await page.fill('#assignment-note', 'Review keyboard navigation.');
+    await page.fill('#assignment-inputs', 'src/sidebar.js\n docs/keys.md ');
+    await page.fill('#assignment-outputs', 'review/results.md');
+    await page.snap('cluster-assign');
+    await page.fill('#assignment-note', '테스트'.repeat(512));
+    await page.click('#assignment-send');
+    await page.waitForSelector('#assignment-dialog .notice:visible');
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.fill('#assignment-note', 'Review keyboard navigation.');
+    await page.evaluate(() => { window.fail.RequestAgentWork = 'No longer ready'; });
+    await page.click('#assignment-send');
+    await page.waitForSelector('#assignment-dialog .notice:visible');
+    assert.equal(await page.inputValue('#assignment-title'), 'Check the sidebar');
+    await page.evaluate(() => { delete window.fail.RequestAgentWork; });
+    await page.click('#assignment-send:not([aria-disabled])');
+    await page.changed(1);
+    const [action, project, folder, request] = await page.evaluate(() => window.changes[0]);
+    assert.deepEqual([action, project, folder, request.worker_id], ['RequestAgentWork', 'a', 'a0', '11223344' + 'a'.repeat(24)]);
+    assert.deepEqual(request.input_paths, ['src/sidebar.js', 'docs/keys.md']);
+    assert.deepEqual(request.output_paths, ['review/results.md']);
+    assert.match(request.request_key, /^[0-9a-f]{32}$/);
+    await page.click('#cluster-filters label:has([value="action"])');
+    await page.click('#cluster-work [data-action="reply"]');
+    assert.ok(await page.isHidden('#assignment-warning'));
+    await page.fill('#assignment-note', 'Yes');
+    await page.click('#assignment-send:not([aria-disabled])');
+    await page.changed(2);
+    assert.deepEqual(await page.evaluate(() => window.changes[1]), ['ReplyAgentWork', 'a', 'a0', 'h1', 3, 1, 'Yes']);
+    await page.click('#cluster-work [data-id="t1"] button.cluster-open');
+    await page.waitForSelector('#project-task-list [data-id="t1"] details[open]');
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 620, height: 460 });
+    await page.snap('cluster-small');
+    await page.setViewportSize({ width: 320, height: 256 });
+    assert.ok(await page.evaluate(() => {
+      const area = document.querySelector('#cluster-dialog .dialog-body');
+      return area.scrollWidth <= area.clientWidth;
+    }));
+    await page.evaluate(() => { window.fail.ProjectCluster = 'Unavailable'; });
+    await page.waitForSelector('#cluster-message[data-error="true"]', { timeout: 9500 });
+    assert.deepEqual(await counts(), ['3', '1', '1', '0']);
+    assert.equal(await page.locator('#cluster-devices [data-action="assign"]:visible').count(), 0);
+  },
+
   async 'find a project and answer a request'(page) {
     await page.snap('home');
     await page.fill('#home-query', 'design artwork');
@@ -555,6 +839,66 @@ const flows = {
     await page.waitForFunction(() => document.querySelectorAll('#project-needs > li').length === 1);
     await page.locator('#project-needs button').last().press('Enter');
     await page.focused('#home-title');
+  },
+
+  async 'work summaries start in small groups and forget removed projects'(page) {
+    const result = await page.evaluate(async () => {
+      const { createProjectNow } = await import('/project-now.js');
+      const ids = Array.from({ length: 12 }, (_, i) => 'fixture-' + i);
+      const actual = window.desktop;
+      const started = [];
+      let active = 0, peak = 0;
+      let resume;
+      const gate = new Promise(resolve => { resume = resolve; });
+      window.desktop = async (method, args) => {
+        if (method !== 'ProjectWork' || !ids.includes(args[0])) return actual(method, args);
+        started.push(args[0]);
+        peak = Math.max(peak, ++active);
+        await gate;
+        active--;
+        return { tasks: [], handoffs: [], finished: 0 };
+      };
+      const readings = createProjectNow({ getProject: () => ({}), getRunning: () => ids, onChange() {} });
+      try {
+        const all = readings.loadAllWork();
+        const initial = started.length;
+        readings.retain(ids.slice(1, -1)); // An in-flight project and a queued one disappear.
+        resume();
+        await all;
+        return { initial, peak, started, retained: ids.filter(id => readings.get(id).work) };
+      } finally {
+        window.desktop = actual;
+      }
+    });
+    assert.equal(result.initial, 3);
+    assert.equal(result.peak, 3);
+    assert.deepEqual(result.started, Array.from({ length: 11 }, (_, i) => 'fixture-' + i));
+    assert.deepEqual(result.retained, result.started.slice(1));
+  },
+
+  async 'a late reply does not restart project polling in the tray'(page) {
+    await page.click('#home-project-a');
+    await page.waitForSelector('#project');
+    await page.evaluate(() => { window.hold.Status = []; });
+    await page.waitForFunction(() => window.hold.Status.length > 0);
+    await page.evaluate(() => {
+      const read = window.desktop;
+      window.detailReads = [];
+      window.desktop = (method, args) => {
+        if (['Status', 'RecentChanges', 'UnreceivedChanges'].includes(method)) window.detailReads.push(method);
+        return read(method, args);
+      };
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.release('Status');
+    });
+    await page.waitForTimeout(2200); // Past the normal 1.8 second status interval.
+    assert.deepEqual(await page.evaluate(() => window.detailReads), []);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForFunction(() => ['Status', 'RecentChanges', 'UnreceivedChanges'].every(method => window.detailReads.includes(method)), null, { timeout: 1500 });
   },
 
   async 'look again from the tray'(page) {
@@ -1390,6 +1734,17 @@ const flows = {
       [['RemoveProject', 'b'], ['RemoveProject', 'a'], ['RemoveProject', 'd'], ['StopProject', 'e']]);
   },
 
+  async 'show an unassigned folder without a local path'(page) {
+    await page.evaluate(() => { delete window.catalog.Projects[3].Project.Folders[0].Path; });
+    await page.click('#home-project-d');
+    const row = '#folders [data-id="d/d0"]';
+    await page.waitForSelector(row + ' [data-action="relocate"]');
+    assert.ok(await page.isHidden(row + ' [data-action="open"]'));
+    await page.click(row + ' [data-action="manage"]');
+    assert.ok(await page.isHidden(row + ' [data-action="git"]'));
+    assert.ok(await page.isVisible(row + ' [data-action="unshare"]'));
+  },
+
   async 'show where a folder is now'(page) {
     await page.evaluate(() => {
       const missing = { ID: 'd0', State: 'missing', Error: '폴더를 찾을 수 없습니다. 드라이브 연결과 경로를 확인하세요' };
@@ -1401,6 +1756,12 @@ const flows = {
       await page.evaluate(chosen => { window.chosen = chosen; }, path);
       await page.click(locate);
     };
+    await page.evaluate(() => { window.fail.IsMovedFolder = 'unavailable'; });
+    await choose('/unverified/Archives');
+    await page.waitForSelector(locate + ':not([aria-busy])');
+    assert.ok(await page.isHidden('#confirm-dialog'));
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+    await page.evaluate(() => { delete window.fail.IsMovedFolder; });
     await choose('/moved/Archives');
     await page.changed(1);
     // The files of any other folder go to every device.
@@ -2231,6 +2592,10 @@ const flows = {
     await page.click('#choose-folder');
     await page.click('#add-folder-form [type="submit"]');
     assert.notEqual(await page.evaluate(() => document.getElementById('new-folder-name').validationMessage), '');
+    await page.fill('#new-folder-name', '   ');
+    await page.keyboard.press('Enter');
+    assert.ok(await page.isVisible('#new-folder-name'));
+    assert.equal(await page.locator('#selected-folders > li').count(), 0);
     await page.fill('#new-folder-name', 'Drafts');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#selected-folders .path')?.textContent === '/projects/Brand refresh/Drafts');
@@ -2291,6 +2656,8 @@ const flows = {
     await page.waitForSelector('#project');
     await page.keyboard.press('F6');
     await page.focused('#show-project-settings');
+    await page.keyboard.press('Tab');
+    await page.focused('#show-cluster');
     await page.keyboard.press('F6');
     await page.focused('#sidebar-project-b');
     await page.click('#show-settings');

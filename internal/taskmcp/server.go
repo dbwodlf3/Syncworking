@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
+	"github.com/dbwodlf3/Syncworking/internal/handoff"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -38,6 +39,11 @@ func Run(ctx context.Context, args []string, version string) error {
 		return runProjectServer(ctx, api, version)
 	}
 	c := &connection{api: api, expectedFolder: options.FolderID, clientName: "codex"}
+	// Only intentionally public labels are read. Never inspect provider logins.
+	c.profile = handoff.AgentProfile{Tool: os.Getenv("SYNCWORKING_AGENT_TOOL"), AccountAlias: os.Getenv("SYNCWORKING_ACCOUNT_ALIAS")}
+	if !c.profile.Valid() {
+		return errors.New("set both SYNCWORKING_AGENT_TOOL and SYNCWORKING_ACCOUNT_ALIAS to short public labels, or leave both unset")
+	}
 	if options.TaskHook != "" {
 		c.clientName, c.contact = options.TaskHook, "hook"
 		return c.taskHook(ctx, os.Stdin, os.Stdout)

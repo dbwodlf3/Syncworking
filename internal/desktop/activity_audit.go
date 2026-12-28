@@ -191,6 +191,9 @@ func (s *activityScan) read(audit io.Reader) error {
 		if _, shared := s.session.project.FolderByID(event.Data.Folder); !shared || !event.changesFile() {
 			continue
 		}
+		// Conflict copies are excluded from shared history. Keep a local
+		// scan hint before observe applies that filter.
+		s.session.conflictChanges.Note(event.Data.Folder, event.Data.Path)
 		if err := s.observe(event); err != nil {
 			return err
 		}

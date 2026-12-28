@@ -127,9 +127,10 @@ func TestDeletedStorageIsCreatedAgain(t *testing.T) {
 
 func TestFailedChangeFreesItsNames(t *testing.T) {
 	store := Store{Directory: t.TempDir(), FolderRoot: filepath.Join(t.TempDir(), "managed")}
+	var plan PendingStorage
 	prepare := func() Entry {
 		t.Helper()
-		entry, err := store.PrepareHostProject(DefaultSpaceID, "Studio", nil, []string{"Docs", "Media"})
+		entry, err := plan.PrepareHostProject(store, DefaultSpaceID, "Studio", nil, []string{"Docs", "Media"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +148,10 @@ func TestFailedChangeFreesItsNames(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(docs, ".stfolder", "marker"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	store.DiscardFolders(entry, entry.Project.Folders)
+	if err := os.WriteFile(filepath.Join(docs, ".stfolder", "syncthing-folder-abcdef.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan.Discard(store)
 	if _, err := os.Lstat(filepath.Join(store.FolderRoot, "Default")); !os.IsNotExist(err) {
 		t.Fatal("left directories behind", err)
 	}
@@ -158,12 +162,111 @@ func TestFailedChangeFreesItsNames(t *testing.T) {
 	if err := os.WriteFile(notes, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store.DiscardFolders(entry, entry.Project.Folders)
+	plan.Discard(store)
 	if data, err := os.ReadFile(notes); err != nil || string(data) != "keep" {
 		t.Fatal("removed a directory with files", err)
 	}
 	if _, err := os.Lstat(docs); !os.IsNotExist(err) {
 		t.Fatal("kept an empty directory", err)
+	}
+}
+
+func TestDiscardKeepsReplacedStorage(t *testing.T) {
+	for _, mode := range []string{"receive", "create", "add"} {
+		for _, replace := range []string{"project", "folder", "linked folder"} {
+			t.Run(mode+"/"+replace, func(t *testing.T) {
+				store := Store{Directory: t.TempDir(), FolderRoot: t.TempDir()}
+				entry := makeSpaceTestEntry("a", DefaultSpaceID, "Work")
+				entry.Project.Folders = []Folder{{ID: entry.ID + "-01", Name: "Docs"}}
+				var plan PendingStorage
+				var err error
+				switch mode {
+				case "receive":
+					err = plan.Assign(store, &entry, nil)
+				case "create":
+					entry, err = plan.PrepareHostProject(store, DefaultSpaceID, "Work", nil, []string{"Docs"})
+				case "add":
+					err = plan.AddFolder(store, &entry, &entry.Project.Folders[0])
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir := entry.Project.Folders[0].Path
+				moved := dir
+				if replace == "project" {
+					moved = filepath.Dir(dir)
+				}
+				if err := os.Rename(moved, moved+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				if replace == "linked folder" {
+					target := t.TempDir()
+					testlink.Directory(t, dir, target)
+					dir = target
+				} else if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				settings := filepath.Join(dir, ".stignore")
+				if err := os.WriteFile(settings, []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				plan.Discard(store)
+				if data, err := os.ReadFile(settings); err != nil || string(data) != "keep" {
+					t.Fatalf("removed another folder's settings: %q, %v", data, err)
+				}
+			})
+		}
+	}
+}
+
+func TestDiscardKeepsExistingContainers(t *testing.T) {
+	for _, existing := range []string{"space", "project"} {
+		t.Run(existing, func(t *testing.T) {
+			store := Store{Directory: t.TempDir(), FolderRoot: t.TempDir()}
+			entry := makeSpaceTestEntry("a", DefaultSpaceID, "Work")
+			dir := filepath.Join(store.FolderRoot, "Default")
+			if existing == "project" {
+				entry.StorageDirectory = filepath.Join("Default", "Work")
+				dir = filepath.Join(dir, "Work")
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			var plan PendingStorage
+			folder := Folder{ID: entry.ID + "-01", Name: "Docs"}
+			if err := plan.AddFolder(store, &entry, &folder); err != nil {
+				t.Fatal(err)
+			}
+			plan.Discard(store)
+			if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+				t.Fatalf("changed a preexisting directory: %v, %v", left, err)
+			}
+		})
+	}
+}
+
+func TestFailedCreationLeavesUnexpectedContents(t *testing.T) {
+	for _, name := range []string{".stfolder", ".stignore"} {
+		t.Run(name, func(t *testing.T) {
+			store := Store{Directory: t.TempDir(), FolderRoot: t.TempDir()}
+			var plan PendingStorage
+			entry, err := plan.PrepareHostProject(store, DefaultSpaceID, "Studio", nil, []string{"Docs"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(entry.Project.Folders[0].Path, name)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			notes := filepath.Join(dir, "syncthing-folder-notes.txt")
+			if err := os.WriteFile(notes, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			plan.Discard(store)
+			if data, err := os.ReadFile(notes); err != nil || string(data) != "keep" {
+				t.Fatalf("removed unexpected content: %q, %v", data, err)
+			}
+		})
 	}
 }
 

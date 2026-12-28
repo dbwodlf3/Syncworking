@@ -10,6 +10,25 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/agentapi"
 )
 
+func TestReadOnlyToolInputs(t *testing.T) {
+	for _, tc := range []struct {
+		tool, input string
+		edit        bool
+	}{
+		{"exec_command", `{"cmd":"git status --short"}`, false},
+		{"exec_command", `{"command":"rg --files"}`, false},
+		{"PowerShell", `{"command":"Get-Content notes.txt"}`, false},
+		{"exec_command", `{"cmd":"npm run build"}`, true},
+		{"exec_command", `{"cmd":"npm test","command":"pwd"}`, true},
+		{"Edit", `{"command":"pwd","file_path":"notes.txt"}`, true},
+	} {
+		event := hookEvent{Name: "PreToolUse", Tool: tc.tool, Input: json.RawMessage(tc.input)}
+		if event.applies() != tc.edit {
+			t.Errorf("%s %s: expected edit = %v", tc.tool, tc.input, tc.edit)
+		}
+	}
+}
+
 // The hint leads to a tool that only a connection with a fixed folder offers.
 func TestPromptHookNamesAShortage(t *testing.T) {
 	const hint = "This PC is short of memory now."

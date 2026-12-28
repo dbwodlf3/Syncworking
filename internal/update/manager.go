@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -92,19 +93,36 @@ func reclaim(exe, cache string) {
 	for _, entry := range entries {
 		path := filepath.Join(directory, entry.Name())
 		switch {
-		case entry.IsDir() && strings.HasPrefix(entry.Name(), "wails-update-"):
+		case entry.IsDir() && numbered(entry.Name(), "wails-update-"):
 			files, _ := os.ReadDir(path)
 			for _, file := range files {
-				if strings.HasPrefix(file.Name(), "Syncworking-") {
-					_ = os.Rename(filepath.Join(path, file.Name()), cache)
+				if !file.Type().IsRegular() {
+					continue
+				}
+				target := filepath.Join(path, file.Name())
+				if file.Name() == ".artifact" {
+					_ = os.Remove(target)
+					continue
+				}
+				tag := strings.TrimSuffix(strings.TrimPrefix(file.Name(), "Syncworking-"), "-windows-amd64.exe")
+				if _, valid := releaseVersionParts(tag); valid && file.Name() == patchName(tag) {
+					_ = os.Rename(target, cache)
 				}
 			}
-			_ = os.Remove(filepath.Join(path, ".artifact"))
 			_ = os.Remove(path)
-		case entry.Name() == name+".bak", strings.HasPrefix(entry.Name(), name+".old."):
+		case entry.Type().IsRegular() && (entry.Name() == name+".bak" || numbered(entry.Name(), name+".old.")):
 			_ = os.Remove(path)
 		}
 	}
+}
+
+func numbered(name, prefix string) bool {
+	suffix, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return false
+	}
+	_, err := strconv.ParseUint(suffix, 10, 64)
+	return err == nil
 }
 
 func (m *Manager) Info() Info {
@@ -122,9 +140,9 @@ func (m *Manager) current() Info {
 	info.Supported = true
 	if m.release != nil {
 		info.Latest, info.Notes = m.release.Version, updateNotes+m.release.Version
-		// The engine publishes the path before it announces the update, so a
-		// listener that reads the state in response already finds it ready.
-		if m.engine.DownloadedPath() != "" {
+		// A check leaves the staged release available offline. Once we start
+		// replacing it, the previous path says nothing about the new download.
+		if m.engine.State() == updater.StateReady || info.State == Checking && m.engine.DownloadedPath() != "" {
 			info.State, info.Error = Ready, ""
 		}
 	}
@@ -189,6 +207,9 @@ func (m *Manager) prepare(maxAge time.Duration) (string, error) {
 	defer m.work.Unlock()
 	if err := m.ctx.Err(); err != nil {
 		return "", err
+	}
+	if m.restarting {
+		return "", ErrNotReady
 	}
 	staged := m.staged()
 	if staged != nil && time.Since(m.checked) < maxAge {

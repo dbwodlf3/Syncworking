@@ -124,10 +124,12 @@ func TestDamagedProjectBaselineIsReplaced(t *testing.T) {
 	}
 	session := &syncSession{role: "host", manifestDir: t.TempDir()}
 	baseline := filepath.Join(session.manifestDir, "baseline.json")
-	putFixture(t, baseline, "")
-	for _, session.role = range []string{"guest", "host"} {
-		if merged, err := session.mergeProject(project); err != nil || len(merged.project.Folders) != 1 {
-			t.Fatalf("%s cannot use the project: %+v, %v", session.role, merged, err)
+	for _, contents := range []string{"", "null"} {
+		putFixture(t, baseline, contents)
+		for _, session.role = range []string{"guest", "host"} {
+			if merged, err := session.mergeProject(project); err != nil || len(merged.project.Folders) != 1 {
+				t.Fatalf("%s cannot use the project with baseline %q: %+v, %v", session.role, contents, merged, err)
+			}
 		}
 	}
 	if err := session.writeProjectManifest(project); err != nil {

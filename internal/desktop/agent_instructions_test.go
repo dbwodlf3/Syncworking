@@ -44,9 +44,10 @@ func TestAgentInstructions(t *testing.T) {
 	begun, _ := cut(earlier, "receiver")
 	_, others := cut(latest, "conflict-review")
 	others = strings.Replace(others, "<!-- syncworking:task-lifecycle -->\n", "", 1)
-	// A section that is new since then follows the text of the team.
+	// Sections that are new since then follow the text of the team.
 	_, added := cut(latest, "peer-runs")
-	added = "\n" + strings.TrimSpace(guidanceSections(added)[1]) + "\n"
+	added, _ = cut(added, "task-lifecycle")
+	added = "\n" + strings.TrimSpace(added) + "\n"
 	const own, tail = "# Team notes\n\nOnly the maintainer commits.\n\n", "Ask before you change shared assets.\n"
 	const korean = "\uFEFF# 팀 규칙\r\n\r\n한 사람만 커밋합니다."
 	crlf := strings.NewReplacer("\n", "\r\n")

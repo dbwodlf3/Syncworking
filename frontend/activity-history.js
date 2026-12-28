@@ -8,10 +8,19 @@ const modeTexts = {
   same: 'sameConflictText', pending: 'activityPending',
 };
 
+// A clock can give several edits the same timestamp. Keep the selection
+// with the recorded text even when another version arrives during indexing.
+const versionKey = ({ Time, Comparison, Before, After }) => [Time, Comparison, Before, After].join('/');
+
 // The app indexes a long history in steps, and each answer holds what is ready.
 // Asks until all of it is there or the person has gone on to something else.
 export async function readHistory(method, args, isCurrent, show) {
   for (;;) {
+    if (document.hidden) {
+      await new Promise((resolve) => document.addEventListener('visibilitychange', resolve, { once: true }));
+      if (!isCurrent()) return;
+      continue;
+    }
     const answer = await call(method, ...args);
     if (!isCurrent()) return;
     show(answer);
@@ -41,7 +50,7 @@ export function createActivityHistory() {
   async function showVersion() {
     const latest = ++comparing;
     const { Comparison: comparison, Before: before, After: after } = versions[select.selectedIndex];
-    compared = select.value;
+    compared = versionKey(versions[select.selectedIndex]);
     const first = comparison === 'baseline' && after;
     if (!first && comparison !== 'text') {
       show(t(modeTexts[comparison] ?? 'activityMetadataOnly'));
@@ -67,17 +76,27 @@ export function createActivityHistory() {
       if (!versions.length) show(t('activityIndexing'));
       return;
     }
+    const previous = select.selectedIndex > 0 && versionKey(versions[select.selectedIndex]);
     versions = Versions;
-    const newest = select.selectedIndex <= 0; // Stays the newest until the person selects another one.
     const dates = dateFormat('medium');
-    setOptions(select, versions.map(({ Time, AuthorVerified }) => {
-      const time = dates.format(new Date(Time));
-      return [Time, AuthorVerified ? time : `${time} · ${t('activityUnverified')}`];
+    const times = versions.map(({ Time }) => dates.format(new Date(Time)));
+    let ordinal = 0;
+    setOptions(select, versions.map(({ Time, AuthorVerified }, i) => {
+      const time = times[i];
+      ordinal = time === times[i - 1] ? ordinal + 1 : 1;
+      const suffix = ordinal > 1 || time === times[i + 1] ? ` · #${ordinal}` : '';
+      const label = time + suffix;
+      return [Time + suffix, AuthorVerified ? label : `${label} · ${t('activityUnverified')}`];
     }));
-    if (newest) select.selectedIndex = 0;
     select.disabled = versions.length < 2;
-    if (!versions.length) show(t('activityEmpty'));
-    else if (select.value !== compared) showVersion();
+    if (!versions.length) {
+      comparing++;
+      compared = '';
+      show(t('activityEmpty'));
+      return;
+    }
+    select.selectedIndex = previous ? Math.max(0, versions.findIndex(v => versionKey(v) === previous)) : 0;
+    if (versionKey(versions[select.selectedIndex]) !== compared) showVersion();
   }
 
   async function load() {

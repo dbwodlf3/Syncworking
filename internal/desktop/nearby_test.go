@@ -240,10 +240,17 @@ func TestNearbyNameConflicts(t *testing.T) {
 func TestNearbyHistoryLimits(t *testing.T) {
 	root := t.TempDir()
 	putFixture(t, filepath.Join(root, "nearby-history.json"), `{"studio":{"abc":"Studio"}}`)
-	putFixture(t, filepath.Join(root, "nearby-devices.json"), `{"abc":`)
-	d, err := newNearbyDiscovery(root)
-	if err != nil {
-		t.Fatal("damaged history prevents discovery", err)
+	var d *nearbyDiscovery
+	for _, damaged := range []string{`{"abc":`, `{"abc":{"Name":"Studio","Confirmed":true},"def":false}`} {
+		putFixture(t, filepath.Join(root, "nearby-devices.json"), damaged)
+		var err error
+		d, err = newNearbyDiscovery(root)
+		if err != nil {
+			t.Fatal("damaged history prevents discovery", err)
+		}
+		if len(d.known) != 0 {
+			t.Fatal("loaded a partial set of confirmations from damaged history")
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "nearby-history.json")); !os.IsNotExist(err) {
 		t.Fatal("the unlimited history of earlier versions is still there", err)

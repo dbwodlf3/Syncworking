@@ -670,7 +670,8 @@ func TestProjectAdmissionAndRevocation(t *testing.T) {
 			}
 		}
 	}
-	hostActivity := &Desktop{root: host.engine.root, library: host.store.Directory, ignoreTemplate: host.engine.ignoreTemplate}
+	hostActivity := &Desktop{root: host.engine.root, library: host.store.Directory, ignoreTemplate: host.engine.ignoreTemplate,
+		sessions: map[string]*App{hostState.Entry.ID: host}}
 	guestActivity := &Desktop{root: guest.engine.root, library: guest.store.Directory, ignoreTemplate: guest.engine.ignoreTemplate,
 		sessions: map[string]*App{joined.Entry.ID: guest}, lastProjectPath: filepath.Join(t.TempDir(), "last-project.json"), releaseVersion: "v1.2.2"}
 	t.Cleanup(hostActivity.activityIndexes.close)

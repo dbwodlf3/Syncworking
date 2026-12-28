@@ -49,6 +49,11 @@ func resolve(path string) (string, error) {
 }
 
 func keepDrive(path, resolved string) string {
+	// A normal local path already has the spelling returned by the open
+	// directory handle. Only aliases need a second walk through its parents.
+	if path == resolved {
+		return resolved
+	}
 	if named, err := filepath.EvalSymlinks(path); err == nil {
 		path = named // A symbolic link can lead to a mapped drive.
 	}

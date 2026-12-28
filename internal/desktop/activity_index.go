@@ -7,9 +7,11 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,11 +34,13 @@ type activityIndexes struct {
 }
 
 type activityIndex struct {
+	unseen                     map[string]batchVersion
 	db                         *sql.DB
 	dir                        *os.File
 	generation                 int64 // Of the enumeration in progress, or 0.
 	listing                    directoryListing
 	busy, hasSnapshot, rebuilt bool
+	retire                     string // Disconnected directory to release after this read.
 	lastUsed                   time.Time
 	revision                   int64 // Rises when the events change.
 }
@@ -80,8 +84,24 @@ func (pool *activityIndexes) release(idx *activityIndex) {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	idx.busy, idx.lastUsed = false, time.Now()
-	if pool.closed {
+	if pool.closed || idx.retire != "" {
 		idx.close()
+		if pool.open[idx.retire] == idx {
+			delete(pool.open, idx.retire)
+		}
+	}
+}
+
+func (pool *activityIndexes) forget(directory string) {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	if idx := pool.open[directory]; idx != nil {
+		if idx.busy {
+			idx.retire = directory
+		} else {
+			delete(pool.open, directory)
+			idx.close()
+		}
 	}
 }
 
@@ -115,7 +135,7 @@ func (idx *activityIndex) resetScan() {
 		idx.dir.Close()
 		idx.dir = nil
 	}
-	idx.generation, idx.listing = 0, directoryListing{}
+	idx.generation, idx.listing, idx.unseen = 0, directoryListing{}, nil
 }
 
 func (idx *activityIndex) close() {
@@ -133,8 +153,8 @@ CREATE INDEX IF NOT EXISTS batches_seen ON batches(seen);
 CREATE TABLE IF NOT EXISTS events(
 	batch TEXT, seq INTEGER, device TEXT, folder TEXT, path TEXT, at TEXT,
 	verified INTEGER, latest INTEGER DEFAULT 0, body BLOB, PRIMARY KEY(batch,seq));
-CREATE INDEX IF NOT EXISTS history ON events(device,folder,path,at DESC,batch,seq);
-CREATE INDEX IF NOT EXISTS preferred ON events(device,folder,path,verified DESC,at DESC,batch,seq);
+CREATE INDEX IF NOT EXISTS history ON events(device,folder,path,at DESC,batch DESC,seq DESC);
+CREATE INDEX IF NOT EXISTS preferred ON events(device,folder,path,verified DESC,at DESC,batch DESC,seq DESC);
 CREATE INDEX IF NOT EXISTS recent ON events(at DESC,device,folder,path,verified) WHERE latest=1;
 CREATE UNIQUE INDEX IF NOT EXISTS latest_file ON events(device,folder,path,verified) WHERE latest=1;
 CREATE TABLE IF NOT EXISTS dirty(device TEXT,folder TEXT,path TEXT,PRIMARY KEY(device,folder,path));`
@@ -184,6 +204,24 @@ func (idx *activityIndex) openDB(ctx context.Context, directory string) error {
 		db.Close()
 		return err
 	}
+	// Earlier indexes picked the first edit among identical timestamps.
+	// Revisit only affected paths, once, without rereading their batches.
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		db.Close()
+		return err
+	}
+	if version == 0 {
+		if _, err := db.ExecContext(ctx, `
+			INSERT OR IGNORE INTO dirty
+			SELECT e.device,e.folder,e.path FROM events e WHERE e.latest=1 AND EXISTS (
+				SELECT 1 FROM events n WHERE n.device=e.device AND n.folder=e.folder AND n.path=e.path
+				AND n.verified=e.verified AND n.at=e.at AND (n.batch,n.seq)>(e.batch,e.seq));
+			PRAGMA user_version=1;`); err != nil {
+			db.Close()
+			return err
+		}
+	}
 	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM completed)").Scan(&idx.hasSnapshot); err != nil {
 		db.Close()
 		return err
@@ -213,13 +251,15 @@ func (idx *activityIndex) page(ctx context.Context, folders []string, page activ
 	order := "at DESC,device,folder,path"
 	args := []any{activityTime(since), string(shared)}
 	if file := page.history; file != nil {
-		where, order = "at>=?1 AND device=?3 AND folder=?4 AND path=?5", "at DESC,batch,seq"
+		where, order = "at>=?1 AND device=?3 AND folder=?4 AND path=?5", "at DESC,batch DESC,seq DESC"
 		args = append(args, file.deviceID, file.folderID, file.path)
 	}
 	where += " AND path<>'' AND folder IN (SELECT value FROM json_each(?2))"
 	var total int
-	if err := idx.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE "+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	if !page.rowsOnly {
+		if err := idx.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE "+where, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 	rows, err := idx.db.QueryContext(ctx, "SELECT body FROM events WHERE "+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, page.limit, page.offset)...)
 	if err != nil {
@@ -292,7 +332,35 @@ func removeActivityBatch(ctx context.Context, tx *sql.Tx, name string) error {
 	return err
 }
 
-func indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, entry os.DirEntry, generation int64) error {
+type batchVersion struct{ modified, size int64 }
+
+// Compare a bounded set of file stamps during one directory pass instead of
+// updating every unchanged row and its index. Large histories keep using the
+// disk-backed generation counter so they can be processed in small steps.
+func (idx *activityIndex) batchVersions(ctx context.Context) (map[string]batchVersion, error) {
+	const maxBatches = 8192
+	var count int
+	if err := idx.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM batches").Scan(&count); err != nil || count > maxBatches {
+		return nil, err
+	}
+	rows, err := idx.db.QueryContext(ctx, "SELECT name,modified,size FROM batches")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := make(map[string]batchVersion, count)
+	for rows.Next() {
+		var name string
+		var version batchVersion
+		if err := rows.Scan(&name, &version.modified, &version.size); err != nil {
+			return nil, err
+		}
+		versions[name] = version
+	}
+	return versions, rows.Err()
+}
+
+func (idx *activityIndex) indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, entry os.DirEntry) error {
 	name := entry.Name()
 	if !activityBatchName.MatchString(name) || !entry.Type().IsRegular() {
 		return nil
@@ -308,12 +376,20 @@ func indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, 
 	// name. With its complement, a report of theirs is read once more, and the lists stay
 	// visible meanwhile.
 	size, modified := ^info.Size(), info.ModTime().UnixNano()
-	res, err := tx.ExecContext(ctx, "UPDATE batches SET seen=? WHERE name=? AND modified=? AND size=?", generation, name, modified, size)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); n != 0 || err != nil {
-		return err
+	if idx.unseen != nil {
+		version, known := idx.unseen[name]
+		delete(idx.unseen, name)
+		if known && version == (batchVersion{modified, size}) {
+			return nil
+		}
+	} else {
+		res, err := tx.ExecContext(ctx, "UPDATE batches SET seen=? WHERE name=? AND modified=? AND size=?", idx.generation, name, modified, size)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); n != 0 || err != nil {
+			return err
+		}
 	}
 	batch, err := readActivityBatch(root, project, name)
 	if err != nil {
@@ -336,15 +412,30 @@ func indexBatch(ctx context.Context, tx *sql.Tx, root *os.Root, project string, 
 	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO dirty SELECT device,folder,path FROM events WHERE batch=?", name); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO batches(name,modified,size,seen) VALUES(?,?,?,?)", name, modified, size, generation)
+	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO batches(name,modified,size,seen) VALUES(?,?,?,?)", name, modified, size, idx.generation)
 	return err
 }
 
-func pruneActivity(ctx context.Context, tx *sql.Tx, generation int64) error {
+func (idx *activityIndex) pruneActivity(ctx context.Context, tx *sql.Tx) error {
+	if idx.unseen != nil {
+		if len(idx.unseen) == 0 {
+			return nil
+		}
+		// A folder removal can invalidate many batches in the same pass.
+		names, err := json.Marshal(slices.Collect(maps.Keys(idx.unseen)))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO dirty SELECT device,folder,path FROM events WHERE batch IN (SELECT value FROM json_each(?1));
+			DELETE FROM events WHERE batch IN (SELECT value FROM json_each(?1));
+			DELETE FROM batches WHERE name IN (SELECT value FROM json_each(?1));`, string(names))
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO dirty SELECT device,folder,path FROM events WHERE batch IN (SELECT name FROM batches WHERE seen<>?1);
 		DELETE FROM events WHERE batch IN (SELECT name FROM batches WHERE seen<>?1);
-		DELETE FROM batches WHERE seen<>?1;`, generation)
+		DELETE FROM batches WHERE seen<>?1;`, idx.generation)
 	return err
 }
 
@@ -363,8 +454,13 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 		if idx.listing.current(info) {
 			return true, nil
 		}
+		if idx.unseen, err = idx.batchVersions(ctx); err != nil {
+			idx.resetScan()
+			return false, err
+		}
 		idx.dir, err = os.Open(directory)
 		if err != nil {
+			idx.resetScan()
 			return false, err
 		}
 		now := time.Now()
@@ -391,9 +487,9 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 		}
 		entries, err := idx.dir.ReadDir(1)
 		if err == io.EOF {
-			ready, err = true, pruneActivity(ctx, tx, idx.generation)
+			ready, err = true, idx.pruneActivity(ctx, tx)
 		} else if err == nil {
-			err = indexBatch(ctx, tx, root, project, entries[0], idx.generation)
+			err = idx.indexBatch(ctx, tx, root, project, entries[0])
 		}
 		if err != nil {
 			return false, err
@@ -412,7 +508,7 @@ func (idx *activityIndex) advance(ctx context.Context, directory, project string
 			UPDATE events SET latest=0 WHERE latest=1 AND (device,folder,path) IN (SELECT * FROM dirty);
 			UPDATE events SET latest=1 WHERE rowid IN (
 				SELECT (SELECT rowid FROM events e WHERE e.device=d.device AND e.folder=d.folder AND e.path=d.path
-					AND e.verified=v.verified ORDER BY at DESC,batch,seq LIMIT 1)
+					AND e.verified=v.verified ORDER BY at DESC,batch DESC,seq DESC LIMIT 1)
 				FROM dirty d CROSS JOIN (SELECT 0 AS verified UNION ALL SELECT 1) v);
 			DELETE FROM dirty;`); err != nil {
 			return false, err

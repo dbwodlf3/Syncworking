@@ -53,13 +53,14 @@ func (c *connection) longestWait() time.Duration {
 // getPeerRun waits with several short requests, because the local API answers
 // each within a minute.
 func (peer *connection) getPeerRun(ctx context.Context, _ *mcp.CallToolRequest, in agentapi.GetPeerRun) (*mcp.CallToolResult, agentapi.PeerRun, error) {
-	wait := 45 * time.Second
+	seconds := 45
 	if in.WaitSeconds != nil {
-		wait = time.Duration(*in.WaitSeconds) * time.Second
+		seconds = *in.WaitSeconds
 	}
-	if wait < 0 || wait > peer.longestWait() {
+	if seconds < 0 || seconds > int(peer.longestWait()/time.Second) {
 		return nil, agentapi.PeerRun{}, errors.New("wait_seconds is out of range; see the description of this tool")
 	}
+	wait := time.Duration(seconds) * time.Second
 	for end := time.Now().Add(wait); ; {
 		seconds := int(min(max(time.Until(end), 0), shortWait).Round(time.Second).Seconds())
 		in.WaitSeconds = &seconds

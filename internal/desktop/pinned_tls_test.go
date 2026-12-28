@@ -207,6 +207,13 @@ func TestLegacySyncthingControl(t *testing.T) {
 		if err := session.api(http.MethodGet, "system/ping", nil, nil); err != nil {
 			t.Errorf("settings by %s: %v", writer, err)
 		}
+		var options struct{ ListenAddresses []string }
+		if err := session.api(http.MethodGet, "config/options", nil, &options); err != nil {
+			t.Fatal(err)
+		}
+		if len(options.ListenAddresses) != 1 || options.ListenAddresses[0] != syncListenAddress(session.port) {
+			t.Errorf("settings by %s: unexpected test listeners %v", writer, options.ListenAddresses)
+		}
 		checkStranger(t, session, "")
 		checkStranger(t, session, key)
 		app.engine.stop()

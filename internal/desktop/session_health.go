@@ -8,11 +8,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/dbwodlf3/Syncworking/internal/atomicfile"
 	"github.com/dbwodlf3/Syncworking/internal/projects"
 )
 
@@ -40,7 +42,7 @@ func (ws *App) checkHealth() error {
 // followFolders pauses a folder whose directory disappeared or was replaced, and
 // resumes it once the directory can be used again.
 func (ws *App) followFolders() error {
-	if !ws.foldersChanged() {
+	if ws.active == nil || !ws.foldersChanged() {
 		return nil
 	}
 	release, err := ws.store.LockFolderChanges()
@@ -90,7 +92,7 @@ var folderLookWait = 500 * time.Millisecond
 // without the locks of the session, and its result counts at the next check.
 func (ws *App) foldersChanged() bool {
 	if ws.folderLook == nil || !ws.engine.runs(ws.folderLook.session) {
-		ws.folderLook = ws.engine.lookAtFolders()
+		ws.folderLook = ws.engine.lookAtFolders(ws.active.Project)
 	}
 	if ws.folderLook == nil {
 		return false
@@ -111,7 +113,7 @@ func (engine *syncEngine) runs(session *syncSession) bool {
 	return engine.active == session
 }
 
-func (engine *syncEngine) lookAtFolders() *folderLook {
+func (engine *syncEngine) lookAtFolders(registered projects.Project) *folderLook {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	session := engine.active
@@ -120,7 +122,8 @@ func (engine *syncEngine) lookAtFolders() *folderLook {
 	}
 	look := &folderLook{session: session, done: make(chan struct{})}
 	folders, unavailable := slices.Clone(session.project.Folders), maps.Clone(session.unavailable)
-	root, template, profile := engine.root, engine.ignoreTemplate, filepath.Dir(session.manifestDir)
+	registered.Folders = slices.Clone(registered.Folders)
+	root, profile := engine.root, filepath.Dir(session.manifestDir)
 	go func() {
 		defer close(look.done)
 		identities, err := readFolderIdentities(profile)
@@ -129,13 +132,22 @@ func (engine *syncEngine) lookAtFolders() *folderLook {
 			return
 		}
 		look.changed = slices.ContainsFunc(folders, func(folder projects.Folder) bool {
+			// The engine remembers the resolved directory. The registered
+			// link can move while that directory remains accessible.
+			chosen, ok := registered.FolderByID(folder.ID)
+			if !ok {
+				return true
+			}
 			reason := unavailable[folder.ID]
-			path, _, err := identities.locate(folder, root, nil)
+			path, _, err := identities.locate(chosen, root, nil)
 			if err != nil {
 				return reason != err.Error()
 			}
 			if reason != "" {
-				return prepareIgnores(path, template) == nil
+				// This background look has no folder ownership lock. Only
+				// configureFolders may write rules after checking the owner.
+				_, err := atomicfile.ReadRegular(filepath.Join(path, ".stignore"), 4<<20)
+				return err == nil || errors.Is(err, os.ErrNotExist)
 			}
 			return path != folder.Path // It was moved, and a link in its place leads there.
 		})

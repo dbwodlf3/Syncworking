@@ -4,7 +4,7 @@ While Syncworking is running, tools on the same computer can inspect projects, r
 
 | Connection | Working directory | Typical first call |
 | --- | --- | --- |
-| Folder MCP, `mcp` | A registered share or one of its subdirectories | `list_tasks` to read reports assigned to this folder |
+| Folder MCP, `mcp` | A registered share or one of its subdirectories | `get_cluster` to see work, requests and workers in this folder |
 | Project MCP, `mcp -manage` | Any directory on this computer | `list_projects` to find local project IDs and supported operations |
 
 Both MCP servers also start while Syncworking is closed. Their tools then answer that it is not running. Once the app runs, the same session continues and receives the tools that depend on this PC.
@@ -101,6 +101,7 @@ Large histories use a private local index. HTTP 202 with `status: indexing` and 
 | `list_project_tasks` | `GET /projects/{id}/tasks` | Task titles, assignees, scope, status, notes and revisions across the project. Optional `status` is `working` or `completed`. [Pages of a list](#folder-tools) |
 | `complete_local_task` | `POST /projects/{id}/tasks/complete` | Management connection. After verifying completion on the originating PC, send the public `task_id`, observed `revision` and result `note`. Works with earlier reports and lost private keys. |
 | `list_project_handoffs` | `GET /projects/{id}/handoffs` | Compute requests, assigned workers, progress and outcomes across folders. [Pages of a list](#folder-tools) |
+| `get_project_cluster` | `POST /projects/{id}/cluster` | Project-wide [agent cluster](#agent-cluster) with the same folders as the desktop. Accepts `limit` and `offset`. Requires the management credential. |
 | `list_project_activity` | `GET /projects/{id}/activity` | Latest recorded addition or modification per device and file, newest first. Each row includes `device_id`, `folder_id`, relative `path`, time and available version hashes. |
 | `get_file_history` | `GET /projects/{id}/activity/history` | Pass `device_id`, `folder_id` and `path` from an activity row to read that device’s individual edits. |
 | `get_file_version` | `GET /projects/{id}/activity/version` | Pass a recorded `hash`. Returns `mode` and text when available. |
@@ -123,18 +124,21 @@ A list of tasks, task questions or handoffs returns 30 entries, first the open o
 | Tool | Arguments | Defaults, limits and results |
 | --- | --- | --- |
 | `list_tasks` | [`status`, `limit`, `offset`] | `status` is `working` or `completed`. |
-| `start_task` | `task_key`, `agent`, `title`, [`paths`] | `paths` defaults to the whole working directory and takes up to 1,024 bytes. Returns `overlaps` with other open work, empty if none is known, and known file conflicts. Call it again with the same key to resume open work or to change its title and paths. |
+| `get_cluster` | [`limit`, `offset`] | [Agent cluster](#agent-cluster) for the bound folder. Includes all recent offers and a page of work with local actions first. |
+| `start_task` | `task_key`, `agent`, `title`, [`paths`, `profile`, `solo`] | `paths` defaults to the whole working directory and takes up to 1,024 bytes. Returns `overlaps`, known file conflicts and this task's `delegation` policy. Set `solo=true` for work that must stay with the lead. Call it again with the same key to resume open work or to change its title and paths. |
+| `orchestrate_work` | `task_key`, [`mode`, `preview`, `units`] | [Plan and delegate](#managed-session-tools) up to eight parts. Mode defaults to `auto`. A preview makes no model call. |
+| `manage_sessions` | `task_key`, [`action`, `ref`, `note`, `reply_revision`] | Inspect or stop the lead's session branches, or answer a direct worker. |
 | `update_task`, `complete_task` | `task_key`, `note`, [`revision`, `checkpoint`] | The note takes up to 2,048 bytes. A `checkpoint` has up to 32 `changed_paths` with 1,024 bytes in total and a `next_step` of up to 1,024 bytes. |
 | `check_work_scope` | `paths`, [`task_id`, `conflict_offset`] | Returns overlapping work and up to 20 conflict pairs from the offset. |
-| `check_sync` | [`paths`] | Up to 20 files. Tells whether a change has reached the other PCs and who saved it. [Sync state](#sync-state) |
+| `check_sync` | [`paths`] | Up to 20 files. Tells whether a change has reached the other PCs and who saved it. Omit paths at the registered root for [local scan statistics](#local-scan-statistics). [Sync state](#sync-state) |
 | `compare_workspace_conflict` | `original`, `copy` | Compares one listed pair. [File conflicts](#file-conflicts) |
 | `ask_task` | `task_id`, [`question`, `kind`, `request_id`] | `kind` is `status`, `agent`, `interactive` or `completion`. The question takes up to 2,048 bytes. Omit it for `status` and `completion`. [Task questions](#ask-the-pc-that-registered-a-task) |
 | `list_task_questions` | [`task_id`, `inbox`, `asked_here`, `limit`, `offset`] | `inbox=true` lists unanswered questions to this PC. `asked_here=true` lists the questions from this PC with their answers. |
 | `answer_task_question` | `question_id`, `answer`, [`outcome`, `task_revision`] | The answer takes up to 2,048 bytes. The optional arguments belong to completion checks. |
-| `wait_for_work` | [`cursor`, `timeout_seconds`] | Waits up to 45 seconds by default and 60 at most. Zero reads the inbox immediately. With the last `cursor` of this session it returns only new and changed notices, otherwise all current ones. |
+| `wait_for_work` | [`worker_id`, `cursor`, `timeout_seconds`] | Set `worker_id` for incoming handoffs to one local worker only. Omit it for all notices, including task questions. Waits up to 45 seconds by default and 60 at most. Zero reads immediately. Keep a separate cursor per inbox to receive only changes. |
 | `list_workers` | [`ready_remote_only`, `no_remote_ai`, `min_resources`] | `min_resources` takes `cpu_idle_percent` (0 to 100) and `available_memory_mib`. |
-| `advertise_worker` | `worker_key`, `agent`, `capabilities`, `available`, [`tags`] | Capabilities take up to 1,024 bytes. Up to 16 tags of 40 lowercase letters, digits, dots, underscores or hyphens. The offer counts as ready for six minutes. The MCP server renews it while its client is connected and then withdraws it. Over HTTP, repeat the call to renew it. |
-| `request_handoff` | `request_key`, `agent`, `title`, `instructions`, `requirements`, `input_paths`, [`output_paths`, `service`, `worker_id`, `if_ready`, `min_resources`, `required_tags`, `expected_png`] | Instructions take up to 4,096 bytes and requirements up to 1,024. Up to 16 inputs. An interactive handoff names 1 to 16 `output_paths`. Omit them with a `service`. |
+| `advertise_worker` | `worker_key`, `agent`, `capabilities`, `available`, [`profile`, `tags`] | Capabilities take up to 1,024 bytes. Up to 16 tags of 40 lowercase letters, digits, dots, underscores or hyphens. The offer expires after six minutes. The MCP server renews it while its client is connected and then withdraws it. Over HTTP, repeat the call to renew it. |
+| `request_handoff` | `request_key`, `agent`, `title`, `instructions`, `requirements`, `input_paths`, [`profile`, `output_paths`, `service`, `worker_id`, `if_ready`, `min_resources`, `required_tags`, `expected_png`] | Instructions take up to 4,096 bytes and requirements up to 1,024. Up to 16 inputs. An interactive handoff names 1 to 16 `output_paths`. Omit them with a `service`. |
 | `list_handoffs` | [`worker_id`, `local_only`, `limit`, `offset`] | `local_only=true` lists requests that this PC sent or received. [State of a request](#state-of-a-request) |
 | `get_handoff` | `id`, [`verify`] | `verify` is `inputs` or `outputs` and compares the local files with their published hashes. |
 | `report_handoff` | `id`, `worker_key`, `revision`, `status`, `note` | `status` is `working`, `issue`, `declined` or `completed`. The note takes up to 2,048 bytes. |
@@ -151,6 +155,48 @@ A list of tasks, task questions or handoffs returns 30 entries, first the open o
 | `check_resources`, `run_on_peer`, `get_peer_run`, `stop_peer_run` | | [Run commands on another PC](#run-commands-on-another-pc) |
 
 The connection that Syncworking sets up itself has `-folder-id` in its command and offers the last five rows if [this PC supports them](#operations-this-instance-supports). It reads the management token for them.
+
+### Agent cluster
+
+`get_cluster` reads only the bound folder. With the management connection, `get_project_cluster` takes a local `project_id` and includes every folder in that project. Both are read-only. Each returns `checked_at`, `connections_known`, `counts`, `workers`, `work`, `offset` and `total`. Pagination applies to work. The counts cover the entire selection and distinguish interactive agents from automatic services. A stopped project can still show saved reports.
+
+- `work` includes open tasks, open handoffs and recent failed or undelivered requests that need attention on this PC. A task shows its latest note and checkpoint's next step. A handoff identifies both ends, its state and revisions. `action` identifies a local follow-up, such as reviewing an incoming request or answering a question. Check the full record and ownership before acting. Finished history stays in the task and handoff lists.
+- `workers` includes interactive offers and services. Read `readiness` for each folder and worker. Only `ready` indicates a connected remote candidate. `local`, `busy`, `stale`, `disconnected`, `unknown` and `unavailable` describe the other cases. Expired or withdrawn offers fall off the board after a day. CPU and memory samples belong to the PC and can appear on several rows. Never sum them. Use `list_workers` for file contracts and resource minimums. Recheck at dispatch with `if_ready=true`.
+- `short_of` warns when a recent measurement shows little CPU or memory for a heavy job. Receiving a request can still be appropriate for a lightweight task. Missing measurements give no assurance of spare capacity. For native commands, check `check_resources` for current measurements and permissions.
+- The optional public `profile` is an object such as `{"tool":"Codex","account_alias":"build-2"}`. Use 1–32 letters, digits, spaces, dots, underscores or hyphens per label, starting with a letter or digit. Keep login names, emails and secrets private. A handoff saves the requester's `profile` and the selected offer's `worker_profile`. A profile conveys no authority. [Multiple accounts and dedicated inboxes](agent-handoffs.md#coordinate-multiple-accounts)
+
+### Managed session tools
+
+Automatic delegation and accounts are enabled per folder by the person at the PC. The folder MCP cannot grant itself these permissions. See [setup and limits](agent-handoffs.md#let-the-lead-start-sessions). Use the original private `task_key` from a named open assignment in this folder. Unshared worktree tasks cannot delegate shared inputs. Ordinary task reports and interactive handoffs work without enabling the session feature.
+
+1. Call `start_task` and inspect `delegation.auto`, `max_sessions` and `helpers`. A user's solo request takes precedence. Pass `solo=true` at registration or use `orchestrate_work` with `mode="solo"` to stop existing managed branches and prevent new ones on this task. This choice stays with the task. An ordinary simple request needs no orchestration call.
+2. When it helps, decompose the work yourself. Read `get_cluster` for `session_policies`, `counts.ready_accounts` and workers offering `agent.session`. Each `seat` describes its status, slots, running sessions, local daily limit and remaining calls. Its optional `provider` and `gpu` describe measured headroom. Public aliases identify the people and tools involved. A worker ID is the routing target.
+3. Call `orchestrate_work` with `preview=true` to inspect the proposed allocation or omit it to dispatch. Each part has a stable `ref` (1–40 lowercase letters, digits, dots, hyphens or underscores, beginning with a letter or digit), `title`, `instructions`, `independent` flag and `effort` of `small`, `standard` or `heavy`. Inputs are relative to the working directory. `output_name` defaults to `result.md`. Optional selectors are `worker_id`, `required_tags`, `min_resources` and `min_vram_mib`. A part with `allow_helper=true` may reserve one extra session for a specialist. Two independent non-small parts qualify for automatic distribution. With a local shortage one can qualify. A user may explicitly request `parallel` mode for fewer parts.
+
+```json
+{
+  "task_key": "<original private task key>",
+  "mode": "auto",
+  "preview": true,
+  "units": [
+    {
+      "ref":"keyboard", "title":"Review focus order", "independent":true, "effort":"standard",
+      "instructions":"Give a focused patch for the keyboard handler.",
+      "input_paths":["ui/menu.js"], "output_name":"focus.patch", "required_tags":["ui"]
+    },
+    {
+      "ref":"docs", "title":"Update shortcut guide", "independent":true, "effort":"standard",
+      "instructions":"Return the complete revised shortcut guide.",
+      "input_paths":["docs/keys.md"], "output_name":"keys.md", "allow_helper":true
+    }
+  ]
+}
+```
+
+The response has a `reason` and one `parts` entry per unit in input order. The lead handles `local` parts. A `proposed` placement is a preview. A `dispatched` part gives the public job `id`, assigned account, PC and expected output. Retrying the same task, ref and specification returns `existing`. Changing the work needs a new ref. Even cancelled or failed jobs count toward the task limit.
+
+4. Use `manage_sessions` with the task key for the latest tree or `wait_for_work` without a worker filter for new notices. The `sessions` section of `get_cluster` links each session's `root_id` and `parent_id` to its task or immediate parent. A question can be answered with `action="reply"`, the direct part's `ref`, a `note` and current `reply_revision`. `action="cancel"` stops a direct branch by ref. `action="cancel_all"` stops all active direct branches. A child watching its parent also stops. A successful local cancellation does not undo calls already made.
+5. Use `get_handoff` with `verify="outputs"` for each completed result, check `verification.all_ready`, and review, integrate and test the output. The lead remains responsible for `complete_task`. If capacity changes or a session fails, review the result before retrying or finishing locally.
 
 ### State of a request
 
@@ -176,6 +222,21 @@ The older `status` knows only `requested`, `working`, `issue`, `completed` and `
 
 `saved_by` and `saved_at` name the PC that saved the latest version and the time.
 
+### Local scan statistics
+
+Call `check_sync` with `{}` from the registered root. Once a local conflict scan has reported, `scan_stats` is available even when the sync state is `stopped`. A request with paths or from a subdirectory omits these statistics. An absent snapshot means there is no measurement to compare.
+
+| Field | What it measures |
+| --- | --- |
+| `full_scans` | Inventory passes for this registration during this app session, including partial passes |
+| `latest`, `previous` | The last two inventory samples with `finished_at` in UTC, `elapsed_ms`, `status`, `rules`, `directories`, `entries`, `skipped_directories` and `skipped_by_rules`. The last field counts how many of the skipped directories came from `.stignore` after built-in privacy checks. |
+| `largest_trees` | Up to five top-level directories ranked by total entries read in their subtrees during the latest pass. Each can show its `busiest_directory` and the number of immediate entries there in `busiest_entries`. |
+| `targeted_directories`, `targeted_entries` | Cumulative directories and entries read by targeted refreshes between full passes, separate from the inventory totals |
+
+Each name returned by a directory listing counts once, including the entry for a skipped directory. The children of skipped directories are never counted. `rules` reports whether this PC's `.stignore` was `loaded`, `missing` or `unreadable`. A loaded file can still contain [rules that require conservative scanning](file-activity-and-conflicts.md#compare-conflicting-files).
+
+The monitor keeps bounded statistics in memory on this PC. It records no file contents, individual filenames or absolute paths in these measurements. Reading them requests no new scan. They describe Syncworking's conflict checks. Syncthing has independent file watches, index scans and network transfers. Use the [folder tuning steps](projects.md#tuning-slow-scans) to interpret the results.
+
 ### Folder routes
 
 For an HTTP integration with the same scope, resolve the working directory's symbolic links locally and call `GET /workspace?workspace=<URL-encoded-absolute-working-directory>`. Use the returned `project_id` and `folder_id` in `/projects/{id}/folders/{folder}` and supply the resolved `workspace` on **every** subsequent request. The MCP server does this automatically. Paths outside registered shares return 403. Overlapping registrations return 409. Send the private keys of tools without hyphens.
@@ -189,6 +250,8 @@ For an HTTP integration with the same scope, resolve the working directory's sym
 | `POST /tasks/check_work_scope` | Send planned `paths` and optionally your public `task_id`. Returns overlapping assignments, handoff outputs and known conflict pairs on this PC. |
 | `POST /conflicts/compare_workspace_conflict` | Pass a listed pair's `original` and `copy` to read their differences within the current working directory. |
 | `POST /sync/check_sync` | Send up to 20 relative `paths`, or `{}` for the folder alone. |
+| `POST /cluster/get_cluster` | Send `{}` for the first page or supply `limit` and `offset`. Returns the [agent cluster](#agent-cluster) for this folder. |
+| `POST /cluster/orchestrate_work`, `POST /cluster/manage_sessions` | Same request body as the named [managed session tools](#managed-session-tools). Use the private task key on the originating installation. |
 | `PATCH /tasks` | Send `revision`, `status`, `note` and an optional `checkpoint` with the same private key header from the originating installation. |
 | `POST /task-questions/{tool}` | Send the arguments for `ask_task`, `list_task_questions` or `answer_task_question`. |
 | `POST /handoffs/{tool}` | Send the same JSON arguments as the named MCP tool. An empty argument object is `{}`. |

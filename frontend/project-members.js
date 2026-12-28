@@ -1,4 +1,5 @@
 import { call } from './desktop.js';
+import { agentName } from './cluster.js';
 import { dateFormat, locale, t, timeAgo, translateError } from './i18n.js';
 import { canRun, commandsOf, withdrawalEffect } from './peer-commands.js';
 import { canManage, isStopped, projectName } from './project.js';
@@ -48,7 +49,7 @@ export function createProjectMembers({ perform, openDesktop, openShell, reviewSh
     const { label, tone, attention } = workState(work);
     const control = row.querySelector('button');
     const title = work.provisional ? t('taskUntitled') : work.title;
-    const agent = work.worker_agent || work.agent;
+    const agent = work.worker_agent ? agentName(work.worker_agent, work.worker_profile) : agentName(work.agent, work.profile);
     setState(row.querySelector('.state'), tone, t(label));
     setText(row.querySelector('strong'), title);
     setText(row.querySelector('.task-agent span'), agent);

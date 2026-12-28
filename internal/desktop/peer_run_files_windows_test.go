@@ -171,10 +171,12 @@ func TestPeerRunWithFiles(t *testing.T) {
 	for i := range 300 {
 		here.write(t, fmt.Sprintf("src/%d/%d.txt", i%20, i), fmt.Sprint("source ", i))
 	}
-	if run := pcs.synced(t, "xcopy /e /i /q src dist >nul& rmdir /s /q src& echo log> build.log"); !succeeded(run) || run.Message != "" {
+	// The default /dist rule keeps builds local, while the declared
+	// results of this fixture have to make the round trip.
+	if run := pcs.synced(t, "xcopy /e /i /q src shared-results >nul && rmdir /s /q src && mkdir dist && echo local> dist/artifact.txt && echo log> build.log"); !succeeded(run) || run.Message != "" {
 		t.Fatalf("%+v", run)
 	}
-	files, err := filepath.Glob(filepath.Join(here.directory, "dist", "*", "*.txt"))
+	files, err := filepath.Glob(filepath.Join(here.directory, "shared-results", "*", "*.txt"))
 	if err != nil || len(files) != 300 {
 		t.Fatalf("%d results here, %v", len(files), err)
 	}
@@ -183,6 +185,12 @@ func TestPeerRunWithFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(here.directory, "build.log")); !os.IsNotExist(err) {
 		t.Error("an ignored file came back: ", err)
+	}
+	if got := there.read("dist/artifact.txt"); strings.TrimSpace(got) != "local" {
+		t.Errorf("expected the build output on the worker: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(here.directory, "dist", "artifact.txt")); !os.IsNotExist(err) {
+		t.Error("an ignored build output came back:", err)
 	}
 	// Whatever the engine has written itself is no change for it.
 	for _, pc := range synced {

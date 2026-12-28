@@ -226,7 +226,7 @@ func TestMCPFolderScope(t *testing.T) {
 	if strings.Join(loaded, ",") != "complete_task,list_tasks,start_task,update_task" {
 		t.Fatal("Claude Code has to look up another set of tools", loaded)
 	}
-	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,cancel_handoff,check_sync,check_work_scope,compare_workspace_conflict,complete_task,get_app_session,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,open_app_session,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
+	if strings.Join(names, ",") != "advertise_worker,answer_task_question,ask_task,cancel_handoff,check_sync,check_work_scope,compare_workspace_conflict,complete_task,get_app_session,get_cluster,get_handoff,list_handoffs,list_task_questions,list_tasks,list_workers,manage_sessions,open_app_session,orchestrate_work,reply_handoff,report_handoff,request_handoff,run_app_script,start_task,stop_app_session,update_task,wait_for_work" {
 		t.Fatal(names)
 	}
 	key := strings.Repeat("3", 32)
@@ -364,17 +364,21 @@ func verifyMCPPeerHandoff(t *testing.T, host, guest *Desktop, hostProjectID, aDi
 	t.Helper()
 	a, b := mcpSession(t, host, aDir), mcpSession(t, guest, bDir, "-claude-project")
 	workerKey, requestKey, taskKey := strings.Repeat("b", 32), strings.Repeat("a", 32), strings.Repeat("c", 32)
+	profile := handoff.AgentProfile{Tool: "Claude", AccountAlias: "studio"}
 	var worker handoff.Worker
-	mcpCall(t, b, "advertise_worker", handoff.Advertise{WorkerKey: workerKey, Agent: "B / Claude", Capabilities: "GPU rendering", Available: true}, &worker)
+	mcpCall(t, b, "advertise_worker", handoff.Advertise{Profile: profile, WorkerKey: workerKey, Agent: "B / Claude", Capabilities: "GPU rendering", Available: true}, &worker)
 	awaitPeer(t, "B's resource offer", func() bool {
 		var list handoff.Workers
 		mcpCall(t, a, "list_workers", handoff.Empty{}, &list)
-		return len(list.Workers) == 1 && list.Workers[0].ID == worker.ID
+		var cluster agentapi.Cluster
+		mcpCall(t, a, "get_cluster", handoff.Empty{}, &cluster)
+		return len(list.Workers) == 1 && list.Workers[0].ID == worker.ID && cluster.ConnectionsKnown &&
+			len(cluster.Workers) == 1 && cluster.Workers[0].Profile == profile && cluster.Workers[0].Readiness == "ready"
 	})
 	var task AgentTask
 	mcpCall(t, a, "start_task", map[string]any{"task_key": taskKey, "agent": "A / Codex", "title": "Review the preview", "paths": []string{"scene.txt"}}, &task)
 	putFixture(t, filepath.Join(aDir, "scene.txt"), "scene abc")
-	in := handoff.Request{RequestKey: requestKey, WorkerID: worker.ID, Agent: "A / Codex", Title: "Preview", Instructions: "Render a preview", Requirements: "GPU", InputPaths: []string{"scene.txt"}, OutputPaths: []string{"preview.txt"}}
+	in := handoff.Request{RequestKey: requestKey, WorkerID: worker.ID, IfReady: true, Agent: "A / Codex", Title: "Preview", Instructions: "Render a preview", Requirements: "GPU", InputPaths: []string{"scene.txt"}, OutputPaths: []string{"preview.txt"}}
 	var job handoff.Job
 	mcpCall(t, a, "request_handoff", in, &job)
 	mcpCall(t, a, "request_handoff", in, nil)
@@ -435,6 +439,7 @@ func verifyMCPPeerHandoff(t *testing.T, host, guest *Desktop, hostProjectID, aDi
 	if row.Status != "completed" || row.WorkerAgent != "B / Claude" || row.Reply != "PreviewCamera" || !slices.Equal(row.OutputPaths, []string{"preview.txt"}) {
 		t.Fatal("desktop handoff row disagrees with the worker report", row)
 	}
+	verifyClusterAssignment(t, host, hostProjectID, row.FolderID, b, worker, workerKey)
 	mcpCall(t, a, "complete_task", map[string]any{"task_key": taskKey, "revision": 1, "note": "Verified preview"}, nil)
 	awaitPeer(t, "A's completion on B", func() bool {
 		mcpCall(t, b, "list_tasks", map[string]string{"status": "completed"}, &tasks)

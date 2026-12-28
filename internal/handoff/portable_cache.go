@@ -64,20 +64,21 @@ func (c *moduleCache) open(module []byte) (code wazero.CompilationCache, release
 func (c *moduleCache) trim() {
 	for {
 		var oldest [sha256.Size]byte
+		var candidate *compiledModule
 		idle := 0
 		for id, m := range c.modules {
 			if m.users > 0 {
 				continue
 			}
-			if idle == 0 || m.released.Before(c.modules[oldest].released) {
-				oldest = id
+			if candidate == nil || m.released.Before(candidate.released) {
+				oldest, candidate = id, m
 			}
 			idle += m.size
 		}
-		if idle == 0 || idle <= c.limit && time.Since(c.modules[oldest].released) < c.keep {
+		if candidate == nil || idle <= c.limit && time.Since(candidate.released) < c.keep {
 			return
 		}
-		_ = c.modules[oldest].code.Close(context.Background())
+		_ = candidate.code.Close(context.Background())
 		delete(c.modules, oldest)
 	}
 }

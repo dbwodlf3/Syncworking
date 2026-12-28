@@ -14,7 +14,8 @@ export function createAppUpdates({ perform, report, onChange, hasDraft }) {
   let info = {};
   let dismissed = '';
   let checked = false;
-  let unsaved; // As last reported.
+  let unsaved;
+  let reporting;
 
   // A problem stays put off until the line says something else.
   const announcement = () => [info.Latest, info.RestartAt, info.Error].join('\n');
@@ -56,16 +57,29 @@ export function createAppUpdates({ perform, report, onChange, hasDraft }) {
   }
 
   // A restart waits for what someone is writing, unless they closed the window.
-  async function reportInput() {
-    const now = !document.hidden && (hasDraft() || hasTypedText());
-    if (now === unsaved) return;
-    unsaved = now;
-    await call('SetUnsavedInput', now).catch(report);
+  function reportInput() {
+    // A restart joins an outstanding report. A failed one must be retried.
+    reporting ??= sendInput().finally(() => { reporting = null; });
+    return reporting;
+  }
+
+  async function sendInput() {
+    for (;;) {
+      const now = !document.hidden && (hasDraft() || hasTypedText());
+      if (now === unsaved) return true;
+      try {
+        await call('SetUnsavedInput', now);
+      } catch (error) {
+        report(error);
+        return false;
+      }
+      unsaved = now;
+    }
   }
 
   async function apply() {
     const version = info.Latest;
-    await reportInput();
+    if (!await reportInput()) return;
     try {
       await call('ApplyUpdate', version);
     } catch (error) {
@@ -92,6 +106,7 @@ export function createAppUpdates({ perform, report, onChange, hasDraft }) {
     notes.addEventListener('click', () => Browser.OpenURL(info.Notes).catch(report));
   }
   Events.On('update-changed', () => load().catch(report));
+  document.addEventListener('input', reportInput);
   document.addEventListener('visibilitychange', reportInput);
   load().catch(report);
 

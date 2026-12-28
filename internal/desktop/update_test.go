@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -144,6 +145,23 @@ func TestDamagedUpdateNotesDoNotBlockUpdates(t *testing.T) {
 	damage()
 	if _, err := d.saveUpdateProjects("v1.2.3", false); err != nil {
 		t.Fatal("cannot restart", err)
+	}
+}
+
+func TestUpdateRetryCounterStaysInRange(t *testing.T) {
+	d := &Desktop{lastProjectPath: filepath.Join(t.TempDir(), "last-project.json")}
+	const version = "v1.2.3"
+	for _, tc := range []struct{ before, after int }{{math.MaxInt, len(updateRetryDelays) + 1}, {-1, 1}} {
+		if err := atomicfile.WriteJSON(d.postponedUpdatePath(), postponedUpdate{Version: version, Attempts: tc.before}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.recordUpdateAttempt(version); err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.readPostponedUpdate(version)
+		if err != nil || got.Attempts != tc.after || !got.waiting() {
+			t.Errorf("after %d attempts: %+v, %v", tc.before, got, err)
+		}
 	}
 }
 

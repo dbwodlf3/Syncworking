@@ -12,6 +12,8 @@ Syncworking keeps project folders in sync across Windows, macOS, and Linux compu
 
 | Task | Where to start |
 | --- | --- |
+| Coordinate AI agents on several PCs | Open **Agent cluster** in a project. Find current work by PC, tool or account nickname, choose a ready agent, assign work and answer questions. Agents use `get_cluster` in the folder MCP. [Multiple accounts and inboxes](docs/agent-handoffs.md#coordinate-multiple-accounts) |
+| Give one agent a goal and let it decide when to split work | In **Agent cluster → Session settings**, enable delegation for the lead and offer selected accounts on the receiving PCs. Follow **Delegation tree** or choose **Keep this task solo**. [Managed AI sessions](docs/agent-handoffs.md#let-the-lead-start-sessions) |
 | Work offline or organize several shared folders | Each PC keeps a working copy. Saved edits and deletions propagate when both devices reconnect with sync running. A space groups projects in the local sidebar. [Projects and folders](https://github.com/dbwodlf3/Syncworking/blob/main/docs/projects.md) |
 | Review a changed file | Open **File activity** for recorded versions, or select **Review conflicts** to compare two versions of a file. Agents also see conflict copies for their planned edits and can compare them through the folder MCP. [File activity and conflicts](https://github.com/dbwodlf3/Syncworking/blob/main/docs/file-activity-and-conflicts.md) |
 | Exchange commits | Each PC keeps its own Git checkout, branch and staging area. Connect a checkout to a remote under **Manage** beside the shared folder. [Git workflow](https://github.com/dbwodlf3/Syncworking/blob/main/docs/git.md) |

@@ -183,11 +183,18 @@ func (session *syncSession) publishBatch(journal activityJournal, cursor *activi
 	if err := scan.read(audit); err != nil {
 		return err
 	}
+	if cursor.position() == start {
+		return nil // A partial line has not advanced the durable position.
+	}
+	if len(scan.files) == 0 {
+		return manifest.Write(journal.cursorPath, cursor)
+	}
 	// A power cut can bring back an older cursor. Never replace a batch that
 	// was already published from the same place.
-	_, err := os.Lstat(filepath.Join(session.manifestDir, activityBatchFile(session.deviceID, start)))
-	if len(scan.files) == 0 || err == nil {
+	if _, err := os.Lstat(filepath.Join(session.manifestDir, activityBatchFile(session.deviceID, start))); err == nil {
 		return manifest.Write(journal.cursorPath, cursor)
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	batch := ProjectContributor{DeviceID: session.deviceID, Files: scan.files}
 	if session.deviceName != nil {

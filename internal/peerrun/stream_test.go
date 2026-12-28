@@ -1,6 +1,7 @@
 package peerrun
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"reflect"
@@ -10,6 +11,27 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+func TestLargeOutputStaysWithinFrameLimit(t *testing.T) {
+	var wire bytes.Buffer
+	sender := NewSender(func(line []byte) error {
+		_, err := wire.Write(line)
+		return err
+	}, Cmd)
+	// A single write may grow several times over when escaped for JSON.
+	input := strings.Repeat("한글\t<&>🙂\n", 50000)
+	if _, err := io.WriteString(sender, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.Finish(Frame{Results: &Results{}}); err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	err := Receive(&wire, func() {}, func(f Frame) { got.WriteString(f.Output) })
+	if err != nil || got.String() != input {
+		t.Fatalf("received %d of %d bytes: %v", got.Len(), len(input), err)
+	}
+}
 
 func TestStreamCarriesOutputInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

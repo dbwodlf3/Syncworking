@@ -275,7 +275,7 @@ func configureCodex(ctx context.Context, dir *settings, ep, previous Endpoint, s
 	if err := dir.checkGit(ctx, shares, updates...); err != nil {
 		return err
 	}
-	return dir.save(codexFiles, updates...)
+	return dir.save(updates...)
 }
 
 func removeCodex(dir *settings, ep Endpoint) error {

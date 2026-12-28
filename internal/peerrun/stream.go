@@ -170,10 +170,14 @@ func (s *Sender) tick() error {
 }
 
 func (s *Sender) flush() {
-	if len(s.text) > 0 {
-		_ = s.send(Frame{Output: string(s.text)})
-		s.text = s.text[:0]
+	// A writer can supply more than one frame at once. Leave room for JSON
+	// escapes and never split a UTF-8 character between frames.
+	for rest := s.text; len(rest) > 0 && s.err == nil; {
+		end := characterStart(rest, min(len(rest), flushSize))
+		_ = s.send(Frame{Output: string(rest[:end])})
+		rest = rest[end:]
 	}
+	s.text = s.text[:0]
 }
 
 // Finish sends the rest of the output before a frame.

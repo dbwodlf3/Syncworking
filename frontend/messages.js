@@ -2,6 +2,7 @@ import { agentsMessages } from './messages-agents.js';
 import { activityMessages } from './messages-activity.js';
 import { peersMessages } from './messages-peers.js';
 import { workMessages } from './messages-work.js';
+import { sessionMessages } from './messages-sessions.js';
 
 // Each message contains Korean, English, Japanese and Simplified Chinese, in that order.
 export const messages = {
@@ -9,6 +10,7 @@ export const messages = {
   ...agentsMessages,
   ...peersMessages,
   ...workMessages,
+  ...sessionMessages,
   language: ['언어', 'Language', '言語', '语言'],
   justNow: ['방금', 'just now', 'たった今', '刚刚'],
   help: ['도움말', 'Help', 'ヘルプ', '帮助'],

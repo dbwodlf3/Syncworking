@@ -175,7 +175,7 @@ func (d *Desktop) projectPort(id string) (int, error) {
 		if reserved[port] {
 			continue
 		}
-		if _, err := freePort("0.0.0.0", port); err != nil || listeningOnLoopback(port) {
+		if !syncPortAvailable(port) {
 			continue
 		}
 		return port, atomicfile.Replace(path, d.library, []byte(strconv.Itoa(port)))

@@ -76,8 +76,10 @@ func (c Client) inspect(ctx context.Context, path string) (Checkout, error) {
 	if _, err := os.Lstat(filepath.Join(root, ".git")); err != nil {
 		return Checkout{}, ErrNoCheckout
 	}
-	branch, err := c.Output(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
+	// --short can return "heads/main" when a tag has the same name.
+	ref, err := c.Output(ctx, root, "symbolic-ref", "--quiet", "HEAD")
+	branch, local := strings.CutPrefix(ref, "refs/heads/")
+	if err != nil || !local {
 		return Checkout{}, errors.New("Git 작업 폴더에서 로컬 브랜치를 먼저 선택하세요")
 	}
 	remotes, err := c.Output(ctx, root, "remote")
@@ -209,45 +211,64 @@ func (ops *Operations) Transfer(c Client, binding Binding, push bool) (bool, err
 	return transferred, err
 }
 
-func (c Client) transfer(ctx context.Context, binding Binding, push bool) (bool, error) {
+func (c Client) checkBinding(ctx context.Context, binding Binding, requireClean bool) error {
 	checkout, err := c.inspect(ctx, binding.Path)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !realpath.Same(checkout.Path, binding.Path) || checkout.Branch != binding.LocalBranch || !slices.Contains(checkout.Remotes, binding.Remote) ||
 		binding.Remote == "" || strings.HasPrefix(binding.Remote, "-") {
-		return false, errors.New("Git 작업 폴더의 브랜치나 원격 저장소가 바뀌었습니다. 연결을 확인하세요")
+		return errors.New("Git 작업 폴더의 브랜치나 원격 저장소가 바뀌었습니다. 연결을 확인하세요")
+	}
+	if !requireClean {
+		return nil
+	}
+	status, err := c.Output(ctx, binding.Path, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return err
+	}
+	if status != "" {
+		return errors.New("가져오기 전에 Git 작업 폴더의 수정 사항을 커밋하거나 보관하세요")
+	}
+	return nil
+}
+
+func (c Client) transfer(ctx context.Context, binding Binding, push bool) (bool, error) {
+	if err := c.checkBinding(ctx, binding, !push); err != nil {
+		return false, err
 	}
 	remoteRef := "refs/heads/" + binding.RemoteBranch
-	if _, err := c.Output(ctx, checkout.Path, "check-ref-format", remoteRef); err != nil {
+	if _, err := c.Output(ctx, binding.Path, "check-ref-format", remoteRef); err != nil {
 		return false, errors.New("Git 원격 브랜치를 확인하세요")
 	}
 	if push {
 		refspec := "refs/heads/" + binding.LocalBranch + ":" + remoteRef
-		output, err := c.Output(ctx, checkout.Path, "-c", fmt.Sprintf("remote.%s.mirror=false", binding.Remote),
+		output, err := c.Output(ctx, binding.Path, "-c", fmt.Sprintf("remote.%s.mirror=false", binding.Remote),
 			"push", "--no-follow-tags", "--recurse-submodules=no", "--porcelain", "--", binding.Remote, refspec)
 		// The porcelain format marks a branch that was already up to date with "=".
 		return err == nil && !strings.Contains("\n"+output, "\n=\t"), err
 	}
-	status, err := c.Output(ctx, checkout.Path, "status", "--porcelain", "--untracked-files=no")
+	if _, err := c.Output(ctx, binding.Path, "fetch", "--no-auto-gc", "--recurse-submodules=no", "--", binding.Remote, remoteRef); err != nil {
+		return false, err
+	}
+	// Pin this fetch before rechecking the checkout. Both the active branch
+	// and tracked files can change during a long transfer.
+	incoming, err := c.Output(ctx, binding.Path, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
 		return false, err
 	}
-	if status != "" {
-		return false, errors.New("가져오기 전에 Git 작업 폴더의 수정 사항을 커밋하거나 보관하세요")
-	}
-	if _, err := c.Output(ctx, checkout.Path, "fetch", "--no-auto-gc", "--recurse-submodules=no", "--", binding.Remote, remoteRef); err != nil {
+	if err := c.checkBinding(ctx, binding, true); err != nil {
 		return false, err
 	}
 	// Ending Git from here on would leave the files half updated. The merge also
 	// does the maintenance that the fetch left out.
 	ctx = context.WithoutCancel(ctx)
-	before, _ := c.Output(ctx, checkout.Path, "rev-parse", "--verify", "HEAD") // An unborn branch has none.
+	before, _ := c.Output(ctx, binding.Path, "rev-parse", "--verify", "HEAD") // An unborn branch has none.
 	// The status above does not list ignored files, and Git would replace them
 	// without a word.
-	if _, err := c.Output(ctx, checkout.Path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "FETCH_HEAD"); err != nil {
+	if _, err := c.Output(ctx, binding.Path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", incoming); err != nil {
 		return false, err
 	}
-	after, err := c.Output(ctx, checkout.Path, "rev-parse", "--verify", "HEAD")
+	after, err := c.Output(ctx, binding.Path, "rev-parse", "--verify", "HEAD")
 	return after != before, err
 }

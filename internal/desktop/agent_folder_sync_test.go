@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +18,52 @@ import (
 	"github.com/dbwodlf3/Syncworking/internal/manifest"
 	"github.com/dbwodlf3/Syncworking/internal/testlink"
 )
+
+// Exercise the local handler without starting an engine, listener or client.
+func TestCheckSyncReportsOnlyCachedRootScanStats(t *testing.T) {
+	d := &Desktop{library: t.TempDir()}
+	entry := registerAgentProject(t, d, "Notes")
+	folder := entry.Project.Folders[0]
+	docs := filepath.Join(folder.Path, "docs")
+	if err := os.Mkdir(docs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	putFixture(t, filepath.Join(docs, "notes.txt"), "text")
+	check := func(workspace, body string) agentapi.FolderSync {
+		t.Helper()
+		query := url.Values{"workspace": {workspace}}
+		request := httptest.NewRequest(http.MethodPost, "/?"+query.Encode(), strings.NewReader(body))
+		request.SetPathValue("id", entry.ID)
+		request.SetPathValue("folder", folder.ID)
+		response := httptest.NewRecorder()
+		d.agentCheckSync(response, request)
+		var result agentapi.FolderSync
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.State != "stopped" {
+			t.Fatalf("expected stopped folder: %s", response.Body.String())
+		}
+		return result
+	}
+	if check(folder.Path, "{}").ScanStats != nil {
+		t.Fatal("request started a scan")
+	}
+	d.scanFileConflicts()
+	first := check(folder.Path, "{}").ScanStats
+	if first == nil || first.FullScans != 1 || len(first.LargestTrees) != 1 || first.LargestTrees[0].Path != "docs" {
+		t.Fatalf("expected the first snapshot: %+v", first)
+	}
+	putFixture(t, filepath.Join(docs, "later.txt"), "later")
+	if got := check(folder.Path, "{}").ScanStats; got == nil || got.Latest != first.Latest {
+		t.Fatal("reading metrics walked the folder again")
+	}
+	if check(docs, "{}").ScanStats != nil || check(folder.Path, `{"paths":["docs/notes.txt"]}`).ScanStats != nil {
+		t.Fatal("exposed folder statistics outside a root status request")
+	}
+	d.scanFileConflicts()
+	next := check(folder.Path, "{}").ScanStats
+	if next == nil || next.Previous == nil || *next.Previous != first.Latest || next.Latest.Entries != first.Latest.Entries+1 {
+		t.Fatalf("no before/after scan comparison: %+v", next)
+	}
+}
 
 func TestCheckSyncThroughMCP(t *testing.T) {
 	d := &Desktop{root: t.TempDir(), library: t.TempDir(), sessions: map[string]*App{}}

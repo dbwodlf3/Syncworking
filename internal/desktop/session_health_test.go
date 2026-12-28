@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,7 +14,45 @@ import (
 	"time"
 
 	"github.com/dbwodlf3/Syncworking/internal/projects"
+	"github.com/dbwodlf3/Syncworking/internal/testlink"
 )
+
+func TestFolderCheckDoesNotWriteToAnotherProject(t *testing.T) {
+	for _, away := range []bool{false, true} {
+		t.Run(fmt.Sprintf("link was away %t", away), func(t *testing.T) {
+			d, fake := testDesktop(t), startFakeEngine(t)
+			link, original, other := filepath.Join(t.TempDir(), "share"), t.TempDir(), t.TempDir()
+			testlink.Directory(t, link, original)
+			entry := saveTestProject(t, d, link)
+			project, err := projects.New("Other", []string{other})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.registry().Save(projects.Entry{ID: project.ID, Role: "host", Project: project}); err != nil {
+				t.Fatal(err)
+			}
+			ws := openFakeSession(t, d, fake, entry)
+			if err := ws.engine.configure(entry.Project); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if away {
+				if err := ws.engine.configure(entry.Project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testlink.Directory(t, link, other)
+			if err := ws.followFolders(); !errors.Is(err, projects.ErrFolderOwned) || ws.active != nil {
+				t.Errorf("the project kept syncing after its link moved into another project: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(other, ".stignore")); !os.IsNotExist(err) {
+				t.Error("the background check changed another project's rules", err)
+			}
+		})
+	}
+}
 
 func TestOfflineEditDoesNotBlockSessionLookup(t *testing.T) {
 	d := testDesktop(t)

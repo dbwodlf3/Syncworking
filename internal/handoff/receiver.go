@@ -19,6 +19,7 @@ import (
 // LocalService is installed on this computer. Peers can request only the
 // services advertised by this installation.
 type LocalService struct {
+	Model                    *ModelService
 	Name, Kind, Capabilities string
 	Tags                     []string
 	Indexed                  func(File) bool
@@ -34,6 +35,9 @@ type ReviewPacket struct {
 }
 
 func (p LocalService) key(folderID, secret string) string {
+	if p.Model != nil {
+		return manifest.ScopedID("agent-session-"+p.Model.Identity, folderID, secret)
+	}
 	if p.Program != nil {
 		return manifest.ScopedID("program-"+p.Program.identity, folderID, secret)
 	}
@@ -50,6 +54,16 @@ func (s *Session) OfferLocal(secret string, p LocalService) (Worker, error) {
 	w := Worker{Agent: p.Name, Service: p.Kind, Capabilities: p.Capabilities, Tags: p.Tags, Available: true, ExecutionSlot: "idle", Resources: p.Resources}
 	if p.Busy {
 		w.ExecutionSlot = "busy"
+	}
+	if p.Model != nil {
+		w.Seat, w.Profile = &p.Model.Seat, p.Model.Profile
+		w.Available = w.Seat.Status == "ready" || w.Seat.Status == "busy"
+		if w.Seat.Status != "ready" {
+			w.ExecutionSlot = "busy"
+		}
+		if w.Seat.Status == "ready" {
+			w.ExecutionSlot = "idle"
+		}
 	}
 	if p.Program != nil {
 		if p.Program.Adapter != "" {
@@ -187,6 +201,9 @@ func (s *Session) Receive(ctx context.Context, secret string, p LocalService, id
 	}
 	if p.Program != nil && p.Program.Adapter != "" {
 		return s.receiveApp(ctx, key, p, d)
+	}
+	if p.Model != nil {
+		return s.receiveModel(ctx, key, p, d)
 	}
 	if d.Report.Status == "issue" && !d.retryIssue(time.Now()) {
 		return nil

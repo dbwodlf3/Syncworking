@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -84,32 +83,18 @@ type configFile struct {
 
 func readConfig(dir *os.Root, name string) (configFile, error) {
 	c := configFile{name: name, mode: 0600}
-	info, err := dir.Lstat(name)
+	data, info, err := atomicfile.ReadRegularAt(dir, name, 4<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
+	if errors.Is(err, fs.ErrInvalid) || errors.Is(err, atomicfile.ErrTooLarge) {
+		return c, ErrConflict
+	}
 	if err != nil {
 		return c, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
-		return c, ErrConflict
-	}
-	f, err := dir.Open(name)
-	if err != nil {
-		return c, err
-	}
-	defer f.Close()
-	actual, err := f.Stat()
-	if err != nil || !os.SameFile(info, actual) {
-		return c, ErrConflict
-	}
-	c.mode = info.Mode().Perm()
-	c.info = info
-	c.data, err = io.ReadAll(io.LimitReader(f, (4<<20)+1))
-	if len(c.data) > 4<<20 {
-		return c, ErrConflict
-	}
-	return c, err
+	c.mode, c.info, c.data = info.Mode().Perm(), info, data
+	return c, nil
 }
 
 type update struct {
@@ -151,11 +136,20 @@ func (u update) save(dir *os.Root) error {
 	return dir.Rename(tmp, f.name)
 }
 
-const ignoreSelf = "/.gitignore\n"
+func (s *settings) files() []string {
+	if s.name == ".codex" {
+		return codexFiles
+	}
+	return claudeFiles
+}
+
+func (s *settings) ignoreRules() string {
+	return "/.gitignore\n/" + strings.Join(s.files(), "\n/") + "\n"
+}
 
 // save writes the settings and, if the directory has none, an ignore file for
 // all files of the client.
-func (s *settings) save(files []string, updates ...update) error {
+func (s *settings) save(updates ...update) error {
 	if !slices.ContainsFunc(updates, update.changes) {
 		return nil
 	}
@@ -172,7 +166,7 @@ func (s *settings) save(files []string, updates ...update) error {
 		return err
 	}
 	if ignore.info == nil {
-		updates = append([]update{{ignore, []byte(ignoreSelf + "/" + strings.Join(files, "\n/") + "\n")}}, updates...)
+		updates = append([]update{{ignore, []byte(s.ignoreRules())}}, updates...)
 	}
 	return s.apply(updates)
 }
@@ -199,15 +193,13 @@ func (s *settings) withdraw(updates ...update) error {
 	if err != nil {
 		return err
 	}
-	if rules, ours := strings.CutPrefix(string(ignore.data), ignoreSelf); ours {
-		for rule := range strings.Lines(rules) {
-			name := strings.TrimPrefix(strings.TrimSpace(rule), "/")
-			_, err := s.dir.Lstat(name)
-			if !slices.Contains(slices.Concat(codexFiles, claudeFiles), name) || !errors.Is(err, fs.ErrNotExist) {
+	if string(ignore.data) == s.ignoreRules() {
+		for _, name := range s.files() {
+			if _, err := s.dir.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 		}
-		if err := s.dir.Remove(ignore.name); err != nil {
+		if err := (update{file: ignore}).save(s.dir); err != nil {
 			return err
 		}
 	}

@@ -69,6 +69,36 @@ func TestActivityPeriodAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestActivityWithEqualTimestampsUsesLastObservation(t *testing.T) {
+	a := startActivity(t, 1)
+	first := a.recordedEdit(0, "same.txt", "first")
+	second := a.recordedEdit(0, "same.txt", "second")
+	last := a.recordedEdit(0, "same.txt", "last")
+	second.Time, last.Time = first.Time, first.Time
+	profile := filepath.Dir(a.manifestDir)
+	a.addBatch(profile, a.deviceID, 10, first)
+	a.addBatch(profile, a.deviceID, 20, second, last)
+	check := func() {
+		t.Helper()
+		all := indexedActivity(t, a.d, a.entry.ID, 0)
+		if len(all) != 1 || len(all[0].Files) != 1 || all[0].Files[0].After != last.After {
+			t.Error("an older edit represents the file")
+		}
+		a.checkHistory("same.txt", "first", "second", "last")
+	}
+	check()
+	// Reopen an index that chose the first edit under the earlier ordering.
+	if err := a.d.activityIndexes.use(a.manifestDir, func(idx *activityIndex) error {
+		_, err := idx.db.Exec("PRAGMA user_version=0; UPDATE events SET latest=0; UPDATE events SET latest=1 WHERE batch=?", activityBatchFile(a.deviceID, 10))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.d.activityIndexes.close()
+	a.d.activityIndexes = activityIndexes{}
+	check()
+}
+
 func TestDamagedActivityIndexIsRebuilt(t *testing.T) {
 	a := startActivity(t, 1)
 	a.save(0, "notes.txt", "one")

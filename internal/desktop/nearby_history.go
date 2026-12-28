@@ -40,7 +40,7 @@ func (d *nearbyDiscovery) loadHistory() {
 	if err != nil && !os.IsNotExist(err) {
 		log.Printf("nearby device history: %v", err)
 	}
-	if d.known == nil {
+	if err != nil || d.known == nil {
 		d.known = make(map[string]knownDevice)
 	}
 }

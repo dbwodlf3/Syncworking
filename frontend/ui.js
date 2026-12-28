@@ -7,7 +7,7 @@ export const el = (id) => document.getElementById(id);
 export function setText(node, text) {
   text ||= '';
   if (node.textContent !== text) node.textContent = text;
-  node.hidden = !text;
+  if (node.hidden !== !text) node.hidden = !text;
 }
 
 // The end of a path tells folders apart. The whole one is in the tooltip.
@@ -16,7 +16,7 @@ export function setPath(node, path) {
   const separator = path.includes('\\') ? '\\' : '/';
   const parts = path.slice(start.length).split(separator).filter(Boolean);
   setText(node, parts.length > 3 ? [start, '…', ...parts.slice(-2)].join(separator) : path);
-  node.title = path;
+  if (node.title !== path) node.title = path;
 }
 
 export function setMessage(id, message, error = false) {
@@ -26,12 +26,13 @@ export function setMessage(id, message, error = false) {
 }
 
 export function setLabel(control, label, target = '') {
-  control.title = label;
-  control.setAttribute('aria-label', target ? `${label} · ${target}` : label);
+  if (control.title !== label) control.title = label;
+  const text = target ? `${label} · ${target}` : label;
+  if (control.getAttribute('aria-label') !== text) control.setAttribute('aria-label', text);
 }
 
 export function setState(node, state, label) {
-  node.dataset.state = state;
+  if (node.dataset.state !== state) node.dataset.state = state;
   setText(node, label);
 }
 
@@ -57,8 +58,9 @@ export function announce(text) {
 }
 
 export function setCurrent(control, current) {
-  if (current) control.setAttribute('aria-current', 'page');
-  else control.removeAttribute('aria-current');
+  if (current) {
+    if (control.getAttribute('aria-current') !== 'page') control.setAttribute('aria-current', 'page');
+  } else control.removeAttribute('aria-current');
 }
 
 // What someone then types differs from the field's default value.

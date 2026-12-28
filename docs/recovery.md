@@ -26,7 +26,7 @@ For a running project, [folder edits](../internal/desktop/project_edit.go) and [
 | A registration in the catalog cannot be read | List it with its file and the reason, and open the other projects. Read its folders from its sync profile for the ownership checks. If that fails too, refuse to link further folders until the file is restored or the project is removed. |
 | Restart finds an obsolete folder ID or path | Start paused. Redirect the obsolete index to a private reset directory before dropping it, so Syncthing leaves the former path's marker alone. Resume the devices before the folders. After an interruption, a paused folder still shows that the devices have to resume. |
 
-A failed edit or admission removes the directories it created unless they already hold files. An interruption can leave them on disk, and a later session treats unregistered directories as occupied. Never infer that an existing directory is safe to share from its name alone.
+If project creation, a folder edit or admission fails, Syncworking checks the identities of the directories it created before cleaning them up. It keeps existing project and space directories, replacements, directory links and folders containing other files. An interruption can leave directories on disk, and a later session treats unregistered directories as occupied. Never infer that an existing directory is safe to share from its name alone.
 
 The Manager checks the configured folder IDs and absolute paths, including the manifest, before submitting [one configuration update](../internal/desktop/syncthing_api.go) with both device and folder membership. If a response is lost, inspect current membership before assuming whether the change took effect.
 

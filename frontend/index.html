@@ -24,6 +24,7 @@
     <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
     <symbol id="icon-folder-add" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v6m-3-3h6"/></symbol>
     <symbol id="icon-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="icon-cluster" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4M5 16v-4h14v4"/></symbol>
     <symbol id="icon-device-add" viewBox="0 0 24 24"><path d="M14 4H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4M11 17v4m-4 0h8m4-19v6m-3-3h6"/></symbol>
     <symbol id="icon-sent" viewBox="0 0 24 24"><path d="m21 3-7 18-3.5-7.5L3 10l18-7ZM10.5 13.5 21 3"/></symbol>
     <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/></symbol>
@@ -319,6 +320,10 @@
             <button id="show-project-settings" type="button" class="text-action" aria-haspopup="dialog">
               <svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
               <span data-i18n="projectSettings"></span>
+            </button>
+            <button id="show-cluster" type="button" class="text-action" aria-haspopup="dialog">
+              <svg class="icon" aria-hidden="true"><use href="#icon-cluster"/></svg>
+              <span data-i18n="clusterTitle"></span>
             </button>
           </div>
         </header>
@@ -718,7 +723,7 @@
         <form id="add-folder-form">
           <label for="new-folder-name" data-i18n="newFolderName"></label>
           <div class="input-row">
-            <input id="new-folder-name" maxlength="100" required autocomplete="off">
+            <input id="new-folder-name" maxlength="100" pattern=".*\S.*" required autocomplete="off">
             <button type="submit" class="secondary" data-i18n="newSharedFolder"></button>
           </div>
           <p id="new-folder-location"><span data-i18n="newFolderLocation"></span> <span id="folder-storage-path" class="path"></span></p>
@@ -942,6 +947,178 @@
       <p id="conflict-detail-message" class="result" role="status" hidden></p>
       <div id="conflict-detail-content" class="text-diff versions" tabindex="0" role="region" data-i18n-aria-label="filePreview"></div>
     </div>
+  </dialog>
+
+  <dialog id="cluster-dialog" aria-labelledby="cluster-title">
+    <form method="dialog" class="dialog-header">
+      <div>
+        <p class="caption" id="cluster-project" dir="auto"></p>
+        <h2 id="cluster-title" data-i18n="clusterTitle"></h2>
+      </div>
+      <time class="caption" id="cluster-as-of"></time>
+      <button class="icon-action" data-i18n-aria-label="close" data-i18n-title="close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </form>
+    <p class="notice" role="status" hidden></p>
+    <div class="dialog-body">
+      <div class="cluster-controls">
+        <input type="search" id="cluster-search" data-i18n-placeholder="clusterSearch" data-i18n-aria-label="clusterSearch" autofocus>
+        <select id="cluster-folder" data-i18n-aria-label="activityFolder"></select>
+        <button type="button" class="secondary" id="cluster-settings" aria-haspopup="dialog">
+          <svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
+          <span data-i18n="sessionSettings"></span>
+          <small id="cluster-auto-state" hidden></small>
+        </button>
+      </div>
+      <p id="cluster-message" class="result" role="status" hidden></p>
+      <fieldset id="cluster-filters" data-i18n-aria-label="taskStatusFilter">
+        <label><input type="radio" name="cluster" value="all" checked><span data-i18n="clusterWork"></span><strong></strong></label>
+        <label><input type="radio" name="cluster" value="handoff"><span data-i18n="clusterHandoffs"></span><strong></strong></label>
+        <label><input type="radio" name="cluster" value="action"><span data-i18n="work-issue"></span><strong></strong></label>
+        <label><input type="radio" name="cluster" value="ready"><span data-i18n="clusterReadyAgents"></span><strong></strong></label>
+        <label><input type="radio" name="cluster" value="tree"><span data-i18n="sessionTree"></span><strong></strong></label>
+      </fieldset>
+      <div id="cluster-columns">
+        <section id="cluster-assignments" aria-labelledby="cluster-work-title">
+          <div class="cluster-heading">
+            <h3 id="cluster-work-title" data-i18n="clusterActivity"></h3>
+            <button id="cluster-history" class="text-action" type="button" aria-haspopup="dialog" data-i18n="agentTasks"></button>
+          </div>
+          <ul id="cluster-work"></ul>
+          <p id="cluster-work-empty" class="empty"></p>
+          <p id="cluster-tree-help" class="hint" data-i18n="sessionTreeHelp" hidden></p>
+        </section>
+        <section id="cluster-offers" aria-labelledby="cluster-workers-title">
+          <div class="cluster-heading">
+            <h3 id="cluster-workers-title" data-i18n="clusterWorkers"></h3>
+            <button id="cluster-copy-guide" type="button" class="text-action" data-i18n="clusterCopyGuide"></button>
+          </div>
+          <ul id="cluster-devices"></ul>
+          <p id="cluster-workers-empty" class="empty"></p>
+        </section>
+      </div>
+    </div>
+    <template id="cluster-work-row">
+      <li>
+        <div class="cluster-meta"><span class="cluster-status"></span><small></small><time></time></div>
+        <button type="button" class="cluster-open" aria-haspopup="dialog" dir="auto"></button>
+        <p class="cluster-route" dir="auto"></p>
+        <p class="cluster-note" dir="auto"></p>
+        <p class="cluster-next" dir="auto"></p>
+        <p class="cluster-output" dir="auto"></p>
+        <button type="button" class="text-action" data-action="solo" aria-haspopup="dialog" data-i18n="sessionKeepSolo" hidden></button>
+        <button type="button" class="secondary" data-action="reply" aria-haspopup="dialog" data-i18n="clusterReply" hidden></button>
+        <button type="button" class="text-action" data-action="stop" aria-haspopup="dialog" data-i18n="sessionStop" hidden></button>
+      </li>
+    </template>
+    <template id="cluster-device-row">
+      <li>
+        <div class="cluster-device"><svg class="icon" aria-hidden="true"><use href="#icon-device"/></svg><strong dir="auto"></strong><small></small></div>
+        <p class="cluster-load"></p>
+        <ul></ul>
+        <details class="cluster-services">
+          <summary></summary>
+          <ul></ul>
+        </details>
+      </li>
+    </template>
+    <template id="cluster-worker-row">
+      <li>
+        <div class="cluster-meta"><strong dir="auto"></strong><span class="cluster-status"></span></div>
+        <small class="cluster-description" dir="auto"></small>
+        <small class="cluster-scope" dir="auto"></small>
+        <div class="cluster-actions">
+          <button type="button" data-action="assign" aria-haspopup="dialog" data-i18n="clusterAssign" hidden></button>
+          <button type="button" class="text-action" data-action="copy" data-i18n="clusterCopyID"></button>
+        </div>
+      </li>
+    </template>
+  </dialog>
+
+  <dialog id="session-settings" class="dialog-large" aria-labelledby="session-settings-title">
+    <form method="dialog" class="dialog-header">
+      <div>
+        <p id="session-settings-project" class="caption" dir="auto"></p>
+        <h2 id="session-settings-title" data-i18n="sessionSettings"></h2>
+      </div>
+      <button class="icon-action" data-i18n-aria-label="close" data-i18n-title="close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </form>
+    <form class="dialog-body" id="session-settings-form">
+      <select id="session-folder" data-i18n-aria-label="activityFolder"></select>
+      <fieldset id="session-options" disabled>
+        <div class="session-outbound">
+          <label class="check-field"><input id="session-auto" type="checkbox"><strong data-i18n="sessionAuto"></strong></label>
+          <p class="hint" data-i18n="sessionAutoHelp"></p>
+          <div class="session-limits">
+            <label><span data-i18n="sessionLimit"></span><input id="session-limit" type="number" min="1" max="8" required></label>
+            <label class="check-field"><input id="session-helpers" type="checkbox"><span data-i18n="sessionHelpers"></span></label>
+          </div>
+        </div>
+        <div class="cluster-heading">
+          <h3 data-i18n="sessionAccounts"></h3>
+          <button id="session-add" type="button" class="secondary" data-i18n="sessionAdd"></button>
+        </div>
+        <p class="hint" data-i18n="sessionAccountsHelp"></p>
+        <ul id="session-accounts"></ul>
+        <p class="empty" id="session-no-accounts" data-i18n="sessionNoAccounts"></p>
+        <p class="hint" id="session-privacy" data-i18n="sessionConsent"></p>
+      </fieldset>
+    </form>
+    <p class="notice" role="alert" hidden></p>
+    <footer class="dialog-footer">
+      <form method="dialog"><button class="secondary" data-i18n="cancel"></button></form>
+      <button type="submit" id="session-save" form="session-settings-form" data-changes="session-settings" data-i18n="save"></button>
+    </footer>
+    <template id="session-account-row">
+      <li class="session-account">
+        <div class="session-fields">
+          <label><span data-i18n="sessionProvider"></span><select name="provider">
+            <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="antigravity">Antigravity</option>
+          </select></label>
+          <label><span data-i18n="sessionAlias"></span><input name="alias" maxlength="32" autocomplete="off" required></label>
+          <label class="check-field"><input name="enabled" type="checkbox"><span data-i18n="sessionEnable"></span></label>
+          <button type="button" class="text-action" data-action="remove" data-i18n="sessionRemove"></button>
+        </div>
+        <div class="session-path">
+          <label><span data-i18n="sessionHome"></span>
+            <input name="home" autocomplete="off" spellcheck="false" data-i18n-placeholder="sessionHomeDefault">
+          </label>
+          <button type="button" class="secondary" data-action="choose" data-i18n="chooseFolder"></button>
+        </div>
+        <div class="session-numbers">
+          <label><span data-i18n="sessionTags"></span><input name="tags" autocomplete="off" placeholder="ui, tests"></label>
+          <label><span data-i18n="sessionSlots"></span><input name="slots" type="number" min="1" max="4" required></label>
+          <label><span data-i18n="sessionDaily"></span><input name="daily_limit" type="number" min="1" max="1000" required></label>
+          <label><span data-i18n="sessionTimeout"></span><input name="timeout_seconds" type="number" min="30" max="1800" required></label>
+        </div>
+      </li>
+    </template>
+  </dialog>
+
+  <dialog id="assignment-dialog" class="dialog-medium" aria-labelledby="assignment-heading">
+    <form method="dialog" class="dialog-header">
+      <h2 id="assignment-heading"></h2>
+      <button class="icon-action" data-i18n-aria-label="close" data-i18n-title="close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </form>
+    <form id="assignment-form" class="dialog-body">
+      <strong id="assignment-worker" dir="auto"></strong>
+      <p id="assignment-warning" class="hint" hidden></p>
+      <p id="assignment-context" class="result" dir="auto"></p>
+      <label for="assignment-title" data-i18n="clusterTaskTitle"></label>
+      <input id="assignment-title" maxlength="100" required>
+      <label for="assignment-note" data-i18n="clusterInstructions"></label>
+      <textarea id="assignment-note" rows="4" required></textarea>
+      <p id="assignment-path-help" class="hint" data-i18n="clusterPaths"></p>
+      <label for="assignment-inputs" data-i18n="clusterInputs"></label>
+      <textarea id="assignment-inputs" rows="2" spellcheck="false" aria-describedby="assignment-path-help"></textarea>
+      <label for="assignment-outputs" data-i18n="handoffOutputs"></label>
+      <textarea id="assignment-outputs" rows="2" spellcheck="false" required aria-describedby="assignment-path-help"></textarea>
+      <p class="hint" data-i18n="clusterShared"></p>
+    </form>
+    <p class="notice" role="alert" hidden></p>
+    <footer class="dialog-footer">
+      <form method="dialog"><button class="secondary" data-i18n="cancel"></button></form>
+      <button type="submit" id="assignment-send" form="assignment-form" data-changes="assignment" data-i18n="clusterSend"></button>
+    </footer>
   </dialog>
 
   <dialog id="project-tasks-dialog" class="dialog-large dialog-report" aria-labelledby="project-tasks-title">

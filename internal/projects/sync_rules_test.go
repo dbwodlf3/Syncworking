@@ -11,9 +11,15 @@ func TestExcludingRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for file, want := range map[string]string{
-		"outputs/render.png": "/outputs", "build/app.js": "/build", "web/node_modules/a/index.js": "node_modules", "logs/run.txt": "logs", "docs/run.log": "*.log",
+		"outputs/render.png": "/outputs", "build/app.js": "/build", "builds/test.zip": "/builds", "dist/app.js": "/dist",
+		"artifacts/run/app.exe": "/artifacts", "test-results/run.xml": "/test-results", "TestResults/run.trx": "/TestResults",
+		"qa-results/frame.png": "/qa-results", "coverage/lcov.info": "/coverage", "htmlcov/index.html": "/htmlcov",
+		"playwright-report/index.html": "/playwright-report", "blob-report/report.zip": "/blob-report",
+		"web/node_modules/a/index.js": "node_modules", "logs/run.txt": "logs", "docs/run.log": "*.log",
 		"scene.blend1": "*.blend[0-9]*", "a.tmp": "*.tmp",
 		"docs/outputs/render.png": "", "src/build/app.js": "", "docs/guide.md": "", "scene.blend": "", "Samples~/a.txt": "", "catalogs/a.txt": "",
+		"tests/fixtures/dist/app.js": "", "qa/plan.md": "", "src/coverage/parser.go": "", "handoffs/run/test-results/report.xml": "",
+		"handoffs/run/debug.log": "*.log", "handoffs/run/draft.tmp": "*.tmp",
 	} {
 		if got := excludingRule(string(template), file, false); got != want {
 			t.Errorf("%s: %q instead of %q", file, got, want)

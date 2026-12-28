@@ -1,12 +1,17 @@
 package desktop
 
 import (
-	"net/http"
-	"net/url"
+	"context"
 	"sync"
+	"time"
 )
 
 type scanPath struct{ folder, relative string }
+
+const (
+	handoffScanDelay = 250 * time.Millisecond
+	maxHandoffScans  = 128
+)
 
 // Record updates can arrive in quick succession. Keep one scanner per engine,
 // coalesce pending paths, and leave the native file watcher active for offline
@@ -29,7 +34,7 @@ func (s *syncSession) scanHandoff(folder, relative string) {
 	if q.pending == nil {
 		q.pending = make(map[scanPath]struct{})
 	}
-	if len(q.pending) < 128 {
+	if len(q.pending) < maxHandoffScans {
 		q.pending[scanPath{folder, relative}] = struct{}{}
 	}
 	if !q.running {
@@ -41,24 +46,37 @@ func (s *syncSession) scanHandoff(folder, relative string) {
 func (s *syncSession) flushHandoffScans() {
 	q := &s.handoffScans
 	for {
-		q.mu.Lock()
+		// Start the window with the first hint. A continuous stream of saves
+		// must not postpone the flush. New hints during I/O form the next batch.
 		select {
 		case <-s.done:
-			clear(q.pending)
-		default:
+		case <-time.After(handoffScanDelay):
 		}
-		if len(q.pending) == 0 {
+		q.mu.Lock()
+		batch := q.pending
+		q.pending = nil
+		q.mu.Unlock()
+
+		byFolder := make(map[string][]string)
+		for p := range batch {
+			byFolder[p.folder] = append(byFolder[p.folder], p.relative)
+		}
+		for folder, paths := range byFolder {
+			if s.exited() {
+				break
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), applyLimit)
+			_ = s.scan(ctx, folder, paths)
+			cancel()
+		}
+
+		q.mu.Lock()
+		if len(q.pending) == 0 || s.exited() {
+			q.pending = nil
 			q.running = false
 			q.mu.Unlock()
 			return
 		}
-		var p scanPath
-		for p = range q.pending {
-			delete(q.pending, p)
-			break
-		}
 		q.mu.Unlock()
-		query := url.Values{"folder": {p.folder}, "sub": {p.relative}}
-		_ = s.api(http.MethodPost, "db/scan?"+query.Encode(), nil, nil)
 	}
 }

@@ -77,6 +77,7 @@ type lending struct {
 
 	// Replaced in tests.
 	elevated func() bool
+	sample   func() *hostload.Snapshot
 	find     func(offer runOffer, nearby, address string) (secretPeer, bool)
 	ask      func(ctx context.Context, title, question string) consent
 	execute  func(context.Context, peerrun.Command, uint64, io.Writer) (peerrun.Exit, error)
@@ -273,9 +274,16 @@ func (d *Desktop) borrower(offer runOffer, nearby, address string) (secretPeer, 
 	return d.inboundPeer(offer, nearby)
 }
 
+func (d *Desktop) lenderLoad(now time.Time) *hostload.Snapshot {
+	if d.lent.sample != nil {
+		return d.lent.sample()
+	}
+	return d.load.Recent(now)
+}
+
 func (d *Desktop) answerRunCheck(w http.ResponseWriter, r *http.Request, peer secretPeer, offer runOffer) {
 	decision, decided := d.runDecision(peer, offer.From)
-	check := runCheck{Allowed: decision.Allowed, Running: d.lent.count(), Load: d.load.Recent(time.Now())}
+	check := runCheck{Allowed: decision.Allowed, Running: d.lent.count(), Load: d.lenderLoad(time.Now())}
 	check.MemoryMiB = lendableMemory(check.Load)
 	switch {
 	case d.lent.asAdministrator():
@@ -360,10 +368,10 @@ func (d *Desktop) lend(ctx context.Context, run *lentRun, frames *peerrun.Sender
 		return refuse(refusedInvalid, err.Error())
 	}
 	directory, err := filepath.Localize(request.Directory)
-	limit := time.Duration(request.Seconds) * time.Second
-	if err != nil || limit <= 0 || limit > maxRunTime || request.Sequence < 0 || !request.Need.Valid() {
+	if err != nil || request.Seconds <= 0 || request.Seconds > int(maxRunTime/time.Second) || request.Sequence < 0 || !request.Need.Valid() {
 		return refuse(refusedInvalid, "check the directory, the time limit and the resource minimums")
 	}
+	limit := time.Duration(request.Seconds) * time.Second
 	if d.lent.asAdministrator() {
 		return refuse(refusedElevated, "")
 	}
@@ -440,7 +448,7 @@ func (d *Desktop) lend(ctx context.Context, run *lentRun, frames *peerrun.Sender
 	}
 	command.Dir = filepath.Join(folder.Path, directory)
 	now := time.Now()
-	load := d.load.Recent(now)
+	load := d.lenderLoad(now)
 	memory := lendableMemory(load)
 	if memory == 0 || request.IfReady && len(load.Short()) > 0 || !load.Meets(request.Need, now, time.Minute) {
 		last := refuse(refusedNotReady, "")
@@ -448,7 +456,9 @@ func (d *Desktop) lend(ctx context.Context, run *lentRun, frames *peerrun.Sender
 		return last
 	}
 	started.Load, started.MemoryLimitMiB = load, memory
-	_ = frames.Send(peerrun.Frame{Started: &started})
+	if err := frames.Send(peerrun.Frame{Started: &started}); err != nil || ctx.Err() != nil {
+		return refuse(refusedStopped, peerChanged)
+	}
 	running, done := context.WithTimeoutCause(ctx, limit, errRunTime)
 	defer done()
 	execute := d.lent.execute

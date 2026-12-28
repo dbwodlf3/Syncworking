@@ -14,7 +14,22 @@ import (
 
 const copyName = "notes.sync-conflict-20260102-030405-ABCDEFG.txt"
 
-func TestRescanFollowsChanges(t *testing.T) {
+func TestConflictMarkerInExtension(t *testing.T) {
+	const name = "notes.sync-conflict-20260102-030405-ABCDEFG.sync-conflict-"
+	if got := ReplacedBy(name); got != "ABCDEFG" {
+		t.Fatalf("device ID = %q", got)
+	}
+	dir := t.TempDir()
+	copies := make(map[string][]string)
+	collectCopies(copies, dir, []string{name, copyName})
+	files := fileList(copies)
+	if !files.ContainsPair(filepath.Join(dir, "notes.sync-conflict-"), filepath.Join(dir, name)) ||
+		!files.ContainsPair(filepath.Join(dir, "notes.txt"), filepath.Join(dir, copyName)) {
+		t.Fatal("lost a filename extension", copies)
+	}
+}
+
+func TestScanAndRefreshFollowChanges(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -29,24 +44,18 @@ func TestRescanFollowsChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Directories that changed a moment ago are always read again.
-	settle := func() {
-		t.Helper()
-		if err := filepath.WalkDir(root, func(name string, entry os.DirEntry, err error) error {
-			if err != nil || !entry.IsDir() {
-				return err
-			}
-			return os.Chtimes(name, time.Time{}, time.Now().Add(-time.Hour))
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	var snapshot Snapshot
+	var changes Changes
 	folder := projects.Folder{ID: "folder", Path: root}
-	complete := false
 	check := func(step string, want ...string) {
 		t.Helper()
-		snapshot, complete = snapshot.Rescan([]projects.Folder{folder}, nil)
+		var ok bool
+		if snapshot.byFolder == nil {
+			snapshot = Scan([]projects.Folder{folder}, nil)
+		} else if snapshot, ok = snapshot.Refresh([]projects.Folder{folder}, changes, nil); !ok {
+			t.Fatalf("%s: could not refresh the registered folder", step)
+		}
+		changes = nil
 		files, status := snapshot.ForFolder(folder, root)
 		var got []string
 		for _, file := range files {
@@ -68,23 +77,17 @@ func TestRescanFollowsChanges(t *testing.T) {
 	put("a/b/notes.txt")
 	put("c/notes.txt")
 	put(".git/" + copyName)
-	settle()
 	check("no copies")
-	if !complete {
-		t.Error("the first scan has not read everything")
-	}
 	put("a/b/" + copyName)
+	changes.Note(folder.ID, "a/b/"+copyName)
 	check("a copy in a known directory", "a/b/"+copyName)
-	if complete {
-		t.Error("the second scan has read everything")
-	}
-	settle()
 	put("new/deep/" + copyName)
+	check("no scan of unreported directories", "a/b/"+copyName)
+	changes.Note(folder.ID, "new/deep/"+copyName)
 	check("a copy in a new directory", "a/b/"+copyName, "new/deep/"+copyName)
-	settle()
 	check("nothing changed", "a/b/"+copyName, "new/deep/"+copyName)
 	put("new/deep/notes.txt")
-	if snapshot.Fits([]projects.Folder{folder}) {
+	if snapshot.Files[1].current() {
 		t.Error("did not notice that an original has come back")
 	}
 	check("an original has come back", "a/b/"+copyName, "new/deep/"+copyName)
@@ -112,6 +115,7 @@ func TestRescanFollowsChanges(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(root, "c"), time.Time{}, info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+	changes.Note(folder.ID, "c/"+copyName)
 	check("another change at the same time", "c/"+copyName)
 	if err := os.Remove(filepath.Join(root, "c", copyName)); err != nil {
 		t.Fatal(err)
@@ -130,16 +134,11 @@ func TestRescanFollowsChanges(t *testing.T) {
 		}
 	}
 	put("old/notes.txt")
-	settle()
 	check("before an unrecorded change")
 	unrecorded("c", func() { put("c/" + copyName) })
 	check("an unrecorded change")
-	start := time.Now()
-	snapshot.nextFull = start
-	check("a pass over everything", "c/"+copyName)
-	if took, next := time.Since(start), snapshot.nextFull.Sub(start); next < time.Minute || next > took+max(time.Minute, 100*took) {
-		t.Fatalf("the next one starts after %v", next)
-	}
+	snapshot = Scan([]projects.Folder{folder}, nil)
+	check("a safety pass over everything", "c/"+copyName)
 	unrecorded("c", func() {
 		if err := os.Remove(filepath.Join(root, "c", copyName)); err != nil {
 			t.Fatal(err)

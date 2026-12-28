@@ -92,15 +92,22 @@ type askedQuestion struct {
 }
 
 // taskQuestions returns the questions about these tasks, oldest first.
-func (d *Desktop) taskQuestions(dir string, tasks []AgentTask) ([]askedQuestion, error) {
+func (w workListing) taskQuestions(tasks []AgentTask) ([]askedQuestion, error) {
 	if len(tasks) == 0 {
 		return nil, nil
 	}
-	questions, err := d.questionRecords.Records(dir, "question-", func(id string) (storedQuestion, bool, error) { return readQuestion(dir, id) })
+	questions, err := w.desktop.questionRecords.From(w.files, "question-", func(id string) (storedQuestion, bool, error) {
+		return readQuestion(w.dir, id)
+	})
 	if err != nil {
 		return nil, err
 	}
-	records, err := d.answerRecords.Records(dir, "answer-", func(id string) (storedAnswer, bool, error) { return readAnswer(dir, id) })
+	if len(questions) == 0 {
+		return nil, nil
+	}
+	records, err := w.desktop.answerRecords.From(w.files, "answer-", func(id string) (storedAnswer, bool, error) {
+		return readAnswer(w.dir, id)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -209,11 +216,14 @@ func (d *Desktop) askAtRevision(entry projects.Entry, folderID string, in agenta
 			return out, err
 		}
 	}
-	closures, err := d.taskClosures(dir)
+	closure, found, err := readTaskClosure(dir, task.ID)
 	if err != nil {
 		return out, err
 	}
-	return questionWithAnswer(dir, q, closures[task.ID].apply(task, time.Now()))
+	if found {
+		task = closure.apply(task, time.Now())
+	}
+	return questionWithAnswer(dir, q, task)
 }
 
 func (d *Desktop) answerTask(entry projects.Entry, folderID string, in agentapi.AnswerTask) (agentapi.TaskQuestion, error) {
@@ -312,7 +322,11 @@ func (d *Desktop) listTaskQuestions(entry projects.Entry, folderID string, in ag
 			return result, err
 		}
 	}
-	tasks, err := d.readProjectTasks(entry, "", folderID)
+	work, err := d.listWork(entry)
+	if err != nil {
+		return result, err
+	}
+	tasks, err := work.tasks("", folderID)
 	if err != nil {
 		return result, err
 	}
@@ -321,7 +335,7 @@ func (d *Desktop) listTaskQuestions(entry projects.Entry, folderID string, in ag
 	if err != nil {
 		return result, err
 	}
-	questions, err := d.taskQuestions(dir, tasks)
+	questions, err := work.taskQuestions(tasks)
 	for _, q := range slices.Backward(questions) {
 		if (in.TaskID == "" || q.TaskID == in.TaskID) && (!in.AskedHere || q.writer == writer) &&
 			(!in.Inbox || (q.task.Writer == writer && needsOwnerAnswer(q.TaskQuestion, q.task))) {

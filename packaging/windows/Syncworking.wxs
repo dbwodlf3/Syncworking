@@ -40,7 +40,12 @@
                 <File Id="SyncthingReadme" Source="$(var.PackageDir)\syncthing\README.txt" />
                 <File Id="SyncthingSource" Source="$(var.PackageDir)\syncthing\SOURCE.txt" />
                 <RemoveFolder Id="RemoveSyncthingFolder" On="uninstall" />
-                <RemoveFile Id="RemoveSpareEngine" Directory="SpareEngineFolder" Name="*" On="uninstall" />
+                <!-- Only the files that unpackEngine writes belong to the app. -->
+                <RemoveFile Id="RemoveSpareEngine" Directory="SpareEngineFolder" Name="syncthing.exe" On="uninstall" />
+                <RemoveFile Id="RemoveSpareLicense" Directory="SpareEngineFolder" Name="LICENSE.txt" On="uninstall" />
+                <RemoveFile Id="RemoveSpareAuthors" Directory="SpareEngineFolder" Name="AUTHORS.txt" On="uninstall" />
+                <RemoveFile Id="RemoveSpareReadme" Directory="SpareEngineFolder" Name="README.txt" On="uninstall" />
+                <RemoveFile Id="RemoveSpareSource" Directory="SpareEngineFolder" Name="SOURCE.txt" On="uninstall" />
                 <RemoveFolder Id="RemoveSpareEngineFolder" Directory="SpareEngineFolder" On="uninstall" />
                 <RemoveFolder Id="RemoveLocalDataFolder" Directory="LocalDataFolder" On="uninstall" />
                 <RegistryValue Root="HKCU" Key="Software\Syncworking\Installer" Name="Syncthing"
